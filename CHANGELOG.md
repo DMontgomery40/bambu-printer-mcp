@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.106] – 2026-11-30
+
+### Changed
+- Update MQTT.js to 5.17.0 for malformed-packet handling and secure-transport fixes, and enforce that minimum in installed-consumer checks.
+- Update sharp to 0.35.6 for upstream image-processing memory and metadata fixes.
+
 ## [1.1.105] – 2026-11-27
 
 ### Changed
