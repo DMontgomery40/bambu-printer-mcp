@@ -25,7 +25,7 @@ function assertPatchedParser(packageRoot) {
     import { pathToFileURL } from "node:url";
     const require = createRequire(process.argv[1] + "/package.json");
     try {
-      assert.ok(require("semver").satisfies(require("mqtt/package.json").version, ">=5.16.1 <6"), "the server's own MQTT minimum must survive parent deduplication");
+      assert.ok(require("semver").satisfies(require("mqtt/package.json").version, ">=5.17.0 <6"), "the server's own MQTT minimum must survive parent deduplication");
       const { BambuClient, PrinterModel, GCodeFileCommand } = await import(pathToFileURL(require.resolve("bambu-node")));
       for (const [prefix, model] of [["31B", "H2C"], ["094", "H2D"], ["093", "H2S"], ["239", "H2DPRO"], ["22E", "P2S"], ["039", "A1"], ["030", "A1M"]]) {
         assert.equal(PrinterModel[model], model);
