@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.107] – 2026-12-01
+
+- Refresh cross-spawn to 7.1.2 for GHSA-ghv9-86vm-4v8m, the Windows batch-file argument injection advisory affecting the MCP SDK dependency. Keep the SDK, bambu-node, MQTT and required dependency patches unchanged. Validation covers offline MCP process/argument and installed-package regressions; no physical printer or native Windows execution is claimed.
+
 ## [1.1.106] – 2026-11-30
 
 ### Changed
