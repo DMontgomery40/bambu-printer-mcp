@@ -20,6 +20,30 @@ test('safety status uses fresh printer report, not configured serial model', asy
 });
 
 const safety = await import('../../dist/safety/printer-state.js');
+
+test('idle P2S fresh safety requests work with a printer that ignores numeric sequence IDs', async () => {
+  const printer = new EventEmitter();
+  const requests = [];
+  printer.publish = async payload => {
+    const request = JSON.parse(JSON.stringify(payload));
+    const body = Object.values(request)[0];
+    requests.push(body);
+    // Contributor-reported P2S firmware 01.03.00.00 behavior, at the MQTT boundary.
+    if (typeof body.sequence_id !== 'string') return;
+    const response = request.pushing
+      ? { print: { command: 'push_status', gcode_state: 'IDLE', print_error: 0, hms: [], nozzle_diameter: '0.4', nozzle_type: 'hardened_steel' } }
+      : { info: { command: 'get_version', module: [{ name: 'ota', sn: '22ETEST' }] } };
+    queueMicrotask(() => printer.emit('rawMessage', 'device/22ETEST/report', Buffer.from(JSON.stringify(response))));
+  };
+  const status = await safety.readFreshPrinterStatus(printer, '22ETEST', 1000);
+  assert.equal(status.model, 'p2s');
+  assert.equal(status.status, 'IDLE');
+  assert.equal(status.observation.identitySource, 'module-serial');
+  assert.deepEqual(requests.map(request => request.command), ['pushall', 'get_version']);
+  for (const request of requests) assert.match(request.sequence_id, /^[0-9]+$/);
+  assert.equal(printer.listenerCount('rawMessage'), 0);
+});
+
 const fresh = (raw = {}, extra = {}) => ({
   connected: true, model: 'P1S', serial: '01PTEST', status:'IDLE',
   raw: { model_id:'C12', gcode_state:'IDLE', print_error:0, hms:[], nozzle_diameter:'0.4', nozzle_type:'hardened_steel', ...raw },

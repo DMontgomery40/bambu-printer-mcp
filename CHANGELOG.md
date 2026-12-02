@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.108] – 2026-12-02
+
+- Update the locked WebSocket dependency to ws 8.23.1 for GHSA-37g9-w4hg-h9qr, which bounds automatic pong responses to prevent memory exhaustion from a flooding peer.
+
+- Verify that idle P2S fresh-status requests and local, global and npm-exec installations use the existing string MQTT sequence-ID patch, with an offline regression that ignores numeric IDs. Credit Rylan Davis (@RADavis03) for the firmware 01.03.00.00 comparison in #182. The reported installation discrepancy remains under investigation; no new runtime fix or physical-printer verification is claimed.
+
 ## [1.1.107] – 2026-12-01
 
 - Refresh cross-spawn to 7.1.2 for GHSA-ghv9-86vm-4v8m, the Windows batch-file argument injection advisory affecting the MCP SDK dependency. Keep the SDK, bambu-node, MQTT and required dependency patches unchanged. Validation covers offline MCP process/argument and installed-package regressions; no physical printer or native Windows execution is claimed.
