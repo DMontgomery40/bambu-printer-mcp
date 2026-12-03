@@ -526,6 +526,22 @@ test('X2D vendor switches and runout purge retain declared filament and heater c
     await assert.rejects(inspect(t,header(model,'PLA',model==='H2D'?'0.4;0.4':'0.4')+command+'\n',{model:model.toLowerCase()}),/parameter|unsupported/i);
 });
 
+// Bambu Studio's X2D start template fills both startup M620.10 lines from initial_no_support_filament_id:
+// T is flush_temperatures and P is nozzle_temperature_initial_layer of the filament the following M620 S<id>A loads (#184).
+const x2dStartupFlush = (first, flush=270, print=245) => `M620.10 A0 F523.843 H0.4 T${flush} P${print} S1\nM620.10 A1 F523.843 H0.4 T${flush} P${print} S1\nM620 S${first}A H1 B\nM620.22 I${first} P1\n`;
+test('X2D startup flush targets bind to the initial filament, not every declared material', async t => {
+  const base=header('X2D','PETG;PLA','0.4;0.4');
+  const change='M621 S0A B\nM620 S1A B H0\nM620.10 A0 F523.843 L100 H0.4 T270 P245 S1\nM620.10 A1 F523.843 L100 H0.4 T240 P220 S1\nM620.22 I1 P1\nM104 S220\nM621 S1A B\n';
+  const result=await inspect(t,base+x2dStartupFlush(0)+'M109 S245\n'+change,{model:'x2d'});
+  assert.equal(result.maxNozzleTemperature,270);
+  assert.deepEqual(result.usedFilamentPositions,[0,1]);
+  await assert.rejects(inspect(t,base+x2dStartupFlush(0,310),{model:'x2d'}),/300 C (?:hardware|material policy) limit/,'over-limit flush target for the initial PETG');
+  await assert.rejects(inspect(t,base+x2dStartupFlush(0,270,305),{model:'x2d'}),/300 C (?:hardware|material policy) limit/,'over-limit print target for the initial PETG');
+  await assert.rejects(inspect(t,header('X2D','PLA;PETG','0.4;0.4')+x2dStartupFlush(0),{model:'x2d'}),/PLA.*260/i,'initial PLA cannot flush at 270');
+  await assert.rejects(inspect(t,base+x2dStartupFlush(0).replace(/M620 S0A.*\n/,''),{model:'x2d'}),/PLA.*260/i,'no following selection keeps every declared material');
+  await assert.rejects(inspect(t,base+x2dStartupFlush(0)+change.replace('T240','T270'),{model:'x2d'}),/PLA.*260/i,'filament-change flush target for the incoming PLA');
+});
+
 // Exact forms from OrcaSlicer 2.4.2 X2D 0.4 output (PLA cube and PETG HF shelf,
 // both printed successfully on a physical X2D outside this MCP).
 const orcaX2dStartup = (target=230) => `M620.17 T0 S${target} L-1\nM620.17 T1 S${target} L0\nM620 D-1\nG383 O1 T${target} L0\n`;

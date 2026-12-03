@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.109] – 2026-12-03
+
+- Bind the X2D start G-code's `M620.10 A0`/`A1` flush lines to the initial filament that the following `M620 S<id>A` loads, instead of checking them against every declared material. Bambu Studio fills `T` from that filament's `flush_temperatures` and `P` from its `nozzle_temperature_initial_layer`, so a PETG-first job whose second nozzle prints PLA is no longer refused for flushing PETG at 270 °C. Both values stay checked against the hardware limit and that filament's material policy, and the lines fall back to every declared material when no startup selection follows. Credit Ryan (@milkyskies) for the report in #184. Validation is offline against the installed Bambu Studio 02.09 X2D templates; no physical print is claimed.
+
 ## [1.1.108] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1 for GHSA-37g9-w4hg-h9qr, which bounds automatic pong responses to prevent memory exhaustion from a flooding peer.
