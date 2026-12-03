@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Bind the official startup `M620.10 A0`/`A1` flush setup pair on X2D, H2D, H2D Pro, H2C, H2S and P2S to the initial filament loaded by the immediately following `M620 S<id>A`, instead of checking `T` (`flush_temperatures`) and `P` (`nozzle_temperature_initial_layer`) against every declared material. Multi-material jobs whose initial filament flushes above another declared filament's policy limit (such as PETG at 270 °C alongside a PLA support interface) now pass inspection. Binding applies once during startup before any filament selection or deposition, requires an identical `A0`/`A1` pair with only matching `M620.11` / balanced `M628 S1`–`M629` setup commands before `M620 S<id>A`, keeps both `T` and `P` checked against the hardware and initial-filament ceilings, and falls back to every declared material for other models or malformed/intervening commands. Thanks to Ryan (@milkyskies) for the report in #184 and initial fix in #185. Validation is offline against synthetic regressions and the installed Bambu Studio 02.08 startup templates; no physical print is claimed.
+
 ## [1.1.108] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1 for GHSA-37g9-w4hg-h9qr, which bounds automatic pong responses to prevent memory exhaustion from a flooding peer.
