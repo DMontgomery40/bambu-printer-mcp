@@ -373,6 +373,14 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
     else if(component==='bed') maxBedTemperature=Math.max(maxBedTemperature,value);
     else maxChamberTemperature=Math.max(maxChamberTemperature,value);
   };
+  const nextStartupSelection=(index:number):number|undefined=>{
+    for(let next=index+1;next<lines.length;next++) {
+      if(isLayerMarker(lines[next]) || /^\s*;\s*MACHINE_START_GCODE_END\s*$/i.test(lines[next])) return undefined;
+      const selection=stripComments(lines[next]).replace(/^N\d+\s*/i,'').match(/^(?:M620\s+S|T)(\d+)(?![\d.])/i);
+      if(selection) return [254,255,1000,1001,1100,65279,65535].includes(Number(selection[1])) ? undefined : Number(selection[1]);
+    }
+    return undefined;
+  };
   const closeStartupWindow=()=>{
     depositionStarted=true;
     const affected=active===undefined ? (used.size?[...used].map(position=>materials[position]):materials) : [materials[active]];
@@ -517,7 +525,10 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         requirePosition(args.get('I')!);
       } else if(code==='M620.1' || code==='M620.10') {
         const args=parameters(argumentsText,'E');
-        const position=code==='M620.10' && args.get('A')===1 ? pending ?? active : code==='M620.10' && args.get('A')===0 ? active : undefined;
+        // M620.10 A0 describes the outgoing filament and A1 the incoming one; T is that filament's flush_temperatures and P its print temperature.
+        // Bambu Studio start templates fill both lines from initial_no_support_filament_id before any selection, so bind them to the next startup selection.
+        const startup=code==='M620.10' && !depositionStarted && pending===undefined && active===undefined ? nextStartupSelection(index) : undefined;
+        const position=code==='M620.10' && args.get('A')===1 ? pending ?? active ?? startup : code==='M620.10' && args.get('A')===0 ? active ?? startup : undefined;
         // Setup commands are thermal-affecting too. Startup placement or a P
         // target cannot establish a bounded purge, so no elevated PLA allowance.
         for(const key of code==='M620.10'?['T','P']:['T']) if(args.has(key)) heat('nozzle',args.get(key)!,position);
