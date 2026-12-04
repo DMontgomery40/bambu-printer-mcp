@@ -11,6 +11,7 @@ import { controlReply, refusedControlMessage, type ControlReply } from "../contr
 import { isFinishedIdleJob, isCancelledJob, readFreshPrinterStatus } from "../safety/printer-state.js";
 import { assertNotStatusOnly, isStatusOnlyModel, statusOnlyModel, statusOnlyDisplayName, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
+import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot, type AmsSlotRequest, type ReportedFilament } from "../ams-slot.js";
 import fs from "node:fs/promises";
 import { createReadStream, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -58,6 +59,9 @@ function loadClientCreds(): { cert: Buffer; key: Buffer } | null {
 const CLIENT_CREDS = loadClientCreds();
 
 const COMMAND_SETTLE_MS = 300;
+/** set_ams_slot read-back: how long to wait for the slot to show the new filament, and how often to ask. */
+const AMS_SLOT_READBACK_MS = 10_000;
+const AMS_SLOT_READBACK_INTERVAL_MS = 1_000;
 /** How long a stop waits for the printer's MQTT PUBACK before its client is closed (BAMBU_STOP_ACK_MS for tests). */
 const stopAckMs = () => { const value = Number(process.env.BAMBU_STOP_ACK_MS); return Number.isInteger(value) && value > 0 ? value : 10_000; };
 
@@ -1946,6 +1950,81 @@ export class BambuImplementation {
       action: normalizedAction,
       ams_id: normalizedAmsId,
     };
+  }
+
+  /**
+   * Declare an AMS slot's or the external spool's filament (set_ams_slot). Reads a fresh report first and refuses
+   * while a job is active, sends Studio's ams_filament_setting, then reads fresh reports until the slot shows what
+   * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed).
+   */
+  async setAmsSlot(host: string, serial: string, token: string, request: AmsSlotRequest, options: { readBackMs?: number; readBackIntervalMs?: number } = {}): Promise<any> {
+    const readBackMs = options.readBackMs ?? AMS_SLOT_READBACK_MS;
+    const intervalMs = options.readBackIntervalMs ?? AMS_SLOT_READBACK_INTERVAL_MS;
+    return withPrinterOperation(host, serial, async assertActive => {
+      const before = await this.getSafetyStatus(host, serial, token);
+      const model = String(before?.model ?? "");
+      assertNotStatusOnly(model);
+      // The fresh model decides too: a serial the X2D check did not recognise must not reach it over plain MQTT.
+      if (normalizeModel(model) === "x2d") {
+        throw new Error('set_ams_slot does not drive the X2D. Use x2d_native_control with command "ams_filament_setting" there.');
+      }
+      // Fail closed, with the same readiness print dispatch uses: IDLE, FINISH, or a FAILED report the repo
+      // already treats as an ended job (isCancelledJob / isFinishedIdleJob). Anything else is refused.
+      const raw = before?.raw ?? {};
+      const state = String(raw.gcode_state ?? "").toUpperCase();
+      if (!["IDLE", "FINISH"].includes(state) && !isCancelledJob(raw, model) && !isFinishedIdleJob(raw, model)) {
+        throw new PrinterRefusal("printer-not-ready", `The printer reports ${state || "no state"}: AMS slots are only changed while it is idle or a job has ended. Try again once it reports IDLE or FINISH.`);
+      }
+      const payload = buildAmsSlotPayload(request, model, String(Date.now()));
+      const sent = request.filament;
+      const previousTray = reportedAmsSlot(before.raw, request.target, model);
+      const previous = previousTray ? describeReportedSlot(previousTray) : undefined;
+      const alreadySet = previous !== undefined && amsSlotDifferences(sent, previous, request.clear).length === 0;
+      assertActive();
+      const printer = await this.getPrinter(host, serial, token);
+      await printer.publish(payload);
+
+      const deadline = Date.now() + readBackMs;
+      let reported: ReportedFilament | undefined;
+      let differences: string[] = ["no report"];
+      // One read may still be in flight at the deadline (a fresh read is bounded by its own timeout).
+      while (Date.now() + intervalMs <= deadline) {
+        await sleep(intervalMs);
+        assertActive();
+        let raw: Record<string, any> | undefined;
+        try { raw = (await this.getSafetyStatus(host, serial, token))?.raw; } catch { raw = undefined; }
+        const tray = raw ? reportedAmsSlot(raw, request.target, model) : undefined;
+        if (tray) {
+          reported = describeReportedSlot(tray);
+          differences = amsSlotDifferences(sent, reported, request.clear);
+          if (differences.length === 0) break;
+        }
+      }
+
+      // "applied" means the slot was seen to change to what was sent; a slot that already said so is "unchanged",
+      // since that report cannot show whether the printer took the command.
+      const status = differences.length === 0 ? (alreadySet ? "unchanged" : "applied") : reported ? "mismatch" : "unconfirmed";
+      const where = request.target.kind === "ams"
+        ? `AMS ${request.target.amsId} tray ${request.target.trayId}`
+        : `external spool${request.target.nozzle ? ` (${request.target.nozzle} nozzle)` : ""}`;
+      const message =
+        status === "applied" ? `${where} now reports ${request.clear ? "no filament (cleared)" : `${sent.trayType} ${sent.trayInfoIdx} #${sent.color.slice(0, 6)}`}.` :
+        status === "unchanged" ? `${where} already reported these values before the command and still does; the command was sent, but this cannot confirm the printer took it.` :
+        status === "mismatch" ? `${where} still reports different ${differences.join(", ")} after the command; the printer may have rejected or adjusted it.` :
+        `${where} was not in a fresh report within ${Math.round(readBackMs / 1000)} s; the command was sent but not confirmed.`;
+      return {
+        status,
+        message,
+        model,
+        slot: request.target,
+        requested: payload.print,
+        previous: previous ?? null,
+        reported: reported ?? null,
+        ...(status === "mismatch" ? { differences } : {}),
+        declaration: "manual",
+        note: AMS_SLOT_DECLARATION_NOTE,
+      };
+    });
   }
 
   async skipObjects(

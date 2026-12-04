@@ -206,6 +206,7 @@ The optional FULU **BambuNetwork bridge** exposes `bambu_network_bridge_status`,
 - Cancel, pause, and resume in-progress print jobs via MQTT
 - Skip specific objects during a running multi-object print via `skip_objects` (use `list_3mf_plate_objects` to find object IDs first)
 - Set print speed mode (`silent`/`standard`/`sport`/`ludicrous`), clear HMS/print errors, trigger AMS RFID re-read, and control H2/P2 airduct mode (`cooling`/`heating`) via MQTT
+- **Declare an AMS slot's filament** (`set_ams_slot`) after a spool swap, from a Bambu filament profile name or an explicit id/type, with colour and nozzle range; refused during a job and read back from the printer. A manual declaration, not RFID proof.
 - **Start/stop AMS filament drying** (`set_ams_drying`) on heated AMS units (AMS Pro / AMS-HT). Sends `print.ams_control` MQTT command.
 - Set nozzle and bed temperature via G-code dispatch over MQTT
 - Print, heating and resume start without a prompt; clearing hardware errors and resuming a file that could not be re-read still ask a person; see [hardware safety](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md).
@@ -306,6 +307,16 @@ Dry-run with `resolve_3mf_ams_slots` before printing to preview the match withou
 ### AMS settle-time handling
 
 The first MQTT status push from an idle printer is often sparse (model/module info only) — AMS slot data arrives on a second push. The server's filament inventory and HMS handlers both retry after a 1.5-second settle window when the expected data isn't present in the first response. This is transparent to the caller.
+
+### Declaring a slot without RFID
+
+Third-party spools carry no RFID, so the AMS only knows what someone entered for the slot. After a spool swap, `set_ams_slot` sets it the way Bambu Studio's filament edit does, so `resolve_3mf_ams_slots` and `auto_match_ams` match the right slot:
+
+```
+"I put black PolyLite PLA in A3"  ->  set_ams_slot { "ams_id": 0, "tray_id": 2, "filament_profile": "PolyLite PLA @BBL X1C", "color": "#000000" }
+```
+
+The profile's `filament_id` becomes the slot's `tray_info_idx`, which is the id sliced files ask for. Pick the same filament profile you slice with. The result says whether the printer now reports the slot as sent (`applied`, or `unchanged` if it already did). It records what you declared and does not prove what is physically loaded.
 
 ### Checking AMS status
 
@@ -929,6 +940,55 @@ Skip specific object IDs during a running multi-object print. Use `list_3mf_plat
   "bambu_serial": "01P00A123456789",
   "bambu_token": "your_access_token"
 }
+```
+
+#### set_ams_slot
+
+Declare which filament an AMS slot or the external spool holds, using the LAN MQTT `ams_filament_setting` command Bambu Studio sends for slots without RFID. Choose the slot with `ams_id` (0-3, or 128-135 for an AMS-HT) and `tray_id` (0-3, only 0 on an AMS-HT), or with `slot: "external"`. On dual-nozzle printers, add `nozzle: "main"` (right) or `"deputy"` (left).
+
+Give one of these:
+- `filament_profile`: a Bambu filament profile name. The filament id, type, setting id and nozzle range come from it, resolved through `inherits` in the same profile tree slicing uses (including OrcaSlicer's packed profiles).
+- `tray_info_idx` with `tray_type`.
+- `clear: true`: reset the slot, as Studio's Reset does.
+
+`color` (`#RRGGBB` or `#RRGGBBAA`) is required unless clearing. `nozzle_temp_min`/`nozzle_temp_max` override the profile; they must be integers, with min <= max <= 300.
+
+The tool only changes a slot while the printer reports `IDLE` or `FINISH`, or a `FAILED` report that print dispatch also treats as an ended job (see the readiness rules above). It refuses any other state: a job preparing, running or paused, another failure, or a state it does not know. After sending, it reads fresh reports for up to 10 s and returns one of:
+- `applied`: the slot changed to what was sent.
+- `unchanged`: the slot already reported these values before the command, so the report cannot show whether the printer took it.
+- `mismatch`: the slot reports something else; the result lists the `differences`.
+- `unconfirmed`: the slot was not in a fresh report.
+
+The result also carries `previous`, the slot as reported before the command.
+
+Either way, the result says `declaration: "manual"`: the printer stores what was sent, which does not prove what is loaded. The X2D is not supported here; use `x2d_native_control` with `ams_filament_setting`. Dual-nozzle external spools follow Bambu Studio's ids but are untested on hardware.
+
+```json
+{
+  "ams_id": 0,
+  "tray_id": 2,
+  "filament_profile": "PolyLite PLA @BBL X1C",
+  "color": "#808080"
+}
+```
+
+External spool, explicit filament:
+
+```json
+{
+  "slot": "external",
+  "tray_info_idx": "GFU99",
+  "tray_type": "TPU",
+  "color": "#FFFFFF",
+  "nozzle_temp_min": 200,
+  "nozzle_temp_max": 250
+}
+```
+
+Reset a slot:
+
+```json
+{ "ams_id": 0, "tray_id": 1, "clear": true }
 ```
 
 #### set_ams_drying
