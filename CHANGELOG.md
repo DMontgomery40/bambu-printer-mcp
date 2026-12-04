@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Accept exact `stat: 5` (unreliable + unknown) for stock H2D chipless nozzles (`sn: "N/A"`) as configured nozzle settings alongside H2S, retaining diameter, type, flow-variant, material and fresh observed identity checks. Other models without hardware evidence (such as H2D Pro, H2C and X2D), chipped unknown nozzles, abnormal states and non-exact stat values stay blocked. Thanks to @asafweis for the H2D firmware 01.03.00.00 nozzle report and diagnosis in #187. Evidence: contributor firmware report and offline regressions; no maintainer physical print test.
+
 ## [1.1.108] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1 for GHSA-37g9-w4hg-h9qr, which bounds automatic pong responses to prevent memory exhaustion from a flooding peer.
