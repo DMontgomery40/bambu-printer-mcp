@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Accept an A1 mini that retains `gcode_state: "FAILED"` after a stopped job when the fresh report explicitly shows `print_type: "idle"`, `print_error: 0`, an empty `hms` array, and a named prior job, matching the existing P1S (#87) and A1 (#133) terminal-state recovery while keeping active errors, non-empty HMS entries, job-change mismatches, and other models blocked. Thanks to Mykola (@kolyan94) for the A1 mini hardware report and local verification in #195. Maintainer validation uses offline regressions; no maintainer physical printing is claimed.
+
 ## [1.1.108] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1 for GHSA-37g9-w4hg-h9qr, which bounds automatic pong responses to prevent memory exhaustion from a flooding peer.
