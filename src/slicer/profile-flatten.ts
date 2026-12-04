@@ -224,6 +224,25 @@ export async function resolveBblMachineProfile(
   return flattenByName(machineLeaf, await buildNameIndex(profilesRoot, 'BBL'));
 }
 
+/**
+ * Resolve a BBL filament profile by its `name`, walking `inherits` like the slicer
+ * does. Used by set_ams_slot to read filament_id, type and temperature range.
+ */
+export async function resolveBblFilamentProfile(
+  profilesRoot: string,
+  filamentName: string
+): Promise<Record<string, unknown>> {
+  const index = await buildNameIndex(profilesRoot, 'BBL');
+  const entry = index.get(filamentName);
+  if (!entry) {
+    throw new Error(`Filament profile "${filamentName}" was not found in ${path.join(profilesRoot, 'BBL')}. Use the exact profile name, e.g. "Bambu PLA Basic @BBL X1C".${describeMalformed(index)}`);
+  }
+  if (entry.data["type"] !== "filament") {
+    throw new Error(`Profile "${filamentName}" is a ${String(entry.data["type"] ?? "non-filament")} profile, not a filament profile.`);
+  }
+  return flattenByName(filamentName, index);
+}
+
 /** Keys of an include template that describe the template, not the config. */
 const INCLUDE_METADATA_KEYS = new Set(["name", "type", "from", "instantiation", "inherits", "include", "setting_id"]);
 

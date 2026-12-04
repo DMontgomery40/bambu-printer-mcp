@@ -112,6 +112,7 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotations> = {
   set_fan_speed: SET_PRINTER,
   set_light: SET_PRINTER,
   set_ams_drying: SET_PRINTER,
+  set_ams_slot: hints(false, true, true, true), // overwrites the slot's stored filament metadata; clear resets it
   reread_ams_rfid: hints(false, false, false, true), // moves AMS filament on every call
   // Replaces stored AMS metadata or the calibration selection on an X2D.
   x2d_native_control: hints(false, true, true, true),
