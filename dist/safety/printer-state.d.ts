@@ -56,8 +56,8 @@ export declare const CANCELLED_JOB_MODELS: ReadonlySet<string>;
  */
 export declare function isCancelledJob(raw: Record<string, any>, model: string): boolean;
 /** Models observed retaining FAILED for a named prior job while explicitly reporting
- * idle with no print error and no HMS: P1S (#87) and A1 firmware 01.08.01.00 after a
- * user-stopped job. Add a model only with that hardware evidence. */
+ * idle with no print error and no HMS: P1S (#87), A1 firmware 01.08.01.00 (#133),
+ * and A1 mini (#195) after a user-stopped job. Add a model only with that hardware evidence. */
 export declare const FINISHED_WHEN_FAILED_IDLE_MODELS: ReadonlySet<string>;
 /** Bambu Studio 2.8.2.61 marks FAILED as finished. Limit recovery to the models above and
  * a named prior job explicitly reporting idle, no print error and no HMS.
