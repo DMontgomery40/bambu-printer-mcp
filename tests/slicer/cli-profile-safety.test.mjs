@@ -798,7 +798,9 @@ for (const slicerType of ['orcaslicer', 'orcaslicer-bambulab']) {
     assert.deepEqual(args.slice(args.indexOf('--clone-objects'), args.indexOf('--clone-objects') + 2), ['--clone-objects', '3']);
     const input = args.at(-1);
     assert.notEqual(input, f.stl, 'the original STL is not modified');
-    assert.deepEqual(stlBounds(await fs.readFile(f.capture + '.input')).map(size => Math.round(size * 1000) / 1000), [40, 40, 40]);
+    const transformedBytes = await fs.readFile(f.capture + '.input');
+    assert.equal(transformedBytes.length, 84 + transformedBytes.readUInt32LE(80) * 50, 'transformMeshForCli writes binary STL');
+    assert.deepEqual(stlBounds(transformedBytes).map(size => Math.round(size * 1000) / 1000), [40, 40, 40]);
     assert.deepEqual(stlBounds(await fs.readFile(f.stl)).map(size => Math.round(size)), [10, 10, 10]);
 
     // A Z rotation alone is safe and keeps its flag.
@@ -826,15 +828,41 @@ for (const slicerType of ['orcaslicer', 'orcaslicer-bambulab']) {
   });
 }
 
-test('BambuStudio keeps transforms but clones STL copies while slicing all plates', async t => {
+test('BambuStudio keeps transforms, defaults --ensure-on-bed on scale/tilt, and clones STL copies while slicing all plates', async t => {
   const f = await fixture(t, 'bambustudio');
   await f.slice({ scale: 4, rotate: 90, rotateX: 90, rotateY: 30, arrange: true, repetitions: 3 });
   const args = await f.args();
   for (const [flag, value] of [['--scale', '4'], ['--rotate', '90'], ['--rotate-x', '90'], ['--rotate-y', '30'], ['--clone-objects', '3'], ['--slice', '0']]) {
     assert.deepEqual(args.slice(args.indexOf(flag), args.indexOf(flag) + 2), [flag, value]);
   }
+  assert.equal(args.includes('--ensure-on-bed'), true, 'scale/tilt defaults --ensure-on-bed on Bambu Studio');
   assert.equal(args.at(-1), f.stl);
   assert.equal(args.includes('--repetitions'), false, 'Bambu rejects repetitions greater than one with slice-all');
+});
+
+test('BambuStudio auto-enables --ensure-on-bed for scale, rotate_x and rotate_y unless explicitly disabled', async t => {
+  const f = await fixture(t, 'bambustudio');
+  const project = await f.project(1);
+  for (const [label, opts, file] of [
+    ['STL scale < 1', { scale: 0.5, orient: false, arrange: true }, f.stl],
+    ['STL scale > 1', { scale: 2 }, f.stl],
+    ['STL rotateX', { rotateX: 90 }, f.stl],
+    ['STL rotateY', { rotateY: 45 }, f.stl],
+    ['3MF scale < 1', { scale: 0.5, orient: false, arrange: true }, project],
+    ['3MF rotateX', { rotateX: 90 }, project],
+  ]) {
+    await f.slice(opts, undefined, file);
+    assert.equal((await f.args()).includes('--ensure-on-bed'), true, `${label} must add --ensure-on-bed`);
+  }
+  for (const [label, opts, file] of [
+    ['explicit ensureOnBed: false', { scale: 0.5, ensureOnBed: false }, f.stl],
+    ['Z-rotation only', { rotate: 90 }, f.stl],
+    ['no-op scale 1', { scale: 1 }, f.stl],
+    ['no transform', { orient: false, arrange: true }, f.stl],
+  ]) {
+    await f.slice(opts, undefined, file);
+    assert.equal((await f.args()).includes('--ensure-on-bed'), false, `${label} must not add --ensure-on-bed`);
+  }
 });
 
 test('BambuStudio rejects two competing STL copy counts and preserves selected-plate 3MF repetitions', async t => {
