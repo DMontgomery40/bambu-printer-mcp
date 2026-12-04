@@ -215,9 +215,69 @@ test("lay_flat leaves a model unchanged and says so when no face can rest on the
   assert.equal(await fs.readFile(input, "utf8"), original, "input must remain unchanged");
 });
 
+test("saveSTL and extendBase write compact binary STL files with intact geometry", async (t) => {
+  const directory = await trackedMkdtemp(path.join(os.tmpdir(), "stl-binary-export-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const input = path.join(directory, "box.stl");
+  await fs.writeFile(input, new STLExporter().parse(new THREE.Mesh(new THREE.BoxGeometry(20, 10, 30))));
+  const manipulator = new STLManipulator(directory);
+
+  const assertBinaryStl = async (filePath, expectedTriangles, label) => {
+    const raw = await fs.readFile(filePath);
+    assert.ok(raw.length >= 84, `${label}: too small`);
+    assert.notEqual(raw.subarray(0, 6).toString("ascii"), "solid ", `${label}: must not be ASCII STL`);
+    const triangles = raw.readUInt32LE(80);
+    assert.equal(triangles, expectedTriangles, `${label}: triangle count`);
+    assert.equal(raw.length, 84 + triangles * 50, `${label}: exact binary STL byte length`);
+  };
+
+  const laid = await manipulator.layFlat(input);
+  await assertBinaryStl(laid, 12, "layFlat");
+  const scaled = await manipulator.scaleSTL(input, 0.5);
+  await assertBinaryStl(scaled, 12, "scaleSTL");
+  const scaledInfo = await manipulator.getSTLInfo(scaled);
+  assert.ok(Math.abs(scaledInfo.boundingBox.dimensions.x - 10) < 0.001);
+  assert.ok(Math.abs(scaledInfo.boundingBox.dimensions.y - 5) < 0.001);
+  assert.ok(Math.abs(scaledInfo.boundingBox.dimensions.z - 15) < 0.001);
+  const rotated = await manipulator.rotateSTL(input, [90, 0, 0]);
+  await assertBinaryStl(rotated, 12, "rotateSTL");
+  const extended = await manipulator.extendBase(input, 1);
+  await assertBinaryStl(extended, 24, "extendBase");
+  const extendedInfo = await manipulator.getSTLInfo(extended);
+  assert.equal(extendedInfo.faceCount, 24);
+  assert.ok(Math.abs(extendedInfo.boundingBox.dimensions.y - (10 + 25.4)) < 0.01);
+});
+
 // Acceptance on the real slicer: Bambu Studio warned "floating cantilever"
 // for the fin-down pose. Skips where Studio is not installed, as in CI.
 const studioCli = process.env.BAMBU_STUDIO_CLI || "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio";
+test("Bambu Studio slices scaled STLs seated on Z=0 without requiring explicit ensureOnBed", {
+  skip: !existsSync(studioCli) && "Bambu Studio is not installed",
+  timeout: 600_000,
+}, async (t) => {
+  return withSlicerTemp(async () => {
+    const directory = await trackedMkdtemp(path.join(os.tmpdir(), "stl-scale-bed-"));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const input = path.join(directory, "box.stl");
+    const box = new THREE.BoxGeometry(20, 10, 40).translate(10, 5, 20);
+    const data = new STLExporter().parse(new THREE.Mesh(box), { binary: true });
+    await fs.writeFile(input, Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+    const manipulator = new STLManipulator(directory);
+    const { default: JSZip } = await import("jszip");
+
+    for (const [scale, expectedHeight] of [[0.5, "20.00"], [2, "80.00"]]) {
+      const slice = await manipulator.sliceSTLWithResult(
+        input, "bambustudio", studioCli, undefined, undefined, "Bambu Lab P1S 0.4 nozzle",
+        { bedType: "textured_plate", scale, orient: false, arrange: true }
+      );
+      assert.equal(slice.slicer_result?.return_code, 0, slice.slicer_result?.error_string);
+      const zip = await JSZip.loadAsync(await fs.readFile(slice.path));
+      const gcode = await zip.file("Metadata/plate_1.gcode").async("string");
+      assert.equal(gcode.match(/; max_z_height: ([\d.]+)/)?.[1], expectedHeight, `scale ${scale} must slice full height`);
+    }
+  });
+});
+
 test("Bambu Studio slices the laid-flat stove gap filler for a P1S with no warning", {
   skip: !existsSync(studioCli) && "Bambu Studio is not installed",
   timeout: 600_000,

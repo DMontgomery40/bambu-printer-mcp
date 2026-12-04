@@ -674,11 +674,11 @@ export class STLManipulator extends EventEmitter {
             // Create mesh for export
             const material = new THREE.MeshStandardMaterial();
             const mesh = new THREE.Mesh(geometry, material);
-            // Export the mesh as STL
+            // Export the mesh as binary STL (50 bytes/triangle + 84-byte header, ~6x smaller than ASCII)
             const exporter = new STLExporter();
-            const stlString = exporter.parse(mesh);
-            // Write the STL to file
-            await writeFileAsync(outputFilePath, stlString);
+            const stlData = exporter.parse(mesh, { binary: true });
+            // Write the binary STL to file
+            await writeFileAsync(outputFilePath, Buffer.from(stlData.buffer, stlData.byteOffset, stlData.byteLength));
             if (progressCallback)
                 progressCallback(100, "STL saved successfully");
             return outputFilePath;
@@ -1329,17 +1329,19 @@ export class STLManipulator extends EventEmitter {
             // Create individual meshes
             const originalMesh = new THREE.Mesh(geometry, material);
             const baseMesh = new THREE.Mesh(baseGeometry, material);
-            // Export each mesh separately and merge the STL strings
+            // Export both meshes together as a single binary STL
+            const group = new THREE.Group();
+            group.add(originalMesh, baseMesh);
+            group.updateMatrixWorld(true);
             const exporter = new STLExporter();
-            const originalStl = exporter.parse(originalMesh);
-            const baseStl = exporter.parse(baseMesh);
+            const stlData = exporter.parse(group, { binary: true });
             // Generate output file path
             const outputFileName = path.basename(stlFilePath, '.stl') + '_extended.stl';
             const outputFilePath = path.join(this.tempDir, outputFileName);
             if (progressCallback)
                 progressCallback(90, "Saving extended STL...");
-            // Write the combined STL data to file
-            await writeFileAsync(outputFilePath, originalStl + baseStl);
+            // Write the combined binary STL data to file
+            await writeFileAsync(outputFilePath, Buffer.from(stlData.buffer, stlData.byteOffset, stlData.byteLength));
             if (progressCallback)
                 progressCallback(100, "STL saved successfully");
             this.emit('operationComplete', {
@@ -1590,6 +1592,7 @@ export class STLManipulator extends EventEmitter {
                         // in the CLI's order instead, and refuse the 3MF case it cannot fix.
                         const orcaCli = slicerType === 'orcaslicer' || slicerType === 'orcaslicer-bambulab';
                         const tilts = !!bambuOptions?.rotateX || !!bambuOptions?.rotateY;
+                        const scales = bambuOptions?.scale !== undefined && bambuOptions.scale !== 1;
                         const meshTransform = orcaCli && !is3mf && (bambuOptions?.scale !== undefined || tilts);
                         if (orcaCli && is3mf && bambuOptions?.arrange === true && ((bambuOptions.scale ?? 1) > 1 || tilts)) {
                             throw new Error("OrcaSlicer's CLI crashes when scale above 1, rotate_x or rotate_y moves a 3MF object below the bed while arranging. " +
@@ -1621,7 +1624,11 @@ export class STLManipulator extends EventEmitter {
                         // BambuSliceOptions flags
                         if (bambuOptions?.uptodate)
                             args.push('--uptodate');
-                        if (bambuOptions?.ensureOnBed)
+                        // Bambu Studio CLI scales and tilts around the model center without re-seating
+                        // Z=0, so scale < 1 fails with empty layers and scale > 1 or rotate-x/-y silently
+                        // truncates below the bed unless --ensure-on-bed is set. Default it on when omitted.
+                        const autoEnsureOnBed = slicerType === 'bambustudio' && bambuOptions?.ensureOnBed === undefined && (scales || tilts);
+                        if (bambuOptions?.ensureOnBed || autoEnsureOnBed)
                             args.push('--ensure-on-bed');
                         if (bambuOptions?.enableTimelapse)
                             args.push('--enable-timelapse');
