@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `set_ams_slot` declares an AMS slot's or the external spool's filament over LAN MQTT, as Bambu Studio's filament edit does for slots without RFID (#191): from a Bambu filament profile name (resolved through its `inherits` chain) or an explicit id and type, with colour and nozzle range. It changes a slot only while the printer reports IDLE, FINISH or FAILED, validates AMS, AMS-HT and external ids (dual-nozzle external spools by nozzle), reads the slot back and reports `applied`, `unchanged`, `mismatch` or `unconfirmed` with the slot's previous values, and marks the result a manual declaration. `clear: true` sends Studio's reset. The X2D stays on `x2d_native_control`. Validation covers mocked-transport tests; dual-nozzle external spools follow Bambu Studio ids but are untested on hardware.
+
 ## [1.1.108] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1 for GHSA-37g9-w4hg-h9qr, which bounds automatic pong responses to prevent memory exhaustion from a flooding peer.

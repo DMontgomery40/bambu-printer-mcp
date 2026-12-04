@@ -1,5 +1,6 @@
 import { FlightRecords, type PrintGeometry } from "../counterpart/flight-record.js";
 import { CameraStreams, type FrameOptions } from "./camera-stream.js";
+import { type AmsSlotRequest } from "../ams-slot.js";
 import { inspectPrintFile, type PrintFileInspection } from "../safety/print-file.js";
 import { type PrinterStateRequirements } from "../safety/printer-state.js";
 /**
@@ -198,6 +199,15 @@ export declare class BambuImplementation {
         mode: string;
     }>;
     setAmsDrying(host: string, serial: string, token: string, action: string, amsId: number): Promise<any>;
+    /**
+     * Declare an AMS slot's or the external spool's filament (set_ams_slot). Reads a fresh report first and refuses
+     * while a job is active, sends Studio's ams_filament_setting, then reads fresh reports until the slot shows what
+     * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed).
+     */
+    setAmsSlot(host: string, serial: string, token: string, request: AmsSlotRequest, options?: {
+        readBackMs?: number;
+        readBackIntervalMs?: number;
+    }): Promise<any>;
     skipObjects(host: string, serial: string, token: string, objectIds: number[]): Promise<{
         status: string;
         message: string;

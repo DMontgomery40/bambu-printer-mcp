@@ -82,7 +82,9 @@ import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, validat
 import { isStatusOnlyModel, statusOnlyDisplayName, statusOnlyModelFromSerial, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
 import { isDualNozzleModel } from "./safety/limits.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safety/artifact.js";
-import { detectProfilesRoot } from "./slicer/profile-flatten.js";
+import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
+import { materializeOrcaProfilesRoot } from "./slicer/orca-profile-cache.js";
+import { buildAmsSlotRequest, filamentProfileFields, type FilamentProfileFields } from "./ams-slot.js";
 import { bambuPrinterInfo, bambuSliceCapabilities } from "./counterpart/info.js";
 import { DISCOVER_OUTPUT_SCHEMA, discoverBambu } from "./counterpart/discovery.js";
 import { SETUP_FIELDS_OUTPUT_SCHEMA, bambuSetupFields, slicerSetup, type SlicerSetup } from "./counterpart/setup.js";
@@ -390,6 +392,27 @@ type PrinterFilamentInventory = {
 const COLLAR_CHARM_POLICY = getCollarCharmRolePolicy();
 
 let filamentProfileIndexCache: FilamentProfileIndex | null = null;
+
+/** set_ams_slot's filament_profile, resolved in the profile tree slicing uses (stl-manipulator): remote slicing
+ * reads Orca's layout, and a local Orca install's packed BBL.opc is expanded into this server's temp dir. */
+async function amsSlotFilamentProfile(name: string): Promise<FilamentProfileFields> {
+  const profileName = name.trim();
+  if (!profileName) throw new Error("filament_profile must be a Bambu filament profile name.");
+  const { slicerType, slicerPath } = resolveSlicerConfig(undefined);
+  const remote = slicerType === "orca-slicer-api";
+  const profileSlicerType = remote ? "orcaslicer" : slicerType;
+  const selectedRoot = detectProfilesRoot(remote ? undefined : slicerPath, profileSlicerType);
+  const profilesRoot = !remote && profileSlicerType === "orcaslicer"
+    ? await materializeOrcaProfilesRoot(selectedRoot, TEMP_DIR)
+    : selectedRoot;
+  try {
+    return filamentProfileFields(await resolveBblFilamentProfile(profilesRoot, profileName));
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)} Or pass tray_info_idx and tray_type instead of filament_profile.`);
+  } finally {
+    if (profilesRoot !== selectedRoot) await fs.promises.rm(profilesRoot, { recursive: true, force: true });
+  }
+}
 
 /** The configured slicer's BBL filament profile folder, when the slicer configuration resolves. */
 function filamentProfileDirectory(): string | undefined {
@@ -3377,6 +3400,30 @@ class BambuPrinterMCPServer {
             }
           },
           {
+            name: "set_ams_slot",
+            description: "Declare which filament an AMS slot or the external spool holds, as Bambu Studio's filament edit does for a slot without RFID: filament id, type, colour and nozzle temperature range. Use it after a spool swap so resolve_3mf_ams_slots and printing match the right slot. Give filament_profile (a Bambu filament profile name; id, type and temperatures come from it, resolved through its inherits chain) or tray_info_idx with tray_type, plus color; or clear: true. Only changes a slot while the printer is idle or a job has ended (IDLE, FINISH, or a FAILED report print dispatch also treats as ended). Reads the slot back and reports applied, unchanged (it already held these values), mismatch or unconfirmed, with its previous values. This is a manual declaration: it records what you say, it does not prove what is loaded. LAN MQTT; not for the X2D (use x2d_native_control). Dual-nozzle external spools are untested on hardware.",
+            inputSchema: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                ams_id: { type: "number", description: "AMS unit: 0 to 3, or 128 to 135 for an AMS-HT. Use with tray_id." },
+                tray_id: { type: "number", description: "Slot within the unit: 0 to 3 (an AMS-HT has only 0). A1 is ams_id 0 tray_id 0, B2 is ams_id 1 tray_id 1." },
+                slot: { type: "string", enum: ["external"], description: "The external spool, instead of ams_id/tray_id." },
+                nozzle: { type: "string", enum: ["main", "deputy"], description: "Dual-nozzle printers only, with slot external: main = right nozzle, deputy = left nozzle." },
+                filament_profile: { type: "string", description: "Bambu filament profile name as the slicer lists it, e.g. \"Bambu PLA Basic @BBL X1C\" or \"PolyLite PLA @BBL X1C\". Its filament_id becomes the slot's tray_info_idx." },
+                tray_info_idx: { type: "string", description: "Filament id (e.g. GFL00) when not using filament_profile. Overrides the profile's id." },
+                tray_type: { type: "string", description: "Filament type (e.g. PLA, PETG) when not using filament_profile. Overrides the profile's type." },
+                color: { type: "string", description: "Spool colour, #RRGGBB or #RRGGBBAA. Required unless clear is true; slicers match slots by it." },
+                nozzle_temp_min: { type: "number", description: "Integer °C, 1-300. Defaults to the profile's nozzle_temperature_range_low." },
+                nozzle_temp_max: { type: "number", description: "Integer °C, 1-300, not below nozzle_temp_min. Defaults to the profile's nozzle_temperature_range_high." },
+                clear: { type: "boolean", description: "Reset the slot to no filament, as Studio's Reset does. Takes no filament fields." },
+                host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
+                bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
+                bambu_token: { type: "string", description: "Access token (default: value from env)" }
+              }
+            }
+          },
+          {
             name: "inspect_print_file",
             description: "Inspect an exact private snapshot of a prepared sliced 3MF or textual G-code file and selected plate without contacting a printer. Returns versioned file-only evidence; no printer readiness or permission to dispatch is established. Does not auto-slice.",
             inputSchema: {
@@ -4521,6 +4568,22 @@ class BambuPrinterMCPServer {
               );
             }
             break;
+
+          case "set_ams_slot": {
+            if (x2dTarget) {
+              throw new Error('set_ams_slot does not drive the X2D. Use x2d_native_control with command "ams_filament_setting" there.');
+            }
+            const slotArgs = (args ?? {}) as Record<string, unknown>;
+            let profile: FilamentProfileFields | undefined;
+            if (slotArgs.filament_profile !== undefined) {
+              if (slotArgs.clear === true) throw new Error("clear: true resets the slot; do not also pass filament_profile.");
+              profile = await amsSlotFilamentProfile(String(slotArgs.filament_profile));
+            }
+            // Validate everything before any printer traffic.
+            const slotRequest = buildAmsSlotRequest(slotArgs, profile);
+            result = await this.bambu.setAmsSlot(host, bambuSerial, bambuToken, slotRequest);
+            break;
+          }
 
           case "extend_stl_base":
             if (!args?.stl_path || args?.extension_height === undefined) {
