@@ -562,6 +562,70 @@ for(const model of ['X2D','H2D','H2D Pro']) test(`${model} L-1 preheat keeps eve
 test('H2C still rejects unassigned-nozzle preheat without a verified vendor form', async t => {
   await assert.rejects(inspect(t,header('H2C','PETG;PETG','0.4;0.4')+'M620.17 T0 S230 L-1\n',{model:'h2c'}),/position -1 has no declared material/);
 });
+for(const model of ['X2D','H2D','H2D Pro']) test(`${model} Bambu Studio startup M620.17 L0 fallback does not require unused filament 0`, async t => {
+  const normalized=model.toLowerCase();
+  const baseEntries=(filamentTypes=['PETG','PETG','PETG','PETG','PLA'],filamentIds=[4],nozzles=['0.4','0.4'])=>({
+    'Metadata/project_settings.config':{printer_model:`Bambu Lab ${model}`,nozzle_diameter:nozzles,filament_type:filamentTypes},
+    'Metadata/plate_1.json':{filament_ids:filamentIds},
+  });
+  // Both startup calibration blocks (G383 O1 and G383.3) with either T1 or T0 unused.
+  for(const [label,startup] of [
+    ['T1 unused', 'M620.17 T0 S220 L4\nM620.17 T1 S250 L0\nG383 O1 T220 L4\nM620.17 T0 S220 L4\nM620.17 T1 S250 L0\nG383.3 T220 L4\n'],
+    ['T0 unused', 'M620.17 T0 S250 L0\nM620.17 T1 S220 L4\nG383 O1 T220 L4\n'],
+  ]) {
+    const result=await inspect(t,'',{model:normalized},{...baseEntries(),'Metadata/plate_1.gcode':startup+'T4\nM104 S220\n; MACHINE_START_GCODE_END\nG1 X10 Y10 E1\n'});
+    assert.deepEqual(result.usedFilamentPositions,[4],`${model} ${label}`);
+    assert.equal(result.maxNozzleTemperature,250,`${model} ${label}`);
+  }
+  // Thermal safety stays strict: S on L0 must pass hardware limit and every declared material.
+  await assert.rejects(
+    inspect(t,'',{model:normalized},{...baseEntries(['PETG','PETG','PETG','PETG','PLA'],[4]),'Metadata/plate_1.gcode':'M620.17 T0 S220 L4\nM620.17 T1 S270 L0\nT4\nG1 X10 Y10 E1\n'}),
+    /PLA nozzle temperature 270/,
+    'startup L0 fallback checks every declared material',
+  );
+  await assert.rejects(
+    inspect(t,'',{model:normalized},{...baseEntries(['PETG','PETG','PETG','PETG','PETG'],[4]),'Metadata/plate_1.gcode':'M620.17 T0 S250 L4\nM620.17 T1 S360 L0\nT4\nG1 X10 Y10 E1\n'}),
+    /hardware limit/,
+    'startup L0 fallback keeps hardware ceiling',
+  );
+  // T cannot widen beyond physical nozzles 0 and 1 even if the file declares three nozzles.
+  await assert.rejects(
+    inspect(t,'',{model:normalized},{...baseEntries(['PETG','PETG','PETG','PETG','PLA'],[4],['0.4','0.4','0.4']),'Metadata/plate_1.gcode':'M620.17 T2 S220 L0\nT4\nG1 X10 Y10 E1\n'}),
+    /nozzle\/material temperature mapping/,
+    'T2 with three declared nozzles stays rejected',
+  );
+  // After startup closes (end marker, layer marker, or XY+E deposition), L0 still counts as filament 0.
+  for(const closer of ['; MACHINE_START_GCODE_END', '; CHANGE_LAYER', 'G1 X10 Y10 E1']) {
+    const after=await inspect(t,'',{model:normalized},{...baseEntries(),'Metadata/plate_1.gcode':`T4\n${closer}\nM620.17 T1 S250 L0\nG1 X20 Y20 E2\n`});
+    assert.deepEqual(after.usedFilamentPositions,[0,4],`after ${closer}`);
+  }
+  // Non-zero L (L1), missing plate_1.json, explicit T0 selection, or filament 0 in plate_1.json still require mapping.
+  const nonzeroL=await inspect(t,'',{model:normalized},{...baseEntries(),'Metadata/plate_1.gcode':'M620.17 T1 S250 L1\nT4\nG1 X10 Y10 E1\n'});
+  assert.deepEqual(nonzeroL.usedFilamentPositions,[1,4],'non-zero L still marks spool used');
+  const explicitT0=await inspect(t,'',{model:normalized},{...baseEntries(),'Metadata/plate_1.gcode':'M620.17 T1 S250 L0\nT0\nT4\nG1 X10 Y10 E1\n'});
+  assert.deepEqual(explicitT0.usedFilamentPositions,[0,4],'explicit T0 still marks filament 0 used');
+  const rawGcode=await inspect(t,header(model,'PETG;PETG;PETG;PETG;PLA','0.4;0.4')+'M620.17 T0 S220 L4\nM620.17 T1 S250 L0\nT4\nG1 X10 Y10 E1\n',{model:normalized});
+  assert.deepEqual(rawGcode.usedFilamentPositions,[0,4],'without plate filament_ids metadata, L0 still marks filament 0 used');
+  const bothUsed=await inspect(t,'',{model:normalized},{...baseEntries(['PETG','PETG','PETG','PETG','PLA'],[0,4]),'Metadata/plate_1.gcode':'M620.17 T0 S270 L0\nM620.17 T1 S220 L4\nT0\nT4\nG1 X10 Y10 E1\n'});
+  assert.deepEqual(bothUsed.usedFilamentPositions,[0,4],'when plate uses filament 0, L0 keeps filament 0 thermal binding (PETG 270 C)');
+});
+test('H2D GUI 8-filament fixture with startup M620.17 L0 fallback keeps usedFilamentPositions at [4]', async t => {
+  const project=JSON.parse(await fs.readFile(new URL('../fixtures/h2d_gui_sliced/project_settings.config',import.meta.url),'utf8'));
+  const plate=JSON.parse(await fs.readFile(new URL('../fixtures/h2d_gui_sliced/plate_1.json',import.meta.url),'utf8'));
+  const result=await inspect(t,'',{model:'h2d'},{
+    'Metadata/project_settings.config':project,
+    'Metadata/plate_1.json':plate,
+    'Metadata/plate_1.gcode':'M620.17 T0 S255 L4\nM620.17 T1 S245 L0\nG383 O1 T255 L4\nM620.17 T0 S255 L4\nM620.17 T1 S245 L0\nG383.3 T255 L4\nT4\nM104 S255\n; MACHINE_START_GCODE_END\nG1 X10 Y10 E1\n',
+  });
+  assert.deepEqual(result.usedFilamentPositions,[4]);
+  // H2C has no verified M620.17 L0 fallback template; L0 still marks filament 0 used there.
+  const h2c=await inspect(t,'',{model:'h2c'},{
+    'Metadata/project_settings.config':{printer_model:'Bambu Lab H2C',nozzle_diameter:['0.4','0.4'],filament_type:['PETG','PLA']},
+    'Metadata/plate_1.json':{filament_ids:[1]},
+    'Metadata/plate_1.gcode':'M620.17 T0 S220 L1\nM620.17 T1 S240 L0\nT1\nG1 X10 Y10 E1\n',
+  });
+  assert.deepEqual(h2c.usedFilamentPositions,[0,1]);
+});
 test('X2D time-lapse capture accepts only its exact parameters inside the machine volume', async t => {
   const base=header('X2D','PETG','0.4;0.4');
   await assert.doesNotReject(inspect(t,base+'M9711 M1 E1 X256 Y256 Z260 S11 C10 O0 T3000\n',{model:'x2d'}));
