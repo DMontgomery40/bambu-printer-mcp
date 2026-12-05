@@ -334,9 +334,35 @@ const FILAMENT_MODEL_CODES: Record<string, string> = {
   x2d: "X2D",
 };
 
+const BAMBU_FILAMENT_PRINTER_NAMES: Record<string, string> = {
+  p1s: "Bambu Lab P1S",
+  p1p: "Bambu Lab P1P",
+  p2s: "Bambu Lab P2S",
+  x1c: "Bambu Lab X1 Carbon",
+  x1e: "Bambu Lab X1E",
+  a1: "Bambu Lab A1",
+  a1mini: "Bambu Lab A1 mini",
+  h2d: "Bambu Lab H2D",
+  h2dpro: "Bambu Lab H2D Pro",
+  h2s: "Bambu Lab H2S",
+  h2c: "Bambu Lab H2C",
+  x2d: "Bambu Lab X2D",
+};
+
+type FilamentProfileEntry = {
+  name: string;
+  filePath: string;
+  inherits: string | null;
+  directFilamentId: string | null;
+  instantiable: boolean;
+  directCompatiblePrinters: string[];
+  compatiblePrinters: string[];
+};
+
 type FilamentProfileIndex = {
-  byName: Map<string, string>;
+  byName: Map<string, FilamentProfileEntry>;
   baseNameByFilamentId: Map<string, string>;
+  entriesByFilamentId: Map<string, FilamentProfileEntry[]>;
 };
 
 type PrinterFilamentInventory = {
@@ -429,49 +455,188 @@ function colourNames(): ColourNames {
   return names;
 }
 
+function listFilamentProfileJsonFiles(dir: string, visited = new Set<string>()): string[] {
+  let realDir: string;
+  try {
+    realDir = fs.realpathSync(dir);
+  } catch {
+    return [];
+  }
+  if (visited.has(realDir)) return [];
+  visited.add(realDir);
+
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+
+  const files: string[] = [];
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listFilamentProfileJsonFiles(fullPath, visited));
+    } else if (entry.isFile()) {
+      if (entry.name.endsWith(".json")) files.push(fullPath);
+    } else if (entry.isSymbolicLink()) {
+      try {
+        const stat = fs.statSync(fullPath);
+        if (stat.isDirectory()) {
+          files.push(...listFilamentProfileJsonFiles(fullPath, visited));
+        } else if (stat.isFile() && entry.name.endsWith(".json")) {
+          files.push(fullPath);
+        }
+      } catch {
+        // Ignore broken symlinks.
+      }
+    }
+  }
+  return files;
+}
+
+function isProfileInstantiable(parsed: any, name: string): boolean {
+  const raw = parsed?.instantiation;
+  if (raw === false) return false;
+  if (typeof raw === "string" && raw.trim().toLowerCase() === "false") return false;
+  if (/@base$/i.test(name)) return false;
+  return true;
+}
+
+function parseCompatiblePrinters(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function normalizeFilamentNozzleDiameter(nozzleDiameter?: string): string | undefined {
+  if (typeof nozzleDiameter !== "string") return undefined;
+  const trimmed = nozzleDiameter.trim();
+  if (!trimmed) return undefined;
+  const match = trimmed.match(/^(\d+(?:\.\d+)?)(?:\s*(?:mm|nozzle))?$/i);
+  if (!match) return trimmed;
+  const numeric = Number(match[1]);
+  return Number.isFinite(numeric) ? String(numeric) : trimmed;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function compatibleProfileTier(
+  name: string,
+  bareName: string,
+  modelCode?: string,
+  nozzle?: string
+): number {
+  const hasModel = Boolean(modelCode && new RegExp(`@BBL\\s+${escapeRegExp(modelCode)}(?:\\s|$)`, "i").test(name));
+  const hasNozzle = Boolean(nozzle && new RegExp(`(?:^|\\s|@)${escapeRegExp(nozzle)}\\s+nozzle(?:\\s|$)`, "i").test(name));
+  if (modelCode && nozzle && name === `${bareName} @BBL ${modelCode} ${nozzle} nozzle`) return 0;
+  if (hasModel && hasNozzle) return 1;
+  if (modelCode && name === `${bareName} @BBL ${modelCode}`) return 2;
+  if (hasModel) return 3;
+  if (hasNozzle) return 4;
+  if (name === bareName) return 5;
+  return 6;
+}
+
+function compareCompatibleProfiles(
+  a: FilamentProfileEntry,
+  b: FilamentProfileEntry,
+  bareName: string,
+  modelCode?: string,
+  nozzle?: string
+): number {
+  const tierDiff = compatibleProfileTier(a.name, bareName, modelCode, nozzle) - compatibleProfileTier(b.name, bareName, modelCode, nozzle);
+  if (tierDiff !== 0) return tierDiff;
+  const lenDiff = a.name.length - b.name.length;
+  if (lenDiff !== 0) return lenDiff;
+  return a.name.localeCompare(b.name);
+}
+
 function buildFilamentProfileIndex(): FilamentProfileIndex {
-  const byName = new Map<string, string>();
+  const byName = new Map<string, FilamentProfileEntry>();
   const baseNameByFilamentId = new Map<string, string>();
+  const entriesByFilamentId = new Map<string, FilamentProfileEntry[]>();
   let filamentProfileDir: string;
   try {
     const { slicerType, slicerPath } = resolveSlicerConfig(undefined);
     filamentProfileDir = path.join(detectProfilesRoot(slicerPath, slicerType), "BBL", "filament");
   } catch {
     // Profile suggestions are optional; invalid slicer configuration must not hide AMS inventory.
-    return { byName, baseNameByFilamentId };
+    return { byName, baseNameByFilamentId, entriesByFilamentId };
   }
 
-  let profileEntries: string[];
-  try {
-    profileEntries = fs.readdirSync(filamentProfileDir);
-  } catch {
-    // Ignore unavailable profile suggestions while keeping live inventory readable.
-    return { byName, baseNameByFilamentId };
+  const profileFiles = listFilamentProfileJsonFiles(filamentProfileDir);
+  if (profileFiles.length === 0) {
+    return { byName, baseNameByFilamentId, entriesByFilamentId };
   }
 
-  for (const entry of profileEntries) {
-    if (!entry.endsWith(".json")) continue;
-
-    const filePath = path.join(filamentProfileDir, entry);
-
+  for (const filePath of profileFiles) {
     try {
       const raw = fs.readFileSync(filePath, "utf8");
       const parsed = JSON.parse(raw);
       const name = typeof parsed?.name === "string" ? parsed.name.trim() : "";
-      const filamentId = typeof parsed?.filament_id === "string" ? parsed.filament_id.trim() : "";
+      const directFilamentId = typeof parsed?.filament_id === "string" ? parsed.filament_id.trim() : "";
+      const inherits = typeof parsed?.inherits === "string" ? parsed.inherits.trim() : "";
 
-      if (name) {
-        byName.set(name, filePath);
-      }
-      if (name && filamentId) {
-        baseNameByFilamentId.set(filamentId, name);
+      if (!name) continue;
+      const entry: FilamentProfileEntry = {
+        name,
+        filePath,
+        inherits: inherits || null,
+        directFilamentId: directFilamentId || null,
+        instantiable: isProfileInstantiable(parsed, name),
+        directCompatiblePrinters: parseCompatiblePrinters(parsed?.compatible_printers),
+        compatiblePrinters: [],
+      };
+      byName.set(name, entry);
+      if (directFilamentId) {
+        const existing = baseNameByFilamentId.get(directFilamentId);
+        if (!existing || (/@base$/i.test(name) && !/@base$/i.test(existing))) {
+          baseNameByFilamentId.set(directFilamentId, name);
+        }
       }
     } catch {
       // Ignore malformed or non-profile JSON files.
     }
   }
 
-  return { byName, baseNameByFilamentId };
+  const resolveEffectiveFilamentId = (entry: FilamentProfileEntry): string | null => {
+    const seen = new Set<string>();
+    let current: FilamentProfileEntry | undefined = entry;
+    while (current && !seen.has(current.name)) {
+      seen.add(current.name);
+      if (current.directFilamentId) return current.directFilamentId;
+      current = current.inherits ? byName.get(current.inherits) : undefined;
+    }
+    return null;
+  };
+
+  const resolveEffectiveCompatiblePrinters = (entry: FilamentProfileEntry): string[] => {
+    const seen = new Set<string>();
+    let current: FilamentProfileEntry | undefined = entry;
+    while (current && !seen.has(current.name)) {
+      seen.add(current.name);
+      if (current.directCompatiblePrinters.length > 0) return current.directCompatiblePrinters;
+      current = current.inherits ? byName.get(current.inherits) : undefined;
+    }
+    return [];
+  };
+
+  for (const entry of byName.values()) {
+    entry.compatiblePrinters = resolveEffectiveCompatiblePrinters(entry);
+    const filamentId = resolveEffectiveFilamentId(entry);
+    if (!filamentId) continue;
+    const list = entriesByFilamentId.get(filamentId);
+    if (list) list.push(entry);
+    else entriesByFilamentId.set(filamentId, [entry]);
+  }
+
+  return { byName, baseNameByFilamentId, entriesByFilamentId };
 }
 
 function getFilamentProfileIndex(): FilamentProfileIndex {
@@ -492,36 +657,72 @@ function resolveFilamentProfileCandidates(
   resolution: "exact-model-nozzle" | "model" | "generic" | "unresolved";
 } {
   const index = getFilamentProfileIndex();
-  const baseName = index.baseNameByFilamentId.get(trayInfoIdx) || null;
+  const normalizedId = trayInfoIdx.trim();
+  const baseName = index.baseNameByFilamentId.get(normalizedId) || null;
   if (!baseName) {
     return { baseName: null, paths: [], resolution: "unresolved" };
   }
 
-  const bareName = baseName.replace(/\s*@base$/, "");
-  const modelCode = bambuModel ? FILAMENT_MODEL_CODES[bambuModel] : undefined;
+  const bareName = baseName.replace(/\s*@base$/i, "");
+  const normalizedModel = bambuModel?.trim().toLowerCase();
+  const normalizedNozzle = normalizeFilamentNozzleDiameter(nozzleDiameter);
+  const modelCode = normalizedModel ? FILAMENT_MODEL_CODES[normalizedModel] : undefined;
+  const printerName = normalizedModel ? BAMBU_FILAMENT_PRINTER_NAMES[normalizedModel] : undefined;
+  const targetPreset = printerName && normalizedNozzle ? `${printerName} ${normalizedNozzle} nozzle` : undefined;
+  const modelPresetPattern = printerName
+    ? new RegExp(`^${escapeRegExp(printerName)}\\s+\\d+(?:\\.\\d+)?\\s+nozzle$`)
+    : undefined;
+
+  const resolvedPaths: string[] = [];
+  let resolution: "exact-model-nozzle" | "model" | "generic" | "unresolved" = "unresolved";
+
+  // Prefer instantiable profiles with the same effective filament_id whose
+  // compatible_printers explicitly includes the requested Bambu printer (+ nozzle).
+  // Shared family profiles (such as "@BBL X1C" for P1S/X1E or "@0.2 nozzle" /
+  // "@BBL X1C 0.8 nozzle" for other nozzles) reach the printer through
+  // compatible_printers rather than per-model filenames.
+  if (printerName) {
+    const matchingEntries = (index.entriesByFilamentId.get(normalizedId) ?? []).filter((entry) => {
+      if (!entry.instantiable) return false;
+      if (targetPreset) return entry.compatiblePrinters.includes(targetPreset);
+      return modelPresetPattern ? entry.compatiblePrinters.some((cp) => modelPresetPattern.test(cp)) : false;
+    });
+
+    if (matchingEntries.length > 0) {
+      matchingEntries.sort((a, b) => compareCompatibleProfiles(a, b, bareName, modelCode, normalizedNozzle));
+      for (const entry of matchingEntries) {
+        if (!resolvedPaths.includes(entry.filePath)) {
+          resolvedPaths.push(entry.filePath);
+        }
+      }
+      resolution = targetPreset ? "exact-model-nozzle" : "model";
+      return { baseName, paths: resolvedPaths, resolution };
+    }
+  }
+
   const candidateNames: string[] = [];
 
-  if (modelCode && nozzleDiameter) {
-    candidateNames.push(`${bareName} @BBL ${modelCode} ${nozzleDiameter} nozzle`);
+  if (modelCode && normalizedNozzle) {
+    candidateNames.push(`${bareName} @BBL ${modelCode} ${normalizedNozzle} nozzle`);
   }
   if (modelCode) {
     candidateNames.push(`${bareName} @BBL ${modelCode}`);
   }
   candidateNames.push(bareName, baseName);
 
-  const resolvedPaths: string[] = [];
-  let resolution: "exact-model-nozzle" | "model" | "generic" | "unresolved" = "unresolved";
-
+  let hasInstantiableMatch = false;
   for (const [candidateIndex, candidateName] of candidateNames.entries()) {
-    const candidatePath = index.byName.get(candidateName);
-    if (!candidatePath || resolvedPaths.includes(candidatePath)) continue;
-    resolvedPaths.push(candidatePath);
+    const candidateEntry = index.byName.get(candidateName);
+    if (!candidateEntry || resolvedPaths.includes(candidateEntry.filePath)) continue;
+    if (!candidateEntry.instantiable && hasInstantiableMatch) continue;
+    resolvedPaths.push(candidateEntry.filePath);
+    if (candidateEntry.instantiable) hasInstantiableMatch = true;
     if (resolution === "unresolved") {
-      if (candidateIndex === 0 && modelCode && nozzleDiameter) {
+      if (candidateIndex === 0 && modelCode && normalizedNozzle) {
         resolution = "exact-model-nozzle";
       } else if (
-        (candidateIndex === 0 && modelCode && !nozzleDiameter) ||
-        (candidateIndex === 1 && modelCode && nozzleDiameter)
+        (candidateIndex === 0 && modelCode && !normalizedNozzle) ||
+        (candidateIndex === 1 && modelCode && normalizedNozzle)
       ) {
         resolution = "model";
       } else {

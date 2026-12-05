@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Resolve `get_printer_filaments` profiles through inherited `filament_id` and `compatible_printers` (including nested `BBL/filament` brand subdirectories) before falling back to name heuristics or uninstantiable `@base` profiles, so printers such as P1S 0.6 mm resolve shared family profiles like `PolyLite PETG @BBL X1C.json` instead of `@base` templates with incorrect volumetric flow limits. Thanks to Andrew Pond (@apond308) for the P1S 0.6 mm reproduction and diagnosis in #198. Validation covers offline fixture regressions and verification against installed Bambu Studio profiles; no physical print is claimed.
+
 ## [1.1.108] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1 for GHSA-37g9-w4hg-h9qr, which bounds automatic pong responses to prevent memory exhaustion from a flooding peer.
