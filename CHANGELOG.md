@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Accept a fresh H2D report that stays `FAILED` after a stopped job when `print_error: 0`, `fail_reason: 0300400C` (`50348044`), and a prior job name or file are reported, keeping HMS, identity, nozzle, material, and preflight job-binding checks intact. Models without hardware evidence (such as H2D Pro and H2S) remain blocked.
+- Treat Bambu Studio's startup `M620.17 T<0|1> S<target> L0` unused-nozzle calibration fallback on X2D, H2D, and H2D Pro like OrcaSlicer's `L-1` form before deposition when `plate_N.json` `filament_ids` excludes filament 0: check `S` against the model hardware limit and every declared material without marking filament 0 as a required spool. Reported and locally verified on H2D firmware 01.03.00.00 with Bambu Studio 02.09.01.70 by [snorkleboy13](https://github.com/snorkleboy13) in [#200](https://github.com/DMontgomery40/bambu-printer-mcp/issues/200); maintainer validation uses offline regressions and installed Bambu Studio templates, with no maintainer physical print claimed.
+
 ## [1.1.108] – 2026-12-02
 
 - Update the locked WebSocket dependency to ws 8.23.1 for GHSA-37g9-w4hg-h9qr, which bounds automatic pong responses to prevent memory exhaustion from a flooding peer.
