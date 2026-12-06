@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.111] – 2026-12-06
+
+- Harden `counterpart_diagnostics` redaction for the remaining re-check variants (#165): decode HTML named entities (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`) and double-encoded (`%25xx` / `&amp;lt;`) held secrets, redact N-element secret tuples (`["BAMBU_TOKEN", "…", "scope"]`), match hyphenated name fields (`env-name`, `setting-name`) separator-agnostically, recognize timestamp-prefixed `Content-Disposition` multipart headers with a 200-line cap when no closing boundary is present, withhold bearer tokens wrapped across two or more unindented lines without swallowing following log lines, and reword the permanent plug-in/native-helper diagnostics note so it survives companion re-cleaning.
+- Harden CAD purpose checks and add CI coverage (#164): measure maximum local penetration depth (in addition to average overlap thickness) so a deep post cannot hide inside a wide shallow contact, reject mirrored chiral parts in `use()` while accepting genuine rigid rotations, match multi-solid parts one solid at a time via exact bipartite matching so multi-bracket designs can move apart into their used spacing without losing chiral validation, and add a path-filtered `cad-purpose` GitHub Actions workflow running `tests/cad-purpose.test.mjs` against the pinned `build123d` runtime.
+- Clarify Windows / WSL 2 FULU bridge setup (`PJARCZAK-BAMBU` distro, `%APPDATA%\OrcaSlicer\plugins` mapping, and `platform: "win32"` path-forwarding limits) in `docs/FULU.md` (#194).
+
 ## [1.1.110] – 2026-12-06
 
 - Bind configured environment credentials (`BAMBU_TOKEN` / `BAMBU_PRINTER_ACCESS_TOKEN`, `BAMBU_SERIAL` / `BAMBU_PRINTER_SERIAL`, `BAMBU_DEV_ID`) to the configured default host across tool calls, `printer://<host>/...` resource URIs, and FULU bridge `dev_ip` overrides, and require a non-empty access token before opening Bambu MQTT, FTPS, or camera connections. Overriding `host` to another printer now requires explicit per-call credentials instead of attaching environment secrets, while preserving self-signed LAN TLS compatibility on stock Bambu printers. Reported via static code review by Dmitry Sergeev (@SergeevDmitry); verified with offline unit and stdio MCP regressions without physical printer traffic.
