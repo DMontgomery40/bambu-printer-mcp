@@ -51,7 +51,9 @@ import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, validat
 import { isStatusOnlyModel, statusOnlyDisplayName, statusOnlyModelFromSerial, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
 import { isDualNozzleModel } from "./safety/limits.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safety/artifact.js";
-import { detectProfilesRoot } from "./slicer/profile-flatten.js";
+import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
+import { materializeOrcaProfilesRoot } from "./slicer/orca-profile-cache.js";
+import { buildAmsSlotRequest, filamentProfileFields } from "./ams-slot.js";
 import { bambuPrinterInfo, bambuSliceCapabilities } from "./counterpart/info.js";
 import { DISCOVER_OUTPUT_SCHEMA, discoverBambu } from "./counterpart/discovery.js";
 import { SETUP_FIELDS_OUTPUT_SCHEMA, bambuSetupFields, slicerSetup } from "./counterpart/setup.js";
@@ -288,8 +290,46 @@ const FILAMENT_MODEL_CODES = {
     h2c: "H2C",
     x2d: "X2D",
 };
+const BAMBU_FILAMENT_PRINTER_NAMES = {
+    p1s: "Bambu Lab P1S",
+    p1p: "Bambu Lab P1P",
+    p2s: "Bambu Lab P2S",
+    x1c: "Bambu Lab X1 Carbon",
+    x1e: "Bambu Lab X1E",
+    a1: "Bambu Lab A1",
+    a1mini: "Bambu Lab A1 mini",
+    h2d: "Bambu Lab H2D",
+    h2dpro: "Bambu Lab H2D Pro",
+    h2s: "Bambu Lab H2S",
+    h2c: "Bambu Lab H2C",
+    x2d: "Bambu Lab X2D",
+};
 const COLLAR_CHARM_POLICY = getCollarCharmRolePolicy();
 let filamentProfileIndexCache = null;
+/** set_ams_slot's filament_profile, resolved in the profile tree slicing uses (stl-manipulator): remote slicing
+ * reads Orca's layout, and a local Orca install's packed BBL.opc is expanded into this server's temp dir. */
+async function amsSlotFilamentProfile(name) {
+    const profileName = name.trim();
+    if (!profileName)
+        throw new Error("filament_profile must be a Bambu filament profile name.");
+    const { slicerType, slicerPath } = resolveSlicerConfig(undefined);
+    const remote = slicerType === "orca-slicer-api";
+    const profileSlicerType = remote ? "orcaslicer" : slicerType;
+    const selectedRoot = detectProfilesRoot(remote ? undefined : slicerPath, profileSlicerType);
+    const profilesRoot = !remote && profileSlicerType === "orcaslicer"
+        ? await materializeOrcaProfilesRoot(selectedRoot, TEMP_DIR)
+        : selectedRoot;
+    try {
+        return filamentProfileFields(await resolveBblFilamentProfile(profilesRoot, profileName));
+    }
+    catch (error) {
+        throw new Error(`${error instanceof Error ? error.message : String(error)} Or pass tray_info_idx and tray_type instead of filament_profile.`);
+    }
+    finally {
+        if (profilesRoot !== selectedRoot)
+            await fs.promises.rm(profilesRoot, { recursive: true, force: true });
+    }
+}
 /** The configured slicer's BBL filament profile folder, when the slicer configuration resolves. */
 function filamentProfileDirectory() {
     try {
@@ -345,9 +385,115 @@ function colourNames() {
         colourNamesCache = names;
     return names;
 }
+function listFilamentProfileJsonFiles(dir, visited = new Set()) {
+    let realDir;
+    try {
+        realDir = fs.realpathSync(dir);
+    }
+    catch {
+        return [];
+    }
+    if (visited.has(realDir))
+        return [];
+    visited.add(realDir);
+    let entries;
+    try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+    }
+    catch {
+        return [];
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    const files = [];
+    for (const entry of entries) {
+        const fullPath = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+            files.push(...listFilamentProfileJsonFiles(fullPath, visited));
+        }
+        else if (entry.isFile()) {
+            if (entry.name.endsWith(".json"))
+                files.push(fullPath);
+        }
+        else if (entry.isSymbolicLink()) {
+            try {
+                const stat = fs.statSync(fullPath);
+                if (stat.isDirectory()) {
+                    files.push(...listFilamentProfileJsonFiles(fullPath, visited));
+                }
+                else if (stat.isFile() && entry.name.endsWith(".json")) {
+                    files.push(fullPath);
+                }
+            }
+            catch {
+                // Ignore broken symlinks.
+            }
+        }
+    }
+    return files;
+}
+function isProfileInstantiable(parsed, name) {
+    const raw = parsed?.instantiation;
+    if (raw === false)
+        return false;
+    if (typeof raw === "string" && raw.trim().toLowerCase() === "false")
+        return false;
+    if (/@base$/i.test(name))
+        return false;
+    return true;
+}
+function parseCompatiblePrinters(value) {
+    if (!Array.isArray(value))
+        return [];
+    return value
+        .filter((item) => typeof item === "string")
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0);
+}
+function normalizeFilamentNozzleDiameter(nozzleDiameter) {
+    if (typeof nozzleDiameter !== "string")
+        return undefined;
+    const trimmed = nozzleDiameter.trim();
+    if (!trimmed)
+        return undefined;
+    const match = trimmed.match(/^(\d+(?:\.\d+)?)(?:\s*(?:mm|nozzle))?$/i);
+    if (!match)
+        return trimmed;
+    const numeric = Number(match[1]);
+    return Number.isFinite(numeric) ? String(numeric) : trimmed;
+}
+function escapeRegExp(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function compatibleProfileTier(name, bareName, modelCode, nozzle) {
+    const hasModel = Boolean(modelCode && new RegExp(`@BBL\\s+${escapeRegExp(modelCode)}(?:\\s|$)`, "i").test(name));
+    const hasNozzle = Boolean(nozzle && new RegExp(`(?:^|\\s|@)${escapeRegExp(nozzle)}\\s+nozzle(?:\\s|$)`, "i").test(name));
+    if (modelCode && nozzle && name === `${bareName} @BBL ${modelCode} ${nozzle} nozzle`)
+        return 0;
+    if (hasModel && hasNozzle)
+        return 1;
+    if (modelCode && name === `${bareName} @BBL ${modelCode}`)
+        return 2;
+    if (hasModel)
+        return 3;
+    if (hasNozzle)
+        return 4;
+    if (name === bareName)
+        return 5;
+    return 6;
+}
+function compareCompatibleProfiles(a, b, bareName, modelCode, nozzle) {
+    const tierDiff = compatibleProfileTier(a.name, bareName, modelCode, nozzle) - compatibleProfileTier(b.name, bareName, modelCode, nozzle);
+    if (tierDiff !== 0)
+        return tierDiff;
+    const lenDiff = a.name.length - b.name.length;
+    if (lenDiff !== 0)
+        return lenDiff;
+    return a.name.localeCompare(b.name);
+}
 function buildFilamentProfileIndex() {
     const byName = new Map();
     const baseNameByFilamentId = new Map();
+    const entriesByFilamentId = new Map();
     let filamentProfileDir;
     try {
         const { slicerType, slicerPath } = resolveSlicerConfig(undefined);
@@ -355,37 +501,76 @@ function buildFilamentProfileIndex() {
     }
     catch {
         // Profile suggestions are optional; invalid slicer configuration must not hide AMS inventory.
-        return { byName, baseNameByFilamentId };
+        return { byName, baseNameByFilamentId, entriesByFilamentId };
     }
-    let profileEntries;
-    try {
-        profileEntries = fs.readdirSync(filamentProfileDir);
+    const profileFiles = listFilamentProfileJsonFiles(filamentProfileDir);
+    if (profileFiles.length === 0) {
+        return { byName, baseNameByFilamentId, entriesByFilamentId };
     }
-    catch {
-        // Ignore unavailable profile suggestions while keeping live inventory readable.
-        return { byName, baseNameByFilamentId };
-    }
-    for (const entry of profileEntries) {
-        if (!entry.endsWith(".json"))
-            continue;
-        const filePath = path.join(filamentProfileDir, entry);
+    for (const filePath of profileFiles) {
         try {
             const raw = fs.readFileSync(filePath, "utf8");
             const parsed = JSON.parse(raw);
             const name = typeof parsed?.name === "string" ? parsed.name.trim() : "";
-            const filamentId = typeof parsed?.filament_id === "string" ? parsed.filament_id.trim() : "";
-            if (name) {
-                byName.set(name, filePath);
-            }
-            if (name && filamentId) {
-                baseNameByFilamentId.set(filamentId, name);
+            const directFilamentId = typeof parsed?.filament_id === "string" ? parsed.filament_id.trim() : "";
+            const inherits = typeof parsed?.inherits === "string" ? parsed.inherits.trim() : "";
+            if (!name)
+                continue;
+            const entry = {
+                name,
+                filePath,
+                inherits: inherits || null,
+                directFilamentId: directFilamentId || null,
+                instantiable: isProfileInstantiable(parsed, name),
+                directCompatiblePrinters: parseCompatiblePrinters(parsed?.compatible_printers),
+                compatiblePrinters: [],
+            };
+            byName.set(name, entry);
+            if (directFilamentId) {
+                const existing = baseNameByFilamentId.get(directFilamentId);
+                if (!existing || (/@base$/i.test(name) && !/@base$/i.test(existing))) {
+                    baseNameByFilamentId.set(directFilamentId, name);
+                }
             }
         }
         catch {
             // Ignore malformed or non-profile JSON files.
         }
     }
-    return { byName, baseNameByFilamentId };
+    const resolveEffectiveFilamentId = (entry) => {
+        const seen = new Set();
+        let current = entry;
+        while (current && !seen.has(current.name)) {
+            seen.add(current.name);
+            if (current.directFilamentId)
+                return current.directFilamentId;
+            current = current.inherits ? byName.get(current.inherits) : undefined;
+        }
+        return null;
+    };
+    const resolveEffectiveCompatiblePrinters = (entry) => {
+        const seen = new Set();
+        let current = entry;
+        while (current && !seen.has(current.name)) {
+            seen.add(current.name);
+            if (current.directCompatiblePrinters.length > 0)
+                return current.directCompatiblePrinters;
+            current = current.inherits ? byName.get(current.inherits) : undefined;
+        }
+        return [];
+    };
+    for (const entry of byName.values()) {
+        entry.compatiblePrinters = resolveEffectiveCompatiblePrinters(entry);
+        const filamentId = resolveEffectiveFilamentId(entry);
+        if (!filamentId)
+            continue;
+        const list = entriesByFilamentId.get(filamentId);
+        if (list)
+            list.push(entry);
+        else
+            entriesByFilamentId.set(filamentId, [entry]);
+    }
+    return { byName, baseNameByFilamentId, entriesByFilamentId };
 }
 function getFilamentProfileIndex() {
     if (!filamentProfileIndexCache) {
@@ -395,33 +580,70 @@ function getFilamentProfileIndex() {
 }
 function resolveFilamentProfileCandidates(trayInfoIdx, bambuModel, nozzleDiameter) {
     const index = getFilamentProfileIndex();
-    const baseName = index.baseNameByFilamentId.get(trayInfoIdx) || null;
+    const normalizedId = trayInfoIdx.trim();
+    const baseName = index.baseNameByFilamentId.get(normalizedId) || null;
     if (!baseName) {
         return { baseName: null, paths: [], resolution: "unresolved" };
     }
-    const bareName = baseName.replace(/\s*@base$/, "");
-    const modelCode = bambuModel ? FILAMENT_MODEL_CODES[bambuModel] : undefined;
+    const bareName = baseName.replace(/\s*@base$/i, "");
+    const normalizedModel = bambuModel?.trim().toLowerCase();
+    const normalizedNozzle = normalizeFilamentNozzleDiameter(nozzleDiameter);
+    const modelCode = normalizedModel ? FILAMENT_MODEL_CODES[normalizedModel] : undefined;
+    const printerName = normalizedModel ? BAMBU_FILAMENT_PRINTER_NAMES[normalizedModel] : undefined;
+    const targetPreset = printerName && normalizedNozzle ? `${printerName} ${normalizedNozzle} nozzle` : undefined;
+    const modelPresetPattern = printerName
+        ? new RegExp(`^${escapeRegExp(printerName)}\\s+\\d+(?:\\.\\d+)?\\s+nozzle$`)
+        : undefined;
+    const resolvedPaths = [];
+    let resolution = "unresolved";
+    // Prefer instantiable profiles with the same effective filament_id whose
+    // compatible_printers explicitly includes the requested Bambu printer (+ nozzle).
+    // Shared family profiles (such as "@BBL X1C" for P1S/X1E or "@0.2 nozzle" /
+    // "@BBL X1C 0.8 nozzle" for other nozzles) reach the printer through
+    // compatible_printers rather than per-model filenames.
+    if (printerName) {
+        const matchingEntries = (index.entriesByFilamentId.get(normalizedId) ?? []).filter((entry) => {
+            if (!entry.instantiable)
+                return false;
+            if (targetPreset)
+                return entry.compatiblePrinters.includes(targetPreset);
+            return modelPresetPattern ? entry.compatiblePrinters.some((cp) => modelPresetPattern.test(cp)) : false;
+        });
+        if (matchingEntries.length > 0) {
+            matchingEntries.sort((a, b) => compareCompatibleProfiles(a, b, bareName, modelCode, normalizedNozzle));
+            for (const entry of matchingEntries) {
+                if (!resolvedPaths.includes(entry.filePath)) {
+                    resolvedPaths.push(entry.filePath);
+                }
+            }
+            resolution = targetPreset ? "exact-model-nozzle" : "model";
+            return { baseName, paths: resolvedPaths, resolution };
+        }
+    }
     const candidateNames = [];
-    if (modelCode && nozzleDiameter) {
-        candidateNames.push(`${bareName} @BBL ${modelCode} ${nozzleDiameter} nozzle`);
+    if (modelCode && normalizedNozzle) {
+        candidateNames.push(`${bareName} @BBL ${modelCode} ${normalizedNozzle} nozzle`);
     }
     if (modelCode) {
         candidateNames.push(`${bareName} @BBL ${modelCode}`);
     }
     candidateNames.push(bareName, baseName);
-    const resolvedPaths = [];
-    let resolution = "unresolved";
+    let hasInstantiableMatch = false;
     for (const [candidateIndex, candidateName] of candidateNames.entries()) {
-        const candidatePath = index.byName.get(candidateName);
-        if (!candidatePath || resolvedPaths.includes(candidatePath))
+        const candidateEntry = index.byName.get(candidateName);
+        if (!candidateEntry || resolvedPaths.includes(candidateEntry.filePath))
             continue;
-        resolvedPaths.push(candidatePath);
+        if (!candidateEntry.instantiable && hasInstantiableMatch)
+            continue;
+        resolvedPaths.push(candidateEntry.filePath);
+        if (candidateEntry.instantiable)
+            hasInstantiableMatch = true;
         if (resolution === "unresolved") {
-            if (candidateIndex === 0 && modelCode && nozzleDiameter) {
+            if (candidateIndex === 0 && modelCode && normalizedNozzle) {
                 resolution = "exact-model-nozzle";
             }
-            else if ((candidateIndex === 0 && modelCode && !nozzleDiameter) ||
-                (candidateIndex === 1 && modelCode && nozzleDiameter)) {
+            else if ((candidateIndex === 0 && modelCode && !normalizedNozzle) ||
+                (candidateIndex === 1 && modelCode && normalizedNozzle)) {
                 resolution = "model";
             }
             else {
@@ -2872,6 +3094,30 @@ class BambuPrinterMCPServer {
                         }
                     },
                     {
+                        name: "set_ams_slot",
+                        description: "Declare which filament an AMS slot or the external spool holds, as Bambu Studio's filament edit does for a slot without RFID: filament id, type, colour and nozzle temperature range. Use it after a spool swap so resolve_3mf_ams_slots and printing match the right slot. Give filament_profile (a Bambu filament profile name; id, type and temperatures come from it, resolved through its inherits chain) or tray_info_idx with tray_type, plus color; or clear: true. Only changes a slot while the printer is idle or a job has ended (IDLE, FINISH, or a FAILED report print dispatch also treats as ended). Reads the slot back and reports applied, unchanged (it already held these values), mismatch or unconfirmed, with its previous values. This is a manual declaration: it records what you say, it does not prove what is loaded. LAN MQTT; not for the X2D (use x2d_native_control). Dual-nozzle external spools are untested on hardware.",
+                        inputSchema: {
+                            type: "object",
+                            additionalProperties: false,
+                            properties: {
+                                ams_id: { type: "number", description: "AMS unit: 0 to 3, or 128 to 135 for an AMS-HT. Use with tray_id." },
+                                tray_id: { type: "number", description: "Slot within the unit: 0 to 3 (an AMS-HT has only 0). A1 is ams_id 0 tray_id 0, B2 is ams_id 1 tray_id 1." },
+                                slot: { type: "string", enum: ["external"], description: "The external spool, instead of ams_id/tray_id." },
+                                nozzle: { type: "string", enum: ["main", "deputy"], description: "Dual-nozzle printers only, with slot external: main = right nozzle, deputy = left nozzle." },
+                                filament_profile: { type: "string", description: "Bambu filament profile name as the slicer lists it, e.g. \"Bambu PLA Basic @BBL X1C\" or \"PolyLite PLA @BBL X1C\". Its filament_id becomes the slot's tray_info_idx." },
+                                tray_info_idx: { type: "string", description: "Filament id (e.g. GFL00) when not using filament_profile. Overrides the profile's id." },
+                                tray_type: { type: "string", description: "Filament type (e.g. PLA, PETG) when not using filament_profile. Overrides the profile's type." },
+                                color: { type: "string", description: "Spool colour, #RRGGBB or #RRGGBBAA. Required unless clear is true; slicers match slots by it." },
+                                nozzle_temp_min: { type: "number", description: "Integer °C, 1-300. Defaults to the profile's nozzle_temperature_range_low." },
+                                nozzle_temp_max: { type: "number", description: "Integer °C, 1-300, not below nozzle_temp_min. Defaults to the profile's nozzle_temperature_range_high." },
+                                clear: { type: "boolean", description: "Reset the slot to no filament, as Studio's Reset does. Takes no filament fields." },
+                                host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
+                                bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
+                                bambu_token: { type: "string", description: "Access token (default: value from env)" }
+                            }
+                        }
+                    },
+                    {
                         name: "inspect_print_file",
                         description: "Inspect an exact private snapshot of a prepared sliced 3MF or textual G-code file and selected plate without contacting a printer. Returns versioned file-only evidence; no printer readiness or permission to dispatch is established. Does not auto-slice.",
                         inputSchema: {
@@ -3917,6 +4163,25 @@ class BambuPrinterMCPServer {
                             result = await this.bambu.setAmsDrying(host, bambuSerial, bambuToken, String(args.action), Number(args.ams_id));
                         }
                         break;
+                    case "set_ams_slot": {
+                        if (x2dTarget) {
+                            throw new Error('set_ams_slot does not drive the X2D. Use x2d_native_control with command "ams_filament_setting" there.');
+                        }
+                        const slotArgs = (args ?? {});
+                        let profile;
+                        if (slotArgs.filament_profile !== undefined) {
+                            if (slotArgs.clear === true)
+                                throw new Error("clear: true resets the slot; do not also pass filament_profile.");
+                            if (typeof slotArgs.filament_profile !== "string" || !slotArgs.filament_profile.trim()) {
+                                throw new Error("filament_profile must be a Bambu filament profile name.");
+                            }
+                            profile = await amsSlotFilamentProfile(slotArgs.filament_profile);
+                        }
+                        // Validate everything before any printer traffic.
+                        const slotRequest = buildAmsSlotRequest(slotArgs, profile);
+                        result = await this.bambu.setAmsSlot(host, bambuSerial, bambuToken, slotRequest);
+                        break;
+                    }
                     case "extend_stl_base":
                         if (!args?.stl_path || args?.extension_height === undefined) {
                             throw new Error("Missing required parameters: stl_path and extension_height");

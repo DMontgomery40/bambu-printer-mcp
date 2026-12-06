@@ -86,6 +86,11 @@ export interface FlattenOptions {
 }
 /** Resolve bundled machine defaults before choosing process and filament leaves. */
 export declare function resolveBblMachineProfile(profilesRoot: string, machineLeaf: string): Promise<Record<string, unknown>>;
+/**
+ * Resolve a BBL filament profile by its `name`, walking `inherits` like the slicer
+ * does. Used by set_ams_slot to read filament_id, type and temperature range.
+ */
+export declare function resolveBblFilamentProfile(profilesRoot: string, filamentName: string): Promise<Record<string, unknown>>;
 /** Best-effort extruder count for fallback nozzle_volume_type sizing. */
 /** BambuStudio's built-in filament_colour default. */
 export declare const DEFAULT_FILAMENT_COLOUR = "#00AE42";

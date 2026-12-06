@@ -1,4 +1,4 @@
-import { BambuClient } from "bambu-node";
+import type { BambuClient } from "bambu-node";
 export declare const MODEL_IDS: Record<string, string>;
 export declare const SERIAL_MODELS: Record<string, string>;
 /** Only raw reports received after this request are evidence. Never read printer.data here. */
@@ -42,11 +42,13 @@ export interface ValidatedPrinterState {
 }
 export declare function finiteNumber(value: unknown): number | undefined;
 /** Models observed retaining FAILED with fail_reason 0300400C after a canceled job:
- * X2D, and H2C (a fresh report after a Stop: FAILED, print_error 0, fail_reason
- * "50348044", the stopped job's name and file). Add a model only with that hardware evidence. */
+ * X2D, H2C (a fresh report after a Stop: FAILED, print_error 0, fail_reason
+ * "50348044", the stopped job's name and file), and H2D (firmware 01.03.00.00,
+ * #200: FAILED, print_error 0, fail_reason 50348044, the stopped job's name).
+ * Add a model only with that hardware evidence. */
 export declare const CANCELLED_JOB_MODELS: ReadonlySet<string>;
 /**
- * X2D and H2C retain FAILED after a canceled job even with no active print error.
+ * X2D, H2C and H2D retain FAILED after a canceled job even with no active print error.
  * Bambu Studio classifies FAILED as a finished job; its v02.08.02.61
  * hms_en_20P table (926a7192574bcb9b3a732e1ec59a46d79cb45466)
  * calls 0300400C "The task was canceled."
@@ -56,8 +58,8 @@ export declare const CANCELLED_JOB_MODELS: ReadonlySet<string>;
  */
 export declare function isCancelledJob(raw: Record<string, any>, model: string): boolean;
 /** Models observed retaining FAILED for a named prior job while explicitly reporting
- * idle with no print error and no HMS: P1S (#87) and A1 firmware 01.08.01.00 after a
- * user-stopped job. Add a model only with that hardware evidence. */
+ * idle with no print error and no HMS: P1S (#87), A1 firmware 01.08.01.00 (#133),
+ * and A1 mini (#195) after a user-stopped job. Add a model only with that hardware evidence. */
 export declare const FINISHED_WHEN_FAILED_IDLE_MODELS: ReadonlySet<string>;
 /** Bambu Studio 2.8.2.61 marks FAILED as finished. Limit recovery to the models above and
  * a named prior job explicitly reporting idle, no print error and no HMS.

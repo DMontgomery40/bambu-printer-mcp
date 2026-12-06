@@ -1,10 +1,11 @@
 import { PrinterRefusal } from "../refusal.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
-import { BambuClient, GetVersionCommand, PushAllCommand } from "bambu-node";
+import type { BambuClient } from "bambu-node";
 import { isDualNozzleModel, normalizeMaterial, normalizeModel } from "./limits.js";
 import { assertNotStatusOnly, statusOnlyModel, statusOnlyModelFromSerial } from "./status-only-models.js";
 
 const MAX_REPORT_AGE_MS = 15_000;
+let freshStatusSequence = 0;
 export const MODEL_IDS: Record<string, string> = {
   O1C: "H2C", O1C2: "H2C", O1D: "H2D", O1E: "H2D Pro", O1S: "H2S", N6: "X2D",
   N2S: "A1", A1M: "A1 Mini", C11: "P1P", C12: "P1S", C13: "X1E", "BL-P001": "X1C", "BL-P002": "X1",
@@ -101,8 +102,13 @@ export function readFreshPrinterStatus(printer: BambuClient, serial: string, tim
     printer.on("rawMessage", onRaw);
     printer.on("client:disconnect", onDisconnect);
     printer.on("client:error", onError);
-    // invoke() publishes only; executeCommand() would add an ACK dependency that H2 firmware lacks.
-    void Promise.all([new PushAllCommand().invoke(printer), new GetVersionCommand().invoke(printer)])
+    // Publish string sequence_id directly so fresh safety reads do not depend on
+    // bambu-node's postinstall patch (Bun / pnpm 10+ may skip dependency lifecycle scripts).
+    const nextSequence = () => String(++freshStatusSequence);
+    void Promise.all([
+      printer.publish({ pushing: { sequence_id: nextSequence(), command: "pushall" } }),
+      printer.publish({ info: { sequence_id: nextSequence(), command: "get_version" } }),
+    ])
       .then(() => { requestsPublished = true; maybeResolve(); }, fail);
   });
 }
@@ -137,11 +143,13 @@ export function finiteNumber(value: unknown): number | undefined {
 }
 
 /** Models observed retaining FAILED with fail_reason 0300400C after a canceled job:
- * X2D, and H2C (a fresh report after a Stop: FAILED, print_error 0, fail_reason
- * "50348044", the stopped job's name and file). Add a model only with that hardware evidence. */
-export const CANCELLED_JOB_MODELS: ReadonlySet<string> = new Set(["x2d", "h2c"]);
+ * X2D, H2C (a fresh report after a Stop: FAILED, print_error 0, fail_reason
+ * "50348044", the stopped job's name and file), and H2D (firmware 01.03.00.00,
+ * #200: FAILED, print_error 0, fail_reason 50348044, the stopped job's name).
+ * Add a model only with that hardware evidence. */
+export const CANCELLED_JOB_MODELS: ReadonlySet<string> = new Set(["x2d", "h2c", "h2d"]);
 /**
- * X2D and H2C retain FAILED after a canceled job even with no active print error.
+ * X2D, H2C and H2D retain FAILED after a canceled job even with no active print error.
  * Bambu Studio classifies FAILED as a finished job; its v02.08.02.61
  * hms_en_20P table (926a7192574bcb9b3a732e1ec59a46d79cb45466)
  * calls 0300400C "The task was canceled."
@@ -156,9 +164,9 @@ export function isCancelledJob(raw: Record<string, any>, model: string): boolean
     [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
 /** Models observed retaining FAILED for a named prior job while explicitly reporting
- * idle with no print error and no HMS: P1S (#87) and A1 firmware 01.08.01.00 after a
- * user-stopped job. Add a model only with that hardware evidence. */
-export const FINISHED_WHEN_FAILED_IDLE_MODELS: ReadonlySet<string> = new Set(["p1s", "a1"]);
+ * idle with no print error and no HMS: P1S (#87), A1 firmware 01.08.01.00 (#133),
+ * and A1 mini (#195) after a user-stopped job. Add a model only with that hardware evidence. */
+export const FINISHED_WHEN_FAILED_IDLE_MODELS: ReadonlySet<string> = new Set(["p1s", "a1", "a1mini"]);
 /** Bambu Studio 2.8.2.61 marks FAILED as finished. Limit recovery to the models above and
  * a named prior job explicitly reporting idle, no print error and no HMS.
  * Dispatch rechecks the observed job identity. */
@@ -197,13 +205,14 @@ function unreliableWithoutChip(entry: any, stat: number): boolean {
 
 /**
  * A nozzle without an identity chip may also report state unknown (bits 1-2 = 2)
- * together with the unreliable bit, stat 5: the stock H2S nozzle on firmware
- * 01.02.00.00 does. Its diameter and type are configured settings too.
- * Keep this exception scoped to the reported H2S status. Other models, abnormal
- * states and chipped nozzles reporting unknown still block.
+ * together with the unreliable bit, stat 5: stock H2S nozzles on firmware
+ * 01.02.00.00 and stock H2D nozzles on firmware 01.03.00.00 do. Their diameter
+ * and type are configured settings too.
+ * Keep this exception scoped to the reported H2S and H2D statuses. Other models,
+ * abnormal states and chipped nozzles reporting unknown still block.
  */
 function unknownWithoutChip(entry: any, stat: number, model: string): boolean {
-  return model === "h2s" && stat === 5 && hasNoIdentityChip(entry);
+  return (model === "h2s" || model === "h2d") && stat === 5 && hasNoIdentityChip(entry);
 }
 
 /** Nozzles whose reported diameter and type are configured settings rather than chip readings. */

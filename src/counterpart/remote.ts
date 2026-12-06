@@ -74,6 +74,7 @@ export const REMOTE_SCOPES: Readonly<Record<string, RemoteScope>> = {
   set_fan_speed: "control",
   set_light: "control",
   set_ams_drying: "control",
+  set_ams_slot: "control",
   counterpart_print_route: "control",
   fusion_mcp_new_design: "control",
   fusion_mcp_export: "control",

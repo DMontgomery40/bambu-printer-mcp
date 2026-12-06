@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {validatePrinterState, FINISHED_WHEN_FAILED_IDLE_MODELS} from '../dist/safety/printer-state.js';
 import {BambuImplementation} from '../dist/printers/bambu.js';
-// P1S (#87) and A1 (firmware 01.08.01.00, after a user-stopped job) both report this clean terminal state.
-const serials={p1s:'01PTEST000000',a1:'039TEST000000'};
+// P1S (#87), A1 (firmware 01.08.01.00, #133) and A1 mini (#195) all report this clean terminal state after a user-stopped job.
+const serials={p1s:'01PTEST000000',a1:'039TEST000000',a1mini:'030TEST000000'};
 const fixtures=model=>{
  const serial=serials[model]??'00MTEST000000';
  const raw=(overrides={})=>({model,gcode_state:'FAILED',print_type:'idle',print_error:0,hms:[],subtask_name:'previous',gcode_file:'cache/previous.3mf',task_id:'1',nozzle_diameter:'0.4',nozzle_type:'hardened_steel',...overrides});
@@ -14,10 +14,10 @@ const fixtures=model=>{
 };
 
 test('the finished-idle exception lists exactly the models with hardware evidence',()=>{
- assert.deepEqual([...FINISHED_WHEN_FAILED_IDLE_MODELS].sort(),['a1','p1s']);
+ assert.deepEqual([...FINISHED_WHEN_FAILED_IDLE_MODELS].sort(),['a1','a1mini','p1s']);
 });
 
-for (const model of ['p1s','a1']) {
+for (const model of ['p1s','a1','a1mini']) {
  const {serial,status,requirements,inspection}=fixtures(model);
  const MODEL=model.toUpperCase();
  test(`a named ${MODEL} terminal job explicitly reporting clean idle passes readiness; active and unknown states stay blocked`,()=>{
@@ -52,7 +52,7 @@ for (const model of ['p1s','a1']) {
 }
 
 test('models without that evidence still refuse the same clean FAILED idle report',()=>{
- for (const model of ['a1mini','p1p','x1c','h2s']) {
+ for (const model of ['p1p','x1c','h2s']) {
   const {status,requirements}=fixtures(model);
   assert.throws(()=>validatePrinterState(status(),requirements),/not safely idle/,model);
  }
