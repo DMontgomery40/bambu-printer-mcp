@@ -103,6 +103,16 @@ If your agent is always on, such as OpenClaw or Hermes Agent running on a comput
 - **"Are there any errors on the printer?"**\
   It reads the printer's HMS diagnostics and explains them.
 
+## Counterpart
+
+Want a native app on top of `bambu-printer-mcp`? **[Counterpart](https://counterpart.dtmont.com/)** ([scan-to-make](https://github.com/DMontgomery40/scan-to-make), GPL-3.0) is the open-source iPhone, iPad, Mac, Android, and Linux app built on this server's `counterpart/1` and `cad/1` contracts. Scan an object with iPhone/iPad Pro LiDAR, snap a photo with a ruler, describe a part, or paste a MakerWorld/Printables/Thingiverse link — Counterpart runs locally on your Mac or Linux machine, previews the exact sliced file top and bottom, and prints/monitors through `bambu-printer-mcp` with zero tracking, zero telemetry, and no vendor cloud required.
+
+It uses the same **standalone headless code-CAD engine** shipped in this MCP — powered by [build123d](https://github.com/gumyr/build123d) (OpenCascade) inside a macOS Seatbelt / Linux `bubblewrap` sandbox, with a 19-example cookbook, multi-colour `project_3mf()` editing, per-pair clearance checks, and a `PURPOSE` / `use()` physics verifier for 3M VHB tape loads, tipping, and sliding — no Blender or Fusion required.
+
+- **[Counterpart & code-CAD deep dive](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/COUNTERPART.md)** — architecture, complete network/privacy accounting, build123d, prompts, physics math, and documented real prints vs software checks
+- **[Optional code-CAD reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/CAD.md)** — setup, confinement, script contract, `project_3mf()`, and removal (`CAD_ENABLED=0`)
+- **[Try Counterpart](https://counterpart.dtmont.com/)** · [iPhone/iPad TestFlight beta](https://testflight.apple.com/join/S4tExVzp) · [Mac, Android & Linux releases](https://github.com/DMontgomery40/scan-to-make/releases)
+
 <details>
 <summary><strong>Start here</strong></summary>
 
@@ -116,6 +126,7 @@ If your agent is always on, such as OpenClaw or Hermes Agent running on a comput
 | Troubleshoot setup or configure it manually | [Installation, environment variables, and LAN reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SETUP.md) |
 | Prepare a printable file or troubleshoot slicing | [Slicing guide and model routing](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md) |
 | Choose filament trays or inspect a printer | [AMS setup](#ams-automatic-material-system-setup) and [printer tools](#printer-control-tools) |
+| Use the Counterpart app or standalone build123d code-CAD engine | [Counterpart & code-CAD deep dive](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/COUNTERPART.md) and [code-CAD reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/CAD.md) |
 | Edit an STL through Blender | [Blender MCP setup](#blender-mcp) |
 | See release changes or contributor credit | [Changelog](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/CHANGELOG.md), [releases](https://github.com/DMontgomery40/bambu-printer-mcp/releases), and [contributors](./CONTRIBUTORS.md) |
 
@@ -141,6 +152,7 @@ See the [changelog](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main
 - [Features](#features)
 - [Set up with your agent](#set-up-with-your-agent)
 - [What to ask your agent](#what-to-ask-your-agent)
+- [Counterpart](#counterpart)
 - [AMS (Automatic Material System) Setup](#ams-automatic-material-system-setup)
 - [Bambu Communication Notes (MQTT and FTP)](#bambu-communication-notes-mqtt-and-ftp)
   - [What this fork fixes](#what-this-fork-fixes)

@@ -89,7 +89,7 @@ export declare const serverLogText: () => string;
 export declare const toolErrorsText: () => string;
 /** For tests: forgets what was recorded. */
 export declare function resetDiagnosticsMemory(): void;
-/** Text with \\uXXXX, \\xXX and %XX escapes read, so "\\x70assword" and "pass%77ord" are seen as "password". */
+/** Text with \\uXXXX, \\xXX, %XX and HTML escapes read, so "\\x70assword", "pass%77ord" and "ab&lt;cd" are decoded. */
 export declare function decodeEscapes(text: string): string;
 export declare function isSecretName(name: string): boolean;
 /** The values of this environment's secret-named variables. */

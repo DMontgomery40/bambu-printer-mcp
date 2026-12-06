@@ -5002,7 +5002,7 @@ class BambuPrinterMCPServer {
         ];
         // The Bambu network plug-in and native helper logs are written by other programs, in forms this server does not
         // control, and can carry secrets it never held (a cloud token, another printer's code): they stay out.
-        fixedNotes.push("The Bambu network plug-in (fulu) and native helper logs are not included: other programs write them, and they can hold secrets this server cannot recognise.");
+        fixedNotes.push("The Bambu network plug-in (fulu) and native helper logs are not included: other programs write them, and they can hold private data this server cannot recognise.");
         return buildDiagnostics({ package: SERVER_INFO.name, version: SERVER_INFO.version, sources, notes, fixedNotes, maxBytes, secrets: DEFAULT_BAMBU_TOKEN ? [DEFAULT_BAMBU_TOKEN] : [] });
     }
     async startStdio() {

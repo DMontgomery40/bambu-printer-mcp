@@ -18,6 +18,7 @@ export const PAGES = [
     sources: [
       { file: 'README.md', preamble: true },
       { file: 'README.md', heading: 'Start here' },
+      { file: 'README.md', heading: 'Counterpart' },
       { file: 'README.md', heading: 'Description' },
       { file: 'README.md', heading: 'FULU and open-source printing' },
       { file: 'README.md', heading: "What's new in bambu-printer-mcp" },
@@ -50,6 +51,13 @@ export const PAGES = [
     title: 'FULU setup',
     description: 'Open-source slicing with FULU OrcaSlicer-bambulab, direct LAN printing, and the optional BambuNetwork bridge.',
     sources: [{ file: 'docs/FULU.md', whole: true }],
+  },
+  {
+    group: 'Guides',
+    route: 'guide/counterpart',
+    title: 'Counterpart app & code-CAD',
+    description: 'The open-source Counterpart app, zero-tracking network model, standalone build123d engine, prompts, physics verifier, and physical test record.',
+    sources: [{ file: 'docs/COUNTERPART.md', whole: true }],
   },
   {
     group: 'Guides',
