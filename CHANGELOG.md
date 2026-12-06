@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.110] – 2026-12-06
+
+- Bind configured environment credentials (`BAMBU_TOKEN` / `BAMBU_PRINTER_ACCESS_TOKEN`, `BAMBU_SERIAL` / `BAMBU_PRINTER_SERIAL`, `BAMBU_DEV_ID`) to the configured default host across tool calls, `printer://<host>/...` resource URIs, and FULU bridge `dev_ip` overrides, and require a non-empty access token before opening Bambu MQTT, FTPS, or camera connections. Overriding `host` to another printer now requires explicit per-call credentials instead of attaching environment secrets, while preserving self-signed LAN TLS compatibility on stock Bambu printers. Reported via static code review by Dmitry Sergeev (@SergeevDmitry); verified with offline unit and stdio MCP regressions without physical printer traffic.
+
 ## [1.1.109] – 2026-12-06
 
 - `set_ams_slot` declares an AMS slot's or the external spool's filament over LAN MQTT, as Bambu Studio's filament edit does for slots without RFID (#191): from a Bambu filament profile name (resolved through its `inherits` chain) or an explicit id and type, with colour and nozzle range. It changes a slot only while the printer reports IDLE, FINISH, or an ended FAILED report that print dispatch also accepts, validates AMS, AMS-HT and external ids (dual-nozzle external spools by nozzle), reads the slot back and reports `applied`, `unchanged`, `mismatch` or `unconfirmed` with the slot's previous values, and marks the result a manual declaration. `clear: true` sends Studio's reset. The X2D stays on `x2d_native_control`. Validation covers mocked-transport tests; dual-nozzle external spools follow Bambu Studio ids but are untested on hardware.

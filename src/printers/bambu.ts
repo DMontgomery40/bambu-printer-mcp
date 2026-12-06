@@ -4,6 +4,7 @@ import {geometryFromGcode,geometryFromFile} from "../counterpart/print-geometry.
 import { PrinterRefusal, markPrintCommandSent } from "../refusal.js";
 import {CameraStreams, type FrameOptions} from "./camera-stream.js";
 import {openTcpCameraSource, openRtspCameraSource} from "./camera-sources.js";
+import {assertBambuToken} from "../host-credentials.js";
 import {cameraNumber} from "./camera-tools.js";
 import {cameraFrameParser, cameraAuth} from "./camera-wire.js";
 import { createHash } from "node:crypto";
@@ -666,6 +667,7 @@ class BambuClientStore {
   }
 
   async getPrinter(host: string, serial: string, token: string): Promise<BambuClient> {
+    assertBambuToken(token);
     const key = getPrinterKey(host, serial, token);
 
     if (this.printers.has(key)) {
@@ -2162,6 +2164,7 @@ export class BambuImplementation {
   }
 
   async getFiles(host: string, serial: string, token: string) {
+    assertBambuToken(token);
     const client = new FTPClient(15_000);
     const directories = ["cache", "timelapse", "logs"];
     const filesByDirectory: Record<string, string[]> = {};
@@ -2391,6 +2394,7 @@ export class BambuImplementation {
   }
 
   private async ftpDownload(host: string, token: string, remotePath: string, localPath: string): Promise<void> {
+    assertBambuToken(token);
     const client = new FTPClient(15_000);
     try {
       await client.access({ host, port: 990, user: "bblp", password: token, secure: "implicit", secureOptions: ftpsSecureOptions(host) });
@@ -2434,6 +2438,7 @@ export class BambuImplementation {
     const model = normalizeModel(options.bambuModel) ?? "";
     const tcp = TCP_CAMERA_MODELS.has(model);
     if (!tcp && !RTSP_CAMERA_MODELS.has(model)) throw new Error("camera_stream_start requires a supported bambu_model or BAMBU_MODEL");
+    assertBambuToken(token);
     const {stream, status} = this.cameraStreams.start(JSON.stringify([host, serial]), {transport: tcp ? "tcp-6000" : "rtsps-322", fps, idleTimeoutMs,
       skipFirstFrame: tcp, open: handlers => tcp ? openTcpCameraSource(host, token, handlers) : openRtspCameraSource(host, token, fps, handlers, options.ffmpegPath)});
     return {status, transport: stream.transport, fps: stream.fps, startedAt: stream.startedAt};
@@ -2504,6 +2509,7 @@ export class BambuImplementation {
     }
 
     if (RTSP_MODELS.has(model)) {
+      assertBambuToken(token);
       const jpeg = await this.fetchRtspCameraFrame(host, token, timeoutMs, options.ffmpegPath);
       const result: any = {
         status: "success",
@@ -2526,6 +2532,7 @@ export class BambuImplementation {
       );
     }
 
+    assertBambuToken(token);
     const jpeg = await this.fetchTcpCameraFrame(host, token, timeoutMs);
 
     const result: any = {
@@ -2773,6 +2780,7 @@ export class BambuImplementation {
    * get the same TLS-session-ticket handshake as ftpUpload().
    */
   private async ftpDelete(host: string, token: string, remotePath: string): Promise<void> {
+    assertBambuToken(token);
     const client = new FTPClient(15_000);
     try {
       await client.access({
@@ -2804,6 +2812,7 @@ export class BambuImplementation {
     remotePath: string,
     onProgress?: (sent: number, total: number) => void
   ): Promise<void> {
+    assertBambuToken(token);
     const client = new FTPClient(15_000);
     try {
       await client.access({
