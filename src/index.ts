@@ -85,6 +85,7 @@ import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safe
 import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
 import { materializeOrcaProfilesRoot } from "./slicer/orca-profile-cache.js";
 import { buildAmsSlotRequest, filamentProfileFields, type FilamentProfileFields } from "./ams-slot.js";
+import { isConfiguredDefaultHost, resolveBambuHostCredentials } from "./host-credentials.js";
 import { bambuPrinterInfo, bambuSliceCapabilities } from "./counterpart/info.js";
 import { DISCOVER_OUTPUT_SCHEMA, discoverBambu } from "./counterpart/discovery.js";
 import { SETUP_FIELDS_OUTPUT_SCHEMA, bambuSetupFields, slicerSetup, type SlicerSetup } from "./counterpart/setup.js";
@@ -2040,14 +2041,17 @@ class BambuPrinterMCPServer {
     const inCloudSession = studioCloudRoute || !isLocalBridgePrint;
     let cloudFallbackMethod = studioCloudRoute ? toBridgeMethod("start_print") : undefined;
 
-    const devId = String(args?.dev_id || bambuSerial || DEFAULT_BAMBU_DEV_ID).trim();
+    const devIp = String(args?.dev_ip || args?.host || host || "").trim();
+    const sameDevIp = isConfiguredDefaultHost(devIp, DEFAULT_HOST);
+    const devId = String(args?.dev_id || bambuSerial || (sameDevIp ? DEFAULT_BAMBU_DEV_ID : "")).trim();
     if (!devId) {
       throw new Error("dev_id is required for FULU BambuNetwork printing. Pass dev_id or set BAMBU_DEV_ID/BAMBU_SERIAL.");
     }
 
-    const devIp = String(args?.dev_ip || args?.host || host || "").trim();
     const explicitPassword = String(args?.password || args?.bambu_token || "").trim();
-    const password = isLocalBridgePrint ? (explicitPassword || String(bambuToken || "").trim()) : explicitPassword;
+    const scopedToken = sameDevIp ? String(bambuToken || "").trim() : "";
+    const mqttToken = explicitPassword || scopedToken;
+    const password = isLocalBridgePrint ? mqttToken : explicitPassword;
     if (isLocalBridgePrint && (!devIp || devIp === "localhost")) {
       throw new Error("dev_ip or host is required for FULU BambuNetwork LAN/local print methods.");
     }
@@ -2055,7 +2059,7 @@ class BambuPrinterMCPServer {
       throw new Error("bambu_token/access code is required for FULU BambuNetwork LAN/local print methods.");
     }
 
-    if (!bambuSerial || devId !== bambuSerial || !devIp || devIp === "localhost" || !(password || bambuToken)) {
+    if (!bambuSerial || devId !== bambuSerial || !devIp || devIp === "localhost" || !mqttToken) {
       throw new Error("Bridge printing requires a matching bambu_serial/dev_id, printer host, and LAN access token for fresh MQTT safety verification, including cloud dispatch.");
     }
     for (const field of ["config_filename", "ftp_file", "ftp_file_md5", "ams_mapping_bridge", "ams_mapping2", "ams_mapping_info", "nozzle_mapping", "nozzles_info", "extra_options"]) {
@@ -2110,10 +2114,10 @@ class BambuPrinterMCPServer {
         }
       }
       const requirements = { ...inspection, amsMapping: mapping, useAMS };
-      const initialStatus = await this.bambu.getSafetyStatus(devIp, devId, password || bambuToken);
+      const initialStatus = await this.bambu.getSafetyStatus(devIp, devId, mqttToken);
       validatePrinterState(initialStatus, requirements);
       const preflight = await this.bambu.confirmPrintPreflight(devId, initialStatus, inspection);
-      const confirmedStatus = await this.bambu.getSafetyStatus(devIp, devId, password || bambuToken);
+      const confirmedStatus = await this.bambu.getSafetyStatus(devIp, devId, mqttToken);
       validatePrinterState(confirmedStatus, requirements);
       this.bambu.assertPrintPreflight(confirmedStatus, preflight);
       const amsMapping = stringifyBridgeJson(mapping?.map(value => bridgeAmsMappingValue(value, isDualNozzleModel(printModel))));
@@ -2751,6 +2755,12 @@ class BambuPrinterMCPServer {
       }
 
       const [, host, resource] = match;
+      if (!isConfiguredDefaultHost(host, DEFAULT_HOST)) {
+        throw new McpError(
+          ErrorCode.InvalidRequest,
+          `Printer resource URIs only use configured environment credentials with the configured host (${DEFAULT_HOST}); got "${host}". Use a tool call with explicit bambu_serial and bambu_token to query another printer.`
+        );
+      }
       const bambuSerial = DEFAULT_BAMBU_SERIAL;
       const bambuToken = DEFAULT_BAMBU_TOKEN;
       let content;
@@ -4114,11 +4124,16 @@ class BambuPrinterMCPServer {
         const failure = await this.cad.failure(new CadRefusal("cad-disabled", "Code-CAD is disabled by CAD_ENABLED=0."), name);
         return {isError: true, content: [{type: "text", text: failure.message}], structuredContent: failure};
       }
-      const host = String(args?.host || DEFAULT_HOST);
-      const bambuSerial = String(args?.bambu_serial || DEFAULT_BAMBU_SERIAL);
-      const bambuToken = String(args?.bambu_token || DEFAULT_BAMBU_TOKEN);
+      const { host, bambuSerial, bambuToken, sameDefaultHost } = resolveBambuHostCredentials({
+        requestedHost: args?.host,
+        requestedSerial: args?.bambu_serial,
+        requestedToken: args?.bambu_token,
+        defaultHost: DEFAULT_HOST,
+        defaultSerial: DEFAULT_BAMBU_SERIAL,
+        defaultToken: DEFAULT_BAMBU_TOKEN,
+      });
       const x2dTarget = bambuSerial.trim().toUpperCase().startsWith("20P") ||
-        (DEFAULT_BAMBU_MODEL === "x2d" && bambuSerial === DEFAULT_BAMBU_SERIAL);
+        (sameDefaultHost && DEFAULT_BAMBU_MODEL === "x2d" && bambuSerial === DEFAULT_BAMBU_SERIAL);
       // Resolved lazily: the Linux availability check reads files, and most
       // tools (status, slicing, STL) never need it.
       // One resolution per request; null means native X2D controls are usable.
