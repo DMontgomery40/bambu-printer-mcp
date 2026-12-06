@@ -3,6 +3,14 @@ import { CameraStreams, type FrameOptions } from "./camera-stream.js";
 import { type AmsSlotRequest } from "../ams-slot.js";
 import { inspectPrintFile, type PrintFileInspection } from "../safety/print-file.js";
 import { type PrinterStateRequirements } from "../safety/printer-state.js";
+import { BambuClient } from "bambu-node";
+/**
+ * Ensure MQTT command `sequence_id` fields are serialized as strings even if
+ * `bambu-node`'s postinstall patch was skipped (for example under Bun or pnpm 10+
+ * lifecycle script restrictions). P2S firmware 01.03.00.00 silently ignores
+ * numeric sequence IDs (#182).
+ */
+export declare function normalizeMqttSequenceIds<T>(payload: T): T;
 /**
  * X1C firmware 01.12.00.00 was seen refusing every FTPS STOR with
  * "553 Could not create file." (card ready and writable, Developer Mode on)
@@ -41,6 +49,28 @@ interface BambuPrintOptionsInternal {
      */
     amsSlots?: number[];
     md5?: string;
+}
+export declare class TolerantBambuClient extends BambuClient {
+    publish(message: string | object): Promise<void>;
+    /**
+     * H2D-class firmware streams push status immediately after subscribe, but
+     * never answers bambu-node's initial get_version round-trip. Avoid treating
+     * that missing ACK as a failed connection.
+     */
+    protected onConnect(): Promise<void>;
+    /**
+     * H2-series printers don't respond to get_version with module info.
+     * Infer model from serial number prefix so downstream code (Job, status
+     * parsing, etc.) has a valid printerModel instead of undefined.
+     */
+    private inferModelFromSerial;
+    /**
+     * Override bambu-node's MQTT connect to pass a client cert+key for mTLS.
+     * Post-Jan-2025 H2D firmware rejects TLS handshakes without a valid Bambu-
+     * issued client certificate. Options mirror the upstream implementation
+     * plus `cert`/`key` when creds are available.
+     */
+    connect(): Promise<[void]>;
 }
 /** A merged MQTT report and when it last arrived (ms since epoch). */
 export type ProgressReport = {

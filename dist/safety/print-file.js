@@ -485,7 +485,10 @@ export async function inspectPrintFile(filePath, options) {
             return undefined;
         }
         if (args.get('A') !== 0 || !startupM62010Models.has(model) || depositionStarted || selectsAms || startupM62010Used ||
-            active !== undefined || pending !== undefined || !isStartupM62010Args(args))
+            active !== undefined || pending !== undefined)
+            return undefined;
+        startupM62010Used = true;
+        if (!isStartupM62010Args(args))
             return undefined;
         let a1Index;
         let inM628 = false;
@@ -590,7 +593,6 @@ export async function inspectPrintFile(filePath, options) {
                     return undefined;
                 if (setupFilaments.some(id => id !== pos))
                     return undefined;
-                startupM62010Used = true;
                 startupM62010Pair = { nextIndex: a1Index, position: pos, F: args.get('F'), H: args.get('H'), T: args.get('T'), P: args.get('P') };
                 return pos;
             }

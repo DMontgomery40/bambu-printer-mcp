@@ -1,9 +1,9 @@
 import { PrinterRefusal } from "../refusal.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
-import { GetVersionCommand, PushAllCommand } from "bambu-node";
 import { isDualNozzleModel, normalizeMaterial, normalizeModel } from "./limits.js";
 import { assertNotStatusOnly, statusOnlyModel, statusOnlyModelFromSerial } from "./status-only-models.js";
 const MAX_REPORT_AGE_MS = 15000;
+let freshStatusSequence = 0;
 export const MODEL_IDS = {
     O1C: "H2C", O1C2: "H2C", O1D: "H2D", O1E: "H2D Pro", O1S: "H2S", N6: "X2D",
     N2S: "A1", A1M: "A1 Mini", C11: "P1P", C12: "P1S", C13: "X1E", "BL-P001": "X1C", "BL-P002": "X1",
@@ -114,8 +114,13 @@ export function readFreshPrinterStatus(printer, serial, timeoutMs = 5000) {
         printer.on("rawMessage", onRaw);
         printer.on("client:disconnect", onDisconnect);
         printer.on("client:error", onError);
-        // invoke() publishes only; executeCommand() would add an ACK dependency that H2 firmware lacks.
-        void Promise.all([new PushAllCommand().invoke(printer), new GetVersionCommand().invoke(printer)])
+        // Publish string sequence_id directly so fresh safety reads do not depend on
+        // bambu-node's postinstall patch (Bun / pnpm 10+ may skip dependency lifecycle scripts).
+        const nextSequence = () => String(++freshStatusSequence);
+        void Promise.all([
+            printer.publish({ pushing: { sequence_id: nextSequence(), command: "pushall" } }),
+            printer.publish({ info: { sequence_id: nextSequence(), command: "get_version" } }),
+        ])
             .then(() => { requestsPublished = true; maybeResolve(); }, fail);
     });
 }

@@ -32,6 +32,7 @@ import {
   BambuClient,
   GCodeFileCommand,
   GCodeLineCommand,
+  PrinterModel,
   PushAllCommand,
   UpdateFanCommand,
   UpdateLightCommand,
@@ -65,6 +66,102 @@ const AMS_SLOT_READBACK_INTERVAL_MS = 1_000;
 /** How long a stop waits for the printer's MQTT PUBACK before its client is closed (BAMBU_STOP_ACK_MS for tests). */
 const stopAckMs = () => { const value = Number(process.env.BAMBU_STOP_ACK_MS); return Number.isInteger(value) && value > 0 ? value : 10_000; };
 
+const KNOWN_BAMBU_NODE_INTERNAL_ERRORS = new Set([
+  "Printer model not supported!",
+  "OTA module version data not found, unable to determine printer model!",
+  "Edge case detected while updating printer status!",
+]);
+
+let unpatchedGuardInstalled = false;
+
+function isBambuNodePatched(): boolean {
+  return (PrinterModel as Record<string, unknown> | undefined)?.P2S === "P2S";
+}
+
+function ensureUnpatchedBambuNodeGuard(): void {
+  if (unpatchedGuardInstalled || isBambuNodePatched()) return;
+  unpatchedGuardInstalled = true;
+  console.error(
+    "[bambu-printer-mcp] Detected unpatched bambu-node (dependency postinstall script did not run). " +
+    "Applying runtime string sequence_id normalization and internal status-error guard. " +
+    "If you installed with Bun, run `bun pm trust bambu-printer-mcp` (or add \"bambu-printer-mcp\" to trustedDependencies); " +
+    "if you installed with pnpm 10+, run `pnpm approve-builds`."
+  );
+  process.on("unhandledRejection", (reason) => {
+    if (
+      reason instanceof Error &&
+      KNOWN_BAMBU_NODE_INTERNAL_ERRORS.has(reason.message) &&
+      typeof reason.stack === "string" &&
+      /[\\/]bambu-node[\\/]/.test(reason.stack)
+    ) {
+      console.error(
+        `[bambu-node] Ignored internal status-tracking error: ${reason.message} ` +
+        "Safety checks use fresh raw MQTT reports instead."
+      );
+      return;
+    }
+    throw reason;
+  });
+}
+
+function normalizeSequenceIdsObject(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return value;
+    seen.add(value);
+    let changed = false;
+    const out = value.map((item) => {
+      const next = normalizeSequenceIdsObject(item, seen);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? out : value;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  let changed = false;
+  const copy: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(record)) {
+    if (key === "sequence_id" && typeof entry === "number" && Number.isFinite(entry)) {
+      copy[key] = String(entry);
+      changed = true;
+    } else {
+      const next = normalizeSequenceIdsObject(entry, seen);
+      if (next !== entry) changed = true;
+      copy[key] = next;
+    }
+  }
+  return changed ? copy : value;
+}
+
+/**
+ * Ensure MQTT command `sequence_id` fields are serialized as strings even if
+ * `bambu-node`'s postinstall patch was skipped (for example under Bun or pnpm 10+
+ * lifecycle script restrictions). P2S firmware 01.03.00.00 silently ignores
+ * numeric sequence IDs (#182).
+ */
+export function normalizeMqttSequenceIds<T>(payload: T): T {
+  if (typeof payload === "string") {
+    try {
+      const parsed = JSON.parse(payload);
+      if (parsed && typeof parsed === "object") {
+        const normalized = normalizeSequenceIdsObject(parsed);
+        return (normalized === parsed ? payload : JSON.stringify(normalized)) as T;
+      }
+    } catch {
+      return payload;
+    }
+    return payload;
+  }
+  if (payload && typeof payload === "object") {
+    return normalizeSequenceIdsObject(payload) as T;
+  }
+  return payload;
+}
+
 /**
  * Publish JSON exactly as Bambu Studio's MachineObject::publish_json does
  * (DeviceManager.cpp:2462): the given message on device/<serial>/request at the
@@ -72,11 +169,12 @@ const stopAckMs = () => { const value = Number(process.env.BAMBU_STOP_ACK_MS); r
  * publish has no QoS (MQTT.js defaults to 0).
  */
 function publishStudioJson(client: BambuClient, message: Record<string, any>, qos: 0 | 1): Promise<void> {
+  const normalized = normalizeMqttSequenceIds(message);
   const mqttClient = (client as any).mqttClient;
   const serial = (client as any).config?.serialNumber;
-  if (!mqttClient || typeof mqttClient.publish !== "function" || typeof serial !== "string") return client.publish(message);
+  if (!mqttClient || typeof mqttClient.publish !== "function" || typeof serial !== "string") return client.publish(normalized);
   return new Promise((resolve, reject) => {
-    mqttClient.publish(`device/${serial}/request`, JSON.stringify(message), { qos }, (error?: Error) => {
+    mqttClient.publish(`device/${serial}/request`, JSON.stringify(normalized), { qos }, (error?: Error) => {
       if (error) reject(new Error(`Error publishing to device/${serial}/request: ${error.message}`));
       else resolve();
     });
@@ -290,7 +388,11 @@ function getPrinterKey(host: string, serial: string, token: string): string {
   return `${host}-${serial}-${token}`;
 }
 
-class TolerantBambuClient extends BambuClient {
+export class TolerantBambuClient extends BambuClient {
+  override publish(message: string | object): Promise<void> {
+    return super.publish(normalizeMqttSequenceIds(message));
+  }
+
   /**
    * H2D-class firmware streams push status immediately after subscribe, but
    * never answers bambu-node's initial get_version round-trip. Avoid treating
@@ -332,6 +434,7 @@ class TolerantBambuClient extends BambuClient {
    * plus `cert`/`key` when creds are available.
    */
   override async connect(): Promise<[void]> {
+    ensureUnpatchedBambuNodeGuard();
     await new Promise<void>((resolve, reject) => {
       const self: any = this;
       if (self.mqttClient) {

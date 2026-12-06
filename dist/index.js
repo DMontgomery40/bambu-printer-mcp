@@ -4172,7 +4172,10 @@ class BambuPrinterMCPServer {
                         if (slotArgs.filament_profile !== undefined) {
                             if (slotArgs.clear === true)
                                 throw new Error("clear: true resets the slot; do not also pass filament_profile.");
-                            profile = await amsSlotFilamentProfile(String(slotArgs.filament_profile));
+                            if (typeof slotArgs.filament_profile !== "string" || !slotArgs.filament_profile.trim()) {
+                                throw new Error("filament_profile must be a Bambu filament profile name.");
+                            }
+                            profile = await amsSlotFilamentProfile(slotArgs.filament_profile);
                         }
                         // Validate everything before any printer traffic.
                         const slotRequest = buildAmsSlotRequest(slotArgs, profile);

@@ -84,8 +84,8 @@ export function parseAmsSlotTarget(args: Record<string, unknown>): AmsSlotTarget
   }
   if (args.nozzle !== undefined) throw new Error('nozzle applies only to slot: "external" on dual-nozzle printers.');
   if (args.ams_id === undefined || args.tray_id === undefined) throw new Error('Missing slot: give ams_id and tray_id, or slot: "external".');
-  const amsId = Number(args.ams_id);
-  if (!Number.isInteger(amsId) || !((amsId >= 0 && amsId <= 3) || (amsId >= 128 && amsId <= 135))) {
+  const amsId = typeof args.ams_id === "string" && args.ams_id.trim() !== "" ? Number(args.ams_id) : args.ams_id;
+  if (typeof amsId !== "number" || !Number.isInteger(amsId) || !((amsId >= 0 && amsId <= 3) || (amsId >= 128 && amsId <= 135))) {
     throw new Error("ams_id must be an AMS unit from 0 to 3, or an AMS-HT unit from 128 to 135.");
   }
   const trayId = integerIn(args.tray_id, "tray_id", 0, amsId >= 128 ? 0 : 3);
@@ -114,6 +114,12 @@ export function buildAmsSlotRequest(args: Record<string, unknown>, profile?: Fil
     return { target, clear: true, filament: { ...CLEARED } };
   }
 
+  if (args.tray_info_idx !== undefined && typeof args.tray_info_idx !== "string") {
+    throw new Error("tray_info_idx must be a filament id such as GFL00.");
+  }
+  if (args.tray_type !== undefined && typeof args.tray_type !== "string") {
+    throw new Error("tray_type must be a filament type such as PLA or PETG.");
+  }
   const trayInfoIdx = String(args.tray_info_idx ?? profile?.filamentId ?? "").trim();
   const trayType = String(args.tray_type ?? profile?.filamentType ?? "").trim();
   if (!trayInfoIdx || !trayType) {

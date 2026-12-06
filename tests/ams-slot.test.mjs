@@ -42,8 +42,12 @@ test("explicit filament fields override the profile and drop its setting id", ()
 });
 
 test("slot ids are validated, including AMS-HT and the external spool", () => {
-  for (const bad of [{ ams_id: 4, tray_id: 0 }, { ams_id: -1, tray_id: 0 }, { ams_id: 136, tray_id: 0 }, { ams_id: 0.5, tray_id: 0 }]) {
-    assert.throws(() => buildAmsSlotRequest({ ...bad, color: "#fff000" }, PLA), /ams_id must be/);
+  for (const bad of [
+    { ams_id: 4, tray_id: 0 }, { ams_id: -1, tray_id: 0 }, { ams_id: 136, tray_id: 0 }, { ams_id: 0.5, tray_id: 0 },
+    { ams_id: "", tray_id: 0 }, { ams_id: "   ", tray_id: 0 }, { ams_id: null, tray_id: 0 },
+    { ams_id: false, tray_id: 0 }, { ams_id: true, tray_id: 0 }, { ams_id: [], tray_id: 0 },
+  ]) {
+    assert.throws(() => buildAmsSlotRequest({ ...bad, color: "#fff000" }, PLA), /ams_id must be/, JSON.stringify(bad));
   }
   assert.throws(() => buildAmsSlotRequest({ ams_id: 0, tray_id: 4, color: "#ffffff" }, PLA), /tray_id must be an integer from 0 to 3/);
   assert.throws(() => buildAmsSlotRequest({ ams_id: 128, tray_id: 1, color: "#ffffff" }, PLA), /tray_id must be an integer from 0 to 0/);
@@ -69,6 +73,10 @@ test("a filament needs an id, a type and a colour", () => {
   assert.throws(() => buildAmsSlotRequest({ ams_id: 0, tray_id: 0, color: "#ffffff" }), /Give filament_profile/);
   assert.throws(() => buildAmsSlotRequest({ ams_id: 0, tray_id: 0 }, PLA), /color is required/);
   assert.throws(() => buildAmsSlotRequest({ ams_id: 0, tray_id: 0, color: "#ffffff", tray_info_idx: "GF L00", tray_type: "PLA" }, PLA), /tray_info_idx must be/);
+  for (const bad of [null, 123, {}, []]) {
+    assert.throws(() => buildAmsSlotRequest({ ams_id: 0, tray_id: 0, color: "#ffffff", tray_info_idx: bad, tray_type: "PLA" }, PLA), /tray_info_idx must be/);
+    assert.throws(() => buildAmsSlotRequest({ ams_id: 0, tray_id: 0, color: "#ffffff", tray_info_idx: "GFL00", tray_type: bad }, PLA), /tray_type must be/);
+  }
   assert.throws(() => normalizeTrayColor("#12345"), /#RRGGBB/);
   assert.equal(normalizeTrayColor("#a1b2c3"), "A1B2C3FF");
   assert.equal(normalizeTrayColor("a1b2c380"), "A1B2C380");
@@ -341,5 +349,9 @@ test("set_ams_slot is listed with a closed schema and refuses bad requests befor
   assert.ok(badSlot.isError && /ams_id must be/.test(badSlot.text), badSlot.text);
   const hot = await call({ ...SLOT, tray_info_idx: "GFL99", tray_type: "PLA", nozzle_temp_min: 190, nozzle_temp_max: 320 });
   assert.ok(hot.isError && /nozzle_temp_max/.test(hot.text), hot.text);
+  const badProfile = await call({ ...SLOT, filament_profile: 42 });
+  assert.ok(badProfile.isError && /filament_profile must be/.test(badProfile.text), badProfile.text);
+  const emptyProfile = await call({ ...SLOT, filament_profile: "   " });
+  assert.ok(emptyProfile.isError && /filament_profile must be/.test(emptyProfile.text), emptyProfile.text);
   assert.equal(networkUsed(), false, "no request reached the network");
 });

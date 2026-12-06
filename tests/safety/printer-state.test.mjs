@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
-import { BambuImplementation } from '../../dist/printers/bambu.js';
+import { BambuImplementation, TolerantBambuClient, normalizeMqttSequenceIds } from '../../dist/printers/bambu.js';
 import { externalStorageState } from '../../dist/safety/printer-state.js';
 
 // A raw MQTT transport boundary; never contacts hardware.
@@ -42,6 +42,31 @@ test('idle P2S fresh safety requests work with a printer that ignores numeric se
   assert.deepEqual(requests.map(request => request.command), ['pushall', 'get_version']);
   for (const request of requests) assert.match(request.sequence_id, /^[0-9]+$/);
   assert.equal(printer.listenerCount('rawMessage'), 0);
+});
+
+test('TolerantBambuClient normalizes numeric MQTT sequence_id payloads to strings for unpatched installs (#182)', async () => {
+  const client = new TolerantBambuClient({ host: '127.0.0.1', serialNumber: '22ETEST', accessToken: 'fake' });
+  const sent = [];
+  client.mqttClient = {
+    publish(topic, payload, cb) {
+      sent.push({ topic, payload });
+      cb?.();
+    },
+  };
+  const numericPushAll = { pushing: { sequence_id: 1, command: 'pushall' } };
+  await client.publish(numericPushAll);
+  assert.equal(numericPushAll.pushing.sequence_id, 1, 'input payload is not mutated');
+  await client.publish(JSON.stringify({ info: { sequence_id: 2, command: 'get_version' } }));
+  const stringCmd = { print: { sequence_id: '3', command: 'gcode_line', param: 'M105\n' } };
+  assert.equal(normalizeMqttSequenceIds(stringCmd), stringCmd, 'already-string payloads are returned untouched');
+  await client.publish(stringCmd);
+
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent.map(entry => entry.topic), ['device/22ETEST/request', 'device/22ETEST/request', 'device/22ETEST/request']);
+  const parsed = sent.map(entry => JSON.parse(entry.payload));
+  assert.strictEqual(parsed[0].pushing.sequence_id, '1');
+  assert.strictEqual(parsed[1].info.sequence_id, '2');
+  assert.strictEqual(parsed[2].print.sequence_id, '3');
 });
 
 const fresh = (raw = {}, extra = {}) => ({

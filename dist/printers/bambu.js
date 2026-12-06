@@ -28,7 +28,7 @@ import { Client as FTPClient } from "basic-ftp";
 import { uploadBytes } from "./ftp-upload.js";
 import { mergeBambuReport } from "./report-merge.js";
 import * as mqtt from "mqtt";
-import { BambuClient, GCodeFileCommand, GCodeLineCommand, PushAllCommand, UpdateFanCommand, UpdateLightCommand, } from "bambu-node";
+import { BambuClient, GCodeFileCommand, GCodeLineCommand, PrinterModel, PushAllCommand, UpdateFanCommand, UpdateLightCommand, } from "bambu-node";
 /**
  * Post-Jan-2025 H2D firmware requires mTLS with a Bambu-issued client cert.
  * Loads cert+key once from:
@@ -56,6 +56,99 @@ const AMS_SLOT_READBACK_MS = 10000;
 const AMS_SLOT_READBACK_INTERVAL_MS = 1000;
 /** How long a stop waits for the printer's MQTT PUBACK before its client is closed (BAMBU_STOP_ACK_MS for tests). */
 const stopAckMs = () => { const value = Number(process.env.BAMBU_STOP_ACK_MS); return Number.isInteger(value) && value > 0 ? value : 10000; };
+const KNOWN_BAMBU_NODE_INTERNAL_ERRORS = new Set([
+    "Printer model not supported!",
+    "OTA module version data not found, unable to determine printer model!",
+    "Edge case detected while updating printer status!",
+]);
+let unpatchedGuardInstalled = false;
+function isBambuNodePatched() {
+    return PrinterModel?.P2S === "P2S";
+}
+function ensureUnpatchedBambuNodeGuard() {
+    if (unpatchedGuardInstalled || isBambuNodePatched())
+        return;
+    unpatchedGuardInstalled = true;
+    console.error("[bambu-printer-mcp] Detected unpatched bambu-node (dependency postinstall script did not run). " +
+        "Applying runtime string sequence_id normalization and internal status-error guard. " +
+        "If you installed with Bun, run `bun pm trust bambu-printer-mcp` (or add \"bambu-printer-mcp\" to trustedDependencies); " +
+        "if you installed with pnpm 10+, run `pnpm approve-builds`.");
+    process.on("unhandledRejection", (reason) => {
+        if (reason instanceof Error &&
+            KNOWN_BAMBU_NODE_INTERNAL_ERRORS.has(reason.message) &&
+            typeof reason.stack === "string" &&
+            /[\\/]bambu-node[\\/]/.test(reason.stack)) {
+            console.error(`[bambu-node] Ignored internal status-tracking error: ${reason.message} ` +
+                "Safety checks use fresh raw MQTT reports instead.");
+            return;
+        }
+        throw reason;
+    });
+}
+function normalizeSequenceIdsObject(value, seen = new WeakSet()) {
+    if (!value || typeof value !== "object")
+        return value;
+    if (Array.isArray(value)) {
+        if (seen.has(value))
+            return value;
+        seen.add(value);
+        let changed = false;
+        const out = value.map((item) => {
+            const next = normalizeSequenceIdsObject(item, seen);
+            if (next !== item)
+                changed = true;
+            return next;
+        });
+        return changed ? out : value;
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null)
+        return value;
+    if (seen.has(value))
+        return value;
+    seen.add(value);
+    const record = value;
+    let changed = false;
+    const copy = {};
+    for (const [key, entry] of Object.entries(record)) {
+        if (key === "sequence_id" && typeof entry === "number" && Number.isFinite(entry)) {
+            copy[key] = String(entry);
+            changed = true;
+        }
+        else {
+            const next = normalizeSequenceIdsObject(entry, seen);
+            if (next !== entry)
+                changed = true;
+            copy[key] = next;
+        }
+    }
+    return changed ? copy : value;
+}
+/**
+ * Ensure MQTT command `sequence_id` fields are serialized as strings even if
+ * `bambu-node`'s postinstall patch was skipped (for example under Bun or pnpm 10+
+ * lifecycle script restrictions). P2S firmware 01.03.00.00 silently ignores
+ * numeric sequence IDs (#182).
+ */
+export function normalizeMqttSequenceIds(payload) {
+    if (typeof payload === "string") {
+        try {
+            const parsed = JSON.parse(payload);
+            if (parsed && typeof parsed === "object") {
+                const normalized = normalizeSequenceIdsObject(parsed);
+                return (normalized === parsed ? payload : JSON.stringify(normalized));
+            }
+        }
+        catch {
+            return payload;
+        }
+        return payload;
+    }
+    if (payload && typeof payload === "object") {
+        return normalizeSequenceIdsObject(payload);
+    }
+    return payload;
+}
 /**
  * Publish JSON exactly as Bambu Studio's MachineObject::publish_json does
  * (DeviceManager.cpp:2462): the given message on device/<serial>/request at the
@@ -63,12 +156,13 @@ const stopAckMs = () => { const value = Number(process.env.BAMBU_STOP_ACK_MS); r
  * publish has no QoS (MQTT.js defaults to 0).
  */
 function publishStudioJson(client, message, qos) {
+    const normalized = normalizeMqttSequenceIds(message);
     const mqttClient = client.mqttClient;
     const serial = client.config?.serialNumber;
     if (!mqttClient || typeof mqttClient.publish !== "function" || typeof serial !== "string")
-        return client.publish(message);
+        return client.publish(normalized);
     return new Promise((resolve, reject) => {
-        mqttClient.publish(`device/${serial}/request`, JSON.stringify(message), { qos }, (error) => {
+        mqttClient.publish(`device/${serial}/request`, JSON.stringify(normalized), { qos }, (error) => {
             if (error)
                 reject(new Error(`Error publishing to device/${serial}/request: ${error.message}`));
             else
@@ -215,7 +309,10 @@ async function invokeWithoutAck(printer, command) {
 function getPrinterKey(host, serial, token) {
     return `${host}-${serial}-${token}`;
 }
-class TolerantBambuClient extends BambuClient {
+export class TolerantBambuClient extends BambuClient {
+    publish(message) {
+        return super.publish(normalizeMqttSequenceIds(message));
+    }
     /**
      * H2D-class firmware streams push status immediately after subscribe, but
      * never answers bambu-node's initial get_version round-trip. Avoid treating
@@ -268,6 +365,7 @@ class TolerantBambuClient extends BambuClient {
      * plus `cert`/`key` when creds are available.
      */
     async connect() {
+        ensureUnpatchedBambuNodeGuard();
         await new Promise((resolve, reject) => {
             const self = this;
             if (self.mqttClient) {
