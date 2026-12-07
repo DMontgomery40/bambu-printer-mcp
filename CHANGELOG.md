@@ -2,7 +2,7 @@
 
 ## [1.1.112] – 2026-12-06
 
-- Add real Counterpart app screenshots and a P1S chamber print photo to the README showcase strip, the documentation site homepage, and [docs/COUNTERPART.md](./docs/COUNTERPART.md).
+- Add real Counterpart app screenshots to the README showcase strip, the documentation site homepage, and [docs/COUNTERPART.md](./docs/COUNTERPART.md).
 - Strip EXIF, GPS, and XMP metadata from all setup photos and documentation images in `docs/images/`.
 
 ## [1.1.111] – 2026-12-06
