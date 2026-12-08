@@ -556,10 +556,16 @@ test("an HMS or print_error code missing from the bundled tables uses the user's
   // Bambu Studio 2.9+ stores server-pushed tables under hms/cloud/ and bundled copies under hms/local/.
   fs.mkdirSync(path.join(directory, "hms", "cloud"), { recursive: true });
   fs.mkdirSync(path.join(directory, "hms", "local"), { recursive: true });
-  fs.writeFileSync(path.join(directory, "hms", "local", "hms_en_22E.json"), table([{ ecode: "050002000003000D", intro: "Local P2S wifi error" }], []));
+  fs.writeFileSync(path.join(directory, "hms", "hms_en_22E.json"), table([{ ecode: "050002000003000E", intro: "Legacy P2S text" }], []));
+  fs.writeFileSync(path.join(directory, "hms", "local", "hms_en_22E.json"), table([{ ecode: "050002000003000D", intro: "Local P2S wifi error" }, { ecode: "050002000003000E", intro: "Local 2.9 P2S text" }], []));
   fs.writeFileSync(path.join(directory, "hms", "cloud", "hms_en_22E.json"), table([{ ecode: "050002000003000D", intro: "Cloud P2S wifi error" }], []));
-  const p2sCloud = Object.fromEntries(progress({ gcode_state: "IDLE", print_error: 0, hms: [{ attr: 0x05000200, code: 0x0003000d }] }, { serial: "22ETEST", model: "p2s" }).problems.map((problem) => [problem.code, problem.message]));
+  const p2sCloud = Object.fromEntries(progress({
+    gcode_state: "IDLE",
+    print_error: 0,
+    hms: [{ attr: 0x05000200, code: 0x0003000d }, { attr: 0x05000200, code: 0x0003000e }],
+  }, { serial: "22ETEST", model: "p2s" }).problems.map((problem) => [problem.code, problem.message]));
   assert.equal(p2sCloud["0500_0200_0003_000D"], "Cloud P2S wifi error");
+  assert.equal(p2sCloud["0500_0200_0003_000E"], "Local 2.9 P2S text");
 
   process.env.BAMBU_STUDIO_CONFIG = "";
   assert.match(progress(raw).problems.find((problem) => problem.code === "0300_0D00_0002_0001").message, /has no description/);

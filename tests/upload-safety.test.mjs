@@ -277,7 +277,7 @@ test("FTP does not issue MKD or retry when 553 occurs with /cache already presen
 
 test("FTP reports missing cache/ and failed MKD while preserving code 553 when storage refuses writes", async t => {
   const file = await artifact(t);
-  const refusal = Object.assign(new Error("553 Could not create file."), { code: 553 });
+  const refusal = Object.assign(new Error("553 Could not create file."), { name: "FTPError", code: 553 });
   const mkdRefusal = Object.assign(new Error("550 Create directory operation failed."), { code: 550 });
   const { printer, events } = fakeFtp(t, [], undefined, {
     listByPath: { "/cache": [], "/": [{ name: "timelapse", isDirectory: true }] },
@@ -287,10 +287,23 @@ test("FTP reports missing cache/ and failed MKD while preserving code 553 when s
   const error = await printer.ftpUpload(credentials[0], credentials[2], file, "/cache/checked-new.gcode")
     .then(() => assert.fail("expected upload refusal"), err => err);
   assert.equal(error.code, 553);
+  assert.equal(error.name, "FTPError");
+  assert.equal(error.cause, refusal);
   assert.match(error.message, /^553 Could not create file\./);
   assert.match(error.message, /no cache\/ folder and refused to create it/i);
   assert.match(error.message, /restart the printer/i);
   assert.deepEqual(events.map(e => e.action), ["access", "list", "upload-error", "list", "send"]);
+});
+
+test("FTP treats uppercase CACHE directory on FAT/exFAT as existing without issuing MKD", async t => {
+  const file = await artifact(t);
+  const refusal = Object.assign(new Error("553 Could not create file."), { code: 553 });
+  const { printer, events } = fakeFtp(t, [], undefined, {
+    listByPath: { "/cache": [], "/": [{ name: "CACHE", isDirectory: true }] },
+    uploadErrors: [refusal],
+  });
+  await assert.rejects(printer.ftpUpload(credentials[0], credentials[2], file, "/cache/checked-new.gcode"), error => error === refusal);
+  assert.deepEqual(events.map(e => e.action), ["access", "list", "upload-error", "list"]);
 });
 
 test("FTP reports a regular file named cache blocking /cache creation without issuing MKD", async t => {

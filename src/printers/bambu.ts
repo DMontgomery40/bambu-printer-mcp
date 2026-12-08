@@ -263,11 +263,32 @@ const MODEL_ID_TO_NAME: Record<string, string> = {
 
 const H2_MODEL_NAMES = new Set(["h2", "h2c", "h2d", "h2dpro", "h2d pro", "h2s", "x2d"]);
 
-const STORAGE_HINT_INCLUDED = Symbol("ftpsStorageHintIncluded");
+const SUPPRESS_STORAGE_HINT = Symbol("ftpsSuppressStorageHint");
+const SUPPRESS_ALL_553_HINTS = Symbol("ftpsSuppressAll553Hints");
 
 function isFtpCode(error: unknown, code: number): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return (error as { code?: unknown })?.code === code || new RegExp(`^${code}\\b`).test(message);
+}
+
+function ftpStorageError(
+  originalError: unknown,
+  detail: string,
+  suppressAllHints = false
+): Error & { code?: unknown; cause?: unknown; [SUPPRESS_STORAGE_HINT]?: boolean; [SUPPRESS_ALL_553_HINTS]?: boolean } {
+  const original = originalError instanceof Error ? originalError.message : String(originalError);
+  const err = new Error(`${original} ${detail}`) as Error & {
+    code?: unknown;
+    cause?: unknown;
+    [SUPPRESS_STORAGE_HINT]?: boolean;
+    [SUPPRESS_ALL_553_HINTS]?: boolean;
+  };
+  err.cause = originalError;
+  if (originalError instanceof Error && originalError.name) err.name = originalError.name;
+  if ((originalError as { code?: unknown })?.code !== undefined) err.code = (originalError as { code?: unknown }).code;
+  err[SUPPRESS_STORAGE_HINT] = true;
+  if (suppressAllHints) err[SUPPRESS_ALL_553_HINTS] = true;
+  return err;
 }
 
 /**
@@ -279,12 +300,13 @@ function isFtpCode(error: unknown, code: number): boolean {
  */
 export function ftpsRefusalHint(error: unknown, model: string | undefined): string {
   if (!isFtpCode(error, 553)) return "";
+  if ((error as { [SUPPRESS_ALL_553_HINTS]?: boolean })?.[SUPPRESS_ALL_553_HINTS]) return "";
   if (normalizeModel(model) === "x1c") {
     return ' X1C firmware 01.12.00.00 has been seen refusing every direct FTPS upload this way. ' +
       'Retry with connection_mode: "bambu_native", which uploads through Bambu Studio\'s networking plug-in ' +
       '(on macOS, first run npm run build:native in the package directory; on Linux, bambu-printer-mcp-native-setup).';
   }
-  if ((error as { [STORAGE_HINT_INCLUDED]?: boolean })?.[STORAGE_HINT_INCLUDED]) return "";
+  if ((error as { [SUPPRESS_STORAGE_HINT]?: boolean })?.[SUPPRESS_STORAGE_HINT]) return "";
   return " Check that the printer's SD card or USB drive is inserted, mounted, and writable (a freshly formatted drive may need a printer restart).";
 }
 
@@ -2199,9 +2221,9 @@ export class BambuImplementation {
       // `files` names them with a leading slash, the form delete_printer_file and start_print_job accept.
       if (storesAtFtpRoot(undefined, serial)) filesByDirectory["/"] = root.filter(entry => !entry.isDirectory && !entry.isSymbolicLink).map(entry => entry.name);
       for (const directory of directories) {
-        const present = root.some(entry => entry.name === directory && (entry.isDirectory || entry.isSymbolicLink));
-        if (present) {
-          filesByDirectory[directory] = (await client.list(`/${directory}`)).map(entry => entry.name);
+        const match = root.find(entry => entry.name.toLowerCase() === directory && (entry.isDirectory || entry.isSymbolicLink));
+        if (match) {
+          filesByDirectory[directory] = (await client.list(`/${match.name}`)).map(entry => entry.name);
         } else {
           filesByDirectory[directory] = [];
           missingDirectories.push(directory);
@@ -2279,7 +2301,10 @@ export class BambuImplementation {
             await this.ftpUpload(host, token, snapshot, `/${destination}`);
           } catch (error) {
             const hint = ftpsRefusalHint(error, model);
-            if (hint && error instanceof Error) error.message += hint;
+            if (hint) {
+              if (error instanceof Error) error.message += hint;
+              else throw new Error(`${String(error)}${hint}`);
+            }
             throw error;
           }
         }
@@ -2313,7 +2338,10 @@ export class BambuImplementation {
       await this.ftpUpload(host, token, filePath, `/${remotePath}`);
     } catch (error) {
       const hint = ftpsRefusalHint(error, model);
-      if (hint && error instanceof Error) error.message += hint;
+      if (hint) {
+        if (error instanceof Error) error.message += hint;
+        else throw new Error(`${String(error)}${hint}`);
+      }
       throw error;
     }
     const dispatchStatus = await this.getSafetyStatus(host, serial, token);
@@ -2904,16 +2932,14 @@ export class BambuImplementation {
     } catch {
       throw originalError;
     }
-    const cacheEntry = root.find(entry => entry.name === "cache");
+    const cacheEntry = root.find(entry => entry.name.toLowerCase() === "cache");
     if (cacheEntry) {
       if (!cacheEntry.isDirectory && !cacheEntry.isSymbolicLink) {
-        const original = originalError instanceof Error ? originalError.message : String(originalError);
-        const err = new Error(
-          `${original} The printer's storage has a file named cache at the root instead of a cache/ directory.`
-        ) as Error & { code?: unknown; [STORAGE_HINT_INCLUDED]?: boolean };
-        if ((originalError as { code?: unknown })?.code !== undefined) err.code = (originalError as { code?: unknown }).code;
-        err[STORAGE_HINT_INCLUDED] = true;
-        throw err;
+        throw ftpStorageError(
+          originalError,
+          `The printer's storage has a file named ${cacheEntry.name} at the root instead of a cache/ directory.`,
+          true
+        );
       }
       throw originalError;
     }
@@ -2921,14 +2947,11 @@ export class BambuImplementation {
       await client.send("MKD /cache");
     } catch (mkdError) {
       const detail = mkdError instanceof Error ? mkdError.message : String(mkdError);
-      const original = originalError instanceof Error ? originalError.message : String(originalError);
-      const err = new Error(
-        `${original} The printer's storage has no cache/ folder and refused to create it (${detail}); ` +
+      throw ftpStorageError(
+        originalError,
+        `The printer's storage has no cache/ folder and refused to create it (${detail}); ` +
         "check that the SD card or USB drive is mounted and writable, or restart the printer."
-      ) as Error & { code?: unknown; [STORAGE_HINT_INCLUDED]?: boolean };
-      if ((originalError as { code?: unknown })?.code !== undefined) err.code = (originalError as { code?: unknown }).code;
-      err[STORAGE_HINT_INCLUDED] = true;
-      throw err;
+      );
     }
   }
 

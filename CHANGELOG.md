@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.1.113] – 2026-12-08
 
 - Auto-create a missing `/cache` folder with an absolute `MKD /cache` command (no CWD mutation) and retry the upload once when FTPS uploads into `/cache` hit `553` (or `LIST /cache` returns `550`) and a fresh root listing confirms `cache/` does not exist on the printer's drive (#207). When `MKD /cache` itself is refused or `553` persists on non-X1C models, report the storage/mount/restart hint while keeping X1C's `bambu_native` hint and failing closed if `/cache` already exists.
 - Report `missingDirectories` in `list_printer_files` whenever `cache/`, `timelapse/`, or `logs/` is absent from the printer's root listing, keeping `directories` empty-array keys unchanged for compatibility (#207).

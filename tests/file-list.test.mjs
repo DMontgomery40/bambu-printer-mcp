@@ -134,3 +134,17 @@ test("P1S listing does not expose unsupported root paths when cache has the same
     missingDirectories: ["timelapse", "logs"],
   });
 });
+
+test("file listing matches uppercase FAT/exFAT directory names without marking them missing", async t => {
+  const calls = ftp(t, {
+    "/": [directory("CACHE"), directory("timelapse"), directory("logs")],
+    "/CACHE": [file("cube.3mf")],
+    "/timelapse": [],
+    "/logs": [],
+  });
+  assert.deepEqual(await new BambuImplementation().getFiles(...credentials), {
+    files: ["cache/cube.3mf"],
+    directories: { cache: ["cube.3mf"], timelapse: [], logs: [] },
+  });
+  assert.deepEqual(calls.slice(1), [["list", "/"], ["list", "/CACHE"], ["list", "/timelapse"], ["list", "/logs"], ["close"]]);
+});

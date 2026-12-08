@@ -245,10 +245,24 @@ const MODEL_ID_TO_NAME = {
     C13: "X1E",
 };
 const H2_MODEL_NAMES = new Set(["h2", "h2c", "h2d", "h2dpro", "h2d pro", "h2s", "x2d"]);
-const STORAGE_HINT_INCLUDED = Symbol("ftpsStorageHintIncluded");
+const SUPPRESS_STORAGE_HINT = Symbol("ftpsSuppressStorageHint");
+const SUPPRESS_ALL_553_HINTS = Symbol("ftpsSuppressAll553Hints");
 function isFtpCode(error, code) {
     const message = error instanceof Error ? error.message : String(error);
     return error?.code === code || new RegExp(`^${code}\\b`).test(message);
+}
+function ftpStorageError(originalError, detail, suppressAllHints = false) {
+    const original = originalError instanceof Error ? originalError.message : String(originalError);
+    const err = new Error(`${original} ${detail}`);
+    err.cause = originalError;
+    if (originalError instanceof Error && originalError.name)
+        err.name = originalError.name;
+    if (originalError?.code !== undefined)
+        err.code = originalError.code;
+    err[SUPPRESS_STORAGE_HINT] = true;
+    if (suppressAllHints)
+        err[SUPPRESS_ALL_553_HINTS] = true;
+    return err;
 }
 /**
  * Actionable hint appended when a direct FTPS upload is refused with 553.
@@ -260,12 +274,14 @@ function isFtpCode(error, code) {
 export function ftpsRefusalHint(error, model) {
     if (!isFtpCode(error, 553))
         return "";
+    if (error?.[SUPPRESS_ALL_553_HINTS])
+        return "";
     if (normalizeModel(model) === "x1c") {
         return ' X1C firmware 01.12.00.00 has been seen refusing every direct FTPS upload this way. ' +
             'Retry with connection_mode: "bambu_native", which uploads through Bambu Studio\'s networking plug-in ' +
             '(on macOS, first run npm run build:native in the package directory; on Linux, bambu-printer-mcp-native-setup).';
     }
-    if (error?.[STORAGE_HINT_INCLUDED])
+    if (error?.[SUPPRESS_STORAGE_HINT])
         return "";
     return " Check that the printer's SD card or USB drive is inserted, mounted, and writable (a freshly formatted drive may need a printer restart).";
 }
@@ -1980,9 +1996,9 @@ export class BambuImplementation {
             if (storesAtFtpRoot(undefined, serial))
                 filesByDirectory["/"] = root.filter(entry => !entry.isDirectory && !entry.isSymbolicLink).map(entry => entry.name);
             for (const directory of directories) {
-                const present = root.some(entry => entry.name === directory && (entry.isDirectory || entry.isSymbolicLink));
-                if (present) {
-                    filesByDirectory[directory] = (await client.list(`/${directory}`)).map(entry => entry.name);
+                const match = root.find(entry => entry.name.toLowerCase() === directory && (entry.isDirectory || entry.isSymbolicLink));
+                if (match) {
+                    filesByDirectory[directory] = (await client.list(`/${match.name}`)).map(entry => entry.name);
                 }
                 else {
                     filesByDirectory[directory] = [];
@@ -2058,8 +2074,12 @@ export class BambuImplementation {
                     }
                     catch (error) {
                         const hint = ftpsRefusalHint(error, model);
-                        if (hint && error instanceof Error)
-                            error.message += hint;
+                        if (hint) {
+                            if (error instanceof Error)
+                                error.message += hint;
+                            else
+                                throw new Error(`${String(error)}${hint}`);
+                        }
                         throw error;
                     }
                 }
@@ -2093,8 +2113,12 @@ export class BambuImplementation {
         }
         catch (error) {
             const hint = ftpsRefusalHint(error, model);
-            if (hint && error instanceof Error)
-                error.message += hint;
+            if (hint) {
+                if (error instanceof Error)
+                    error.message += hint;
+                else
+                    throw new Error(`${String(error)}${hint}`);
+            }
             throw error;
         }
         const dispatchStatus = await this.getSafetyStatus(host, serial, token);
@@ -2639,15 +2663,10 @@ export class BambuImplementation {
         catch {
             throw originalError;
         }
-        const cacheEntry = root.find(entry => entry.name === "cache");
+        const cacheEntry = root.find(entry => entry.name.toLowerCase() === "cache");
         if (cacheEntry) {
             if (!cacheEntry.isDirectory && !cacheEntry.isSymbolicLink) {
-                const original = originalError instanceof Error ? originalError.message : String(originalError);
-                const err = new Error(`${original} The printer's storage has a file named cache at the root instead of a cache/ directory.`);
-                if (originalError?.code !== undefined)
-                    err.code = originalError.code;
-                err[STORAGE_HINT_INCLUDED] = true;
-                throw err;
+                throw ftpStorageError(originalError, `The printer's storage has a file named ${cacheEntry.name} at the root instead of a cache/ directory.`, true);
             }
             throw originalError;
         }
@@ -2656,13 +2675,8 @@ export class BambuImplementation {
         }
         catch (mkdError) {
             const detail = mkdError instanceof Error ? mkdError.message : String(mkdError);
-            const original = originalError instanceof Error ? originalError.message : String(originalError);
-            const err = new Error(`${original} The printer's storage has no cache/ folder and refused to create it (${detail}); ` +
+            throw ftpStorageError(originalError, `The printer's storage has no cache/ folder and refused to create it (${detail}); ` +
                 "check that the SD card or USB drive is mounted and writable, or restart the printer.");
-            if (originalError?.code !== undefined)
-                err.code = originalError.code;
-            err[STORAGE_HINT_INCLUDED] = true;
-            throw err;
         }
     }
     async waitForTlsSession(ftpClient) {

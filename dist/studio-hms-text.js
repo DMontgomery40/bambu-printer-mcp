@@ -55,8 +55,8 @@ export function studioDownloadedText(kind, code, serial) {
     const prefix = serial.trim().toUpperCase().slice(0, 3);
     const files = [...(/^[0-9A-Z]{3}$/.test(prefix) ? [`hms_en_${prefix}.json`] : []), "hms_en.json"];
     // Bambu Studio 2.9+ stores server-pushed tables under hms/cloud/ and bundled copies under
-    // hms/local/, while earlier versions write directly into hms/. Prefer cloud first.
-    const subdirs = ["cloud", "", "local"];
+    // hms/local/, while earlier versions write directly into hms/. Prefer cloud, then local, then legacy hms/.
+    const subdirs = ["cloud", "local", ""];
     for (const name of files) {
         for (const sub of subdirs) {
             const text = load(path.join(directory, sub, name))?.[kind].get(code.toUpperCase());
