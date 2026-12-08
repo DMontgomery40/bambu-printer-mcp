@@ -12,9 +12,11 @@ import { BambuClient } from "bambu-node";
  */
 export declare function normalizeMqttSequenceIds<T>(payload: T): T;
 /**
+ * Actionable hint appended when a direct FTPS upload is refused with 553.
  * X1C firmware 01.12.00.00 was seen refusing every FTPS STOR with
  * "553 Could not create file." (card ready and writable, Developer Mode on)
- * while Bambu Studio's networking plug-in still printed. Name that route.
+ * while Bambu Studio's networking plug-in still printed. On other models,
+ * 553 usually means the SD card or USB drive is not mounted for writing yet.
  */
 export declare function ftpsRefusalHint(error: unknown, model: string | undefined): string;
 export declare function assertDirectPrintSupported(model: string | undefined, serial?: string): void;
@@ -244,6 +246,7 @@ export declare class BambuImplementation {
         object_ids: number[];
     }>;
     getFiles(host: string, serial: string, token: string): Promise<{
+        missingDirectories?: string[] | undefined;
         files: string[];
         directories: Record<string, string[]>;
     }>;
@@ -415,6 +418,12 @@ export declare class BambuImplementation {
      * again, resulting in e.g. /cache/cache/file.3mf).
      */
     private ftpUpload;
+    /**
+     * Create /cache on the printer's drive only when a fresh root listing confirms
+     * no cache entry exists. If /cache already exists (or the root cannot be listed),
+     * rethrow the original error so real permission or firmware refusals stay intact.
+     */
+    private createMissingCacheDir;
     private waitForTlsSession;
     disconnectAll(): Promise<void>;
 }

@@ -647,7 +647,7 @@ High-signal fields:
 
 List files stored on the printer's SD card. Scans the top-level folder (`directories["/"]`, where H2-series printers keep print and upload files; listed in `files` as `/<name>`) and the `cache/`, `timelapse/`, and `logs/` directories, and returns both a flat list and a directory-grouped breakdown.
 
-This is a read-only query: it never creates directories. Optional directories absent from a successful root listing return empty lists. Authentication, TLS, permission, and transfer failures are reported as errors rather than empty or partial results.
+This is a read-only query: it never creates directories. Optional directories absent from a successful root listing keep empty arrays in `directories` and are also listed in `missingDirectories` so callers can tell a missing folder from an empty one. Authentication, TLS, permission, and transfer failures are reported as errors rather than empty or partial results.
 
 ```json
 {

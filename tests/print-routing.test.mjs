@@ -183,6 +183,17 @@ test("an X1C upload-only FTPS refusal with 553 suggests the opt-in native route"
     assert.match(error.message, /^553 Could not create file\./);
     assert.equal(error.code, 553, "the FTP error itself is preserved");
     if (hinted) assert.match(error.message, /connection_mode: "bambu_native"/);
-    else assert.doesNotMatch(error.message, /bambu_native/);
+    else {
+      assert.doesNotMatch(error.message, /bambu_native/);
+      assert.match(error.message, /SD card or USB drive/i);
+    }
   }
+});
+
+test("P2S 553 refusal hints at storage mount or restart without suggesting bambu_native", async (t) => {
+  const { error } = await capture(t, "p2s", "22ETEST", { useAMS: false, ftpError: ftpRefusal(553, "Could not create file.") });
+  assert.equal(error.code, "printer-upload-failed");
+  assert.doesNotMatch(error.message, /bambu_native/);
+  assert.match(error.message, /SD card or USB drive/i);
+  assert.match(error.message, /printer restart/i);
 });
