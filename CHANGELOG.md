@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Auto-create a missing `/cache` folder with an absolute `MKD /cache` command (no CWD mutation) and retry the upload once when FTPS uploads into `/cache` hit `553` (or `LIST /cache` returns `550`) and a fresh root listing confirms `cache/` does not exist on the printer's drive (#207). When `MKD /cache` itself is refused or `553` persists on non-X1C models, report the storage/mount/restart hint while keeping X1C's `bambu_native` hint and failing closed if `/cache` already exists.
+- Report `missingDirectories` in `list_printer_files` whenever `cache/`, `timelapse/`, or `logs/` is absent from the printer's root listing, keeping `directories` empty-array keys unchanged for compatibility (#207).
+- Check Bambu Studio 2.9+'s `hms/cloud/` (and `hms/local/`) subdirectories before/alongside `hms/` in `studioDownloadedText` so `counterpart_print_progress` picks up server-updated HMS descriptions installed by Bambu Studio 2.9+ (#206). Display text only; the print-safety HMS gate remains pinned to bundled tables.
+- Credit [@chasemakes](https://github.com/chasemakes) for the P2S firmware `01.03.00.00` freshly-formatted USB drive reproduction and `MKD cache` verification in #207 and the Bambu Studio 2.9.2 `hms/cloud/` layout report in #206. Maintainer validation uses offline mocked-FTPS and fixture regressions; no maintainer physical P2S test is claimed.
+
 ## [1.1.112] – 2026-12-06
 
 - Add real Counterpart app screenshots to the README showcase strip, the documentation site homepage, and [docs/COUNTERPART.md](./docs/COUNTERPART.md).

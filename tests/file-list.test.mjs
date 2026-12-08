@@ -51,10 +51,12 @@ test("file listing preserves its response and uses shared FTPS options and absol
   assert.deepEqual(calls.slice(1), [["list", "/"], ["list", "/cache"], ["list", "/timelapse"], ["list", "/logs"], ["close"]]);
 });
 
-test("optional directories absent from a successful root listing remain empty without creation", async t => {
+test("optional directories absent from a successful root listing remain empty without creation and are named in missingDirectories", async t => {
   const calls = ftp(t, { "/": [directory("timelapse")], "/timelapse": [] });
   assert.deepEqual(await new BambuImplementation().getFiles(...credentials), {
-    files: [], directories: { cache: [], timelapse: [], logs: [] },
+    files: [],
+    directories: { cache: [], timelapse: [], logs: [] },
+    missingDirectories: ["cache", "logs"],
   });
   assert.deepEqual(calls.slice(1), [["list", "/"], ["list", "/timelapse"], ["close"]]);
 });
@@ -69,6 +71,7 @@ test("file listing includes files at the root without listing other directories"
   assert.deepEqual(await new BambuImplementation().getFiles("127.0.0.1", "31BTESTFILES", "DUMMY"), {
     files: ["/checked-1-job.gcode.3mf"],
     directories: { "/": ["checked-1-job.gcode.3mf"], cache: [], timelapse: [], logs: [] },
+    missingDirectories: ["logs"],
   });
   assert.deepEqual(calls.slice(1), [["list", "/"], ["list", "/cache"], ["list", "/timelapse"], ["close"]]);
 });
@@ -126,6 +129,8 @@ test("MCP tool and resource report listing failures instead of successful empty 
 test("P1S listing does not expose unsupported root paths when cache has the same name", async t => {
   ftp(t, { "/": [directory("cache"), file("job.gcode")], "/cache": [file("job.gcode")] });
   assert.deepEqual(await new BambuImplementation().getFiles("127.0.0.1", "01PTESTFILES", "DUMMY"), {
-    files: ["cache/job.gcode"], directories: {cache: ["job.gcode"], timelapse: [], logs: []},
+    files: ["cache/job.gcode"],
+    directories: { cache: ["job.gcode"], timelapse: [], logs: [] },
+    missingDirectories: ["timelapse", "logs"],
   });
 });

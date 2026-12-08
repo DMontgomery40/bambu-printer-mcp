@@ -245,18 +245,29 @@ const MODEL_ID_TO_NAME = {
     C13: "X1E",
 };
 const H2_MODEL_NAMES = new Set(["h2", "h2c", "h2d", "h2dpro", "h2d pro", "h2s", "x2d"]);
+const STORAGE_HINT_INCLUDED = Symbol("ftpsStorageHintIncluded");
+function isFtpCode(error, code) {
+    const message = error instanceof Error ? error.message : String(error);
+    return error?.code === code || new RegExp(`^${code}\\b`).test(message);
+}
 /**
+ * Actionable hint appended when a direct FTPS upload is refused with 553.
  * X1C firmware 01.12.00.00 was seen refusing every FTPS STOR with
  * "553 Could not create file." (card ready and writable, Developer Mode on)
- * while Bambu Studio's networking plug-in still printed. Name that route.
+ * while Bambu Studio's networking plug-in still printed. On other models,
+ * 553 usually means the SD card or USB drive is not mounted for writing yet.
  */
 export function ftpsRefusalHint(error, model) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (normalizeModel(model) !== "x1c" || (error?.code !== 553 && !/^553\b/.test(message)))
+    if (!isFtpCode(error, 553))
         return "";
-    return ' X1C firmware 01.12.00.00 has been seen refusing every direct FTPS upload this way. ' +
-        'Retry with connection_mode: "bambu_native", which uploads through Bambu Studio\'s networking plug-in ' +
-        '(on macOS, first run npm run build:native in the package directory; on Linux, bambu-printer-mcp-native-setup).';
+    if (normalizeModel(model) === "x1c") {
+        return ' X1C firmware 01.12.00.00 has been seen refusing every direct FTPS upload this way. ' +
+            'Retry with connection_mode: "bambu_native", which uploads through Bambu Studio\'s networking plug-in ' +
+            '(on macOS, first run npm run build:native in the package directory; on Linux, bambu-printer-mcp-native-setup).';
+    }
+    if (error?.[STORAGE_HINT_INCLUDED])
+        return "";
+    return " Check that the printer's SD card or USB drive is inserted, mounted, and writable (a freshly formatted drive may need a printer restart).";
 }
 export function assertDirectPrintSupported(model, serial) {
     if (model?.trim().toLowerCase() === "x2d" || serial?.trim().toUpperCase().startsWith("20P")) {
@@ -1950,6 +1961,7 @@ export class BambuImplementation {
         const client = new FTPClient(15000);
         const directories = ["cache", "timelapse", "logs"];
         const filesByDirectory = {};
+        const missingDirectories = [];
         try {
             await client.access({
                 host,
@@ -1969,9 +1981,13 @@ export class BambuImplementation {
                 filesByDirectory["/"] = root.filter(entry => !entry.isDirectory && !entry.isSymbolicLink).map(entry => entry.name);
             for (const directory of directories) {
                 const present = root.some(entry => entry.name === directory && (entry.isDirectory || entry.isSymbolicLink));
-                filesByDirectory[directory] = present
-                    ? (await client.list(`/${directory}`)).map(entry => entry.name)
-                    : [];
+                if (present) {
+                    filesByDirectory[directory] = (await client.list(`/${directory}`)).map(entry => entry.name);
+                }
+                else {
+                    filesByDirectory[directory] = [];
+                    missingDirectories.push(directory);
+                }
             }
         }
         finally {
@@ -1981,6 +1997,7 @@ export class BambuImplementation {
         return {
             files,
             directories: filesByDirectory,
+            ...(missingDirectories.length > 0 ? { missingDirectories } : {}),
         };
     }
     async uploadFile(host, serial, token, filePath, filename, print, bambuModel, upload) {
@@ -2071,7 +2088,15 @@ export class BambuImplementation {
         this.assertPrintPreflight(confirmedStatus, preflight);
         assertActive();
         const remotePath = path.posix.join(path.posix.dirname(filename), uniquePrintName(filename));
-        await this.ftpUpload(host, token, filePath, `/${remotePath}`);
+        try {
+            await this.ftpUpload(host, token, filePath, `/${remotePath}`);
+        }
+        catch (error) {
+            const hint = ftpsRefusalHint(error, model);
+            if (hint && error instanceof Error)
+                error.message += hint;
+            throw error;
+        }
         const dispatchStatus = await this.getSafetyStatus(host, serial, token);
         requirements = this.validateLoadedGcodeState(dispatchStatus, inspection);
         this.assertPrintPreflight(dispatchStatus, preflight);
@@ -2558,17 +2583,86 @@ export class BambuImplementation {
             await this.waitForTlsSession(client);
             // Use absolute path to avoid CWD side-effects
             const absoluteRemote = remotePath.startsWith("/") ? remotePath : `/${remotePath}`;
-            const entries = await client.list(path.posix.dirname(absoluteRemote));
+            const parentDir = path.posix.dirname(absoluteRemote);
+            let createdCacheDir = false;
+            let entries;
+            try {
+                entries = await client.list(parentDir);
+            }
+            catch (error) {
+                if (parentDir === "/cache" && isFtpCode(error, 550)) {
+                    await this.createMissingCacheDir(client, error);
+                    createdCacheDir = true;
+                    entries = [];
+                }
+                else {
+                    throw error;
+                }
+            }
             const destinationName = path.posix.basename(absoluteRemote).toLowerCase();
             if (entries.some(entry => entry.name.toLowerCase() === destinationName)) {
                 throw new Error(`Refusing to overwrite existing printer file ${absoluteRemote}. Choose a new filename.`);
             }
             const fileData = await fs.readFile(localPath);
             // Small writes, so a multi-megabyte job on a slow SD card is not mistaken for a stall.
-            await uploadBytes(client, fileData, absoluteRemote, { onProgress });
+            try {
+                await uploadBytes(client, fileData, absoluteRemote, { onProgress });
+            }
+            catch (error) {
+                // Freshly formatted drives (e.g. P2S USB drives running vsFTPd 3.0.5) may have no
+                // cache/ folder yet: LIST /cache returns empty and STOR fails with 553. Check the
+                // root and create /cache once with an absolute MKD (no CWD mutation), then retry.
+                if (parentDir === "/cache" && !createdCacheDir && isFtpCode(error, 553)) {
+                    await this.createMissingCacheDir(client, error);
+                    createdCacheDir = true;
+                    await uploadBytes(client, fileData, absoluteRemote, { onProgress });
+                }
+                else {
+                    throw error;
+                }
+            }
         }
         finally {
             client.close();
+        }
+    }
+    /**
+     * Create /cache on the printer's drive only when a fresh root listing confirms
+     * no cache entry exists. If /cache already exists (or the root cannot be listed),
+     * rethrow the original error so real permission or firmware refusals stay intact.
+     */
+    async createMissingCacheDir(client, originalError) {
+        let root;
+        try {
+            root = await client.list("/");
+        }
+        catch {
+            throw originalError;
+        }
+        const cacheEntry = root.find(entry => entry.name === "cache");
+        if (cacheEntry) {
+            if (!cacheEntry.isDirectory && !cacheEntry.isSymbolicLink) {
+                const original = originalError instanceof Error ? originalError.message : String(originalError);
+                const err = new Error(`${original} The printer's storage has a file named cache at the root instead of a cache/ directory.`);
+                if (originalError?.code !== undefined)
+                    err.code = originalError.code;
+                err[STORAGE_HINT_INCLUDED] = true;
+                throw err;
+            }
+            throw originalError;
+        }
+        try {
+            await client.send("MKD /cache");
+        }
+        catch (mkdError) {
+            const detail = mkdError instanceof Error ? mkdError.message : String(mkdError);
+            const original = originalError instanceof Error ? originalError.message : String(originalError);
+            const err = new Error(`${original} The printer's storage has no cache/ folder and refused to create it (${detail}); ` +
+                "check that the SD card or USB drive is mounted and writable, or restart the printer.");
+            if (originalError?.code !== undefined)
+                err.code = originalError.code;
+            err[STORAGE_HINT_INCLUDED] = true;
+            throw err;
         }
     }
     async waitForTlsSession(ftpClient) {
