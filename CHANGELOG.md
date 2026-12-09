@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.114] – 2026-12-09
+
+- Route A1 mini (`a1mini`, normalized across model aliases such as `Bambu Lab A1 mini`) `print_3mf` jobs through the same SD-root `/<file>` upload and `project_file` (`file:///sdcard/<file>`) dispatch as the full-size A1, replacing the legacy `/cache/` + `gcode_file` route that A1 mini firmware `01.09.00.00` rejects (#209), and expose A1/A1 mini root `/<file>` entries in `list_printer_files`, `delete_printer_file`, and explicit `/<file>` lookups while bare names keep referring to `cache/`. P1 and X1 models keep their legacy route.
+- Accept a P2S user-canceled terminal report (`gcode_state: "FAILED"`, `fail_reason: 50348044` / `0x0300400C`, `print_error: 50348044` or `0`, and a named prior job) as ready for the next print or AMS slot edit while keeping HMS, fresh identity, nozzle/material, and preflight job-binding checks intact (#210). Other print errors, missing/other `fail_reason` codes, non-`FAILED` states (including `PAUSE`), and models without hardware evidence remain blocked.
+- Credit [@kolyan94](https://github.com/kolyan94) for the A1 mini firmware `01.09.00.00` reproduction and multi-print local verification in #209, and [@lamadejs19](https://github.com/lamadejs19) for the P2S canceled-job MQTT payload evidence and local verification in #210. Maintainer validation uses offline mocked-transport regressions; no maintainer physical A1 mini or P2S print is claimed.
+
 ## [1.1.113] – 2026-12-08
 
 - Auto-create a missing `/cache` folder with an absolute `MKD /cache` command (no CWD mutation) and retry the upload once when FTPS uploads into `/cache` hit `553` (or `LIST /cache` returns `550`) and a fresh root listing confirms `cache/` does not exist on the printer's drive (#207). When `MKD /cache` itself is refused or `553` persists on non-X1C models, report the storage/mount/restart hint while keeping X1C's `bambu_native` hint and failing closed if `/cache` already exists.

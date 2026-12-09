@@ -61,20 +61,22 @@ test("optional directories absent from a successful root listing remain empty wi
   assert.deepEqual(calls.slice(1), [["list", "/"], ["list", "/timelapse"], ["close"]]);
 });
 
-// H2-series printers keep print and upload files at the root, beside cache/, timelapse/ and logs/.
-test("file listing includes files at the root without listing other directories", async t => {
-  const calls = ftp(t, {
-    "/": [directory("cache"), directory("timelapse"), directory("model"), file("checked-1-job.gcode.3mf"), { name: "link", isDirectory: false, isSymbolicLink: true }],
-    "/cache": [],
-    "/timelapse": [],
+// H2-series and A1-series printers keep print files at the root, beside cache/, timelapse/ and logs/.
+for (const serial of ["31BTESTFILES", "039TESTFILES", "030TESTFILES"]) {
+  test(`file listing includes files at the root without listing other directories (${serial.slice(0, 3)})`, async t => {
+    const calls = ftp(t, {
+      "/": [directory("cache"), directory("timelapse"), directory("model"), file("checked-1-job.gcode.3mf"), { name: "link", isDirectory: false, isSymbolicLink: true }],
+      "/cache": [],
+      "/timelapse": [],
+    });
+    assert.deepEqual(await new BambuImplementation().getFiles("127.0.0.1", serial, "DUMMY"), {
+      files: ["/checked-1-job.gcode.3mf"],
+      directories: { "/": ["checked-1-job.gcode.3mf"], cache: [], timelapse: [], logs: [] },
+      missingDirectories: ["logs"],
+    });
+    assert.deepEqual(calls.slice(1), [["list", "/"], ["list", "/cache"], ["list", "/timelapse"], ["close"]]);
   });
-  assert.deepEqual(await new BambuImplementation().getFiles("127.0.0.1", "31BTESTFILES", "DUMMY"), {
-    files: ["/checked-1-job.gcode.3mf"],
-    directories: { "/": ["checked-1-job.gcode.3mf"], cache: [], timelapse: [], logs: [] },
-    missingDirectories: ["logs"],
-  });
-  assert.deepEqual(calls.slice(1), [["list", "/"], ["list", "/cache"], ["list", "/timelapse"], ["close"]]);
-});
+}
 
 for (const code of [522, "ECONNRESET", "ETIMEDOUT", 550]) {
   for (const path of ["/", "/timelapse"]) {
