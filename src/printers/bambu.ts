@@ -340,6 +340,18 @@ function storesAtFtpRoot(model: unknown, serial: string): boolean {
   return isH2Series(model, serial) && normalizeModel(String(model ?? "")) !== "x2d" && !serial.toUpperCase().startsWith("20P");
 }
 
+/** A1 and A1 mini store print_3mf projects at the SD root (by model or 039/030 serial prefix). */
+function isA1Series(model: unknown, serial: string): boolean {
+  const normalized = normalizeModel(String(model ?? ""));
+  return normalized === "a1" || normalized === "a1mini" ||
+    (!normalized && (serial.startsWith("039") || serial.startsWith("030")));
+}
+
+/** Printers that place print_3mf or upload files at the FTP root, so listing, delete and explicit /<name> lookups see them. */
+function usesRootFileAddressing(model: unknown, serial: string): boolean {
+  return storesAtFtpRoot(model, serial) || isA1Series(model, serial);
+}
+
 /**
  * The printer path for a file name. A single leading slash with no other ("/job.gcode") names
  * a file at the FTP root on printers that store files there, as list_printer_files reports it;
@@ -347,7 +359,7 @@ function storesAtFtpRoot(model: unknown, serial: string): boolean {
  */
 function printerFilePath(filename: string, model: unknown, serial: string): string {
   const normalized = normalizedRemotePath(filename);
-  return /^\/[^/]+$/.test(filename) && storesAtFtpRoot(model, serial) ? filename.slice(1) : normalized;
+  return /^\/[^/]+$/.test(filename) && usesRootFileAddressing(model, serial) ? filename.slice(1) : normalized;
 }
 
 interface BambuPrintOptionsInternal {
@@ -1315,15 +1327,15 @@ export class BambuImplementation {
     remoteFileName = remoteFileName.replace(/\.gcode\.3mf\.gcode\.3mf$/i, ".gcode.3mf");
 
     // H2-series printers land files at the FTP root and reference them via ftp:///<name>.
-    // Full-size A1 uses SD root/project_file (reported on firmware 01.08.01.00).
-    // P1/X1/A1 mini retain their legacy cache/gcode_file route.
+    // A1 and A1 mini use SD root/project_file (reported on A1 firmware 01.08.01.00 and
+    // A1 mini firmware 01.09.00.00, #209).
+    // P1/X1 retain their legacy cache/gcode_file route.
     // P2S keeps the /cache/<name> upload but only accepts the H2-style
     // project_file command, referenced via ftp:///cache/<name> (verified on
     // P2S firmware 01.02.00.00; file:///sdcard/... fails with ERROR STATE).
     const isH2 = isH2Series(options.bambuModel, serial);
     const isP2S = serial.startsWith("22E") || isP2SModelName(options.bambuModel);
-    const isA1 = String(options.bambuModel ?? "").trim().toLowerCase() === "a1" ||
-      (!options.bambuModel && serial.startsWith("039"));
+    const isA1 = model === "a1" || model === "a1mini";
     const usesH2ProjectFile = isH2 || isP2S;
     const remoteProjectPath = isH2 || isA1 ? remoteFileName : `cache/${remoteFileName}`;
     const remoteUploadPath = `/${remoteProjectPath}`;
@@ -2217,9 +2229,9 @@ export class BambuImplementation {
       // Discover absent optional directories without creating them or treating
       // ambiguous FTP 550 responses (including permission errors) as emptiness.
       const root = await client.list("/");
-      // H2-series printers keep print and upload files at the root, beside these directories.
+      // H2-series and A1-series printers keep print files at the root, beside these directories.
       // `files` names them with a leading slash, the form delete_printer_file and start_print_job accept.
-      if (storesAtFtpRoot(undefined, serial)) filesByDirectory["/"] = root.filter(entry => !entry.isDirectory && !entry.isSymbolicLink).map(entry => entry.name);
+      if (usesRootFileAddressing(undefined, serial)) filesByDirectory["/"] = root.filter(entry => !entry.isDirectory && !entry.isSymbolicLink).map(entry => entry.name);
       for (const directory of directories) {
         const match = root.find(entry => entry.name.toLowerCase() === directory && (entry.isDirectory || entry.isSymbolicLink));
         if (match) {
@@ -2805,7 +2817,7 @@ export class BambuImplementation {
       );
     }
 
-    const atRoot = /^\/[^/]+$/.test(filename) && storesAtFtpRoot(undefined, serial);
+    const atRoot = /^\/[^/]+$/.test(filename) && usesRootFileAddressing(undefined, serial);
     const remotePath = atRoot || normalizedFileName.includes("/")
       ? normalizedFileName
       : `cache/${normalizedFileName}`;

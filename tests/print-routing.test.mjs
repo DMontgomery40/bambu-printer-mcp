@@ -49,20 +49,58 @@ async function capture(t, model, serial, { sparse = false, useAMS = true, suffix
   return { uploadedPath, remote: result.remoteProjectPath, cmd: published[0].print, result };
 }
 
-test("full-size A1 uploads to SD root and uses project_file", async (t) => {
-  const { uploadedPath, remote, cmd } = await capture(t, "a1", "039TEST");
+for (const [model, serial] of [["a1", "039TEST"], ["a1mini", "030TEST"]]) {
+  test(`${model} uploads .gcode.3mf to SD root and uses project_file`, async (t) => {
+    const { uploadedPath, remote, cmd } = await capture(t, model, serial);
+    assert.equal(path.posix.dirname(uploadedPath), "/");
+    assert.equal(cmd.command, "project_file");
+    assert.equal(cmd.url, `file:///sdcard/${remote}`);
+    assert.equal(cmd.ams_mapping[0], 1);
+  });
+
+  test(`${model} keeps an AMS selection beyond the fifth project filament`, async (t) => {
+    const { cmd } = await capture(t, model, serial, { sparse: true });
+    assert.deepEqual(cmd.ams_mapping, [-1, -1, -1, -1, -1, 1]);
+  });
+
+  test(`${model} normal 3MF uploads to SD root with project_file AMS mapping`, async (t) => {
+    const { uploadedPath, remote, cmd } = await capture(t, model, serial, { suffix: ".3mf" });
+    assert.equal(path.posix.dirname(uploadedPath), "/");
+    assert.equal(cmd.command, "project_file");
+    assert.equal(cmd.url, `file:///sdcard/${remote}`);
+    assert.equal(cmd.ams_mapping[0], 1);
+    assert.equal(cmd.use_ams, true);
+  });
+}
+
+test("A1 mini display-name alias still routes to SD root project_file", async (t) => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-route-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "cube.gcode.3mf");
+  const zip = new JSZip();
+  zip.file("Metadata/plate_1.gcode", "; printer_model = Bambu Lab A1 mini\n; nozzle_diameter = 0.4\n; filament_type = PLA\n; filament_colour = #FFFFFF\nM104 S220\nM140 S60\nG1 X0 Y0\n");
+  zip.file("Metadata/project_settings.config", JSON.stringify({ printer_model: "Bambu Lab A1 mini", nozzle_diameter: ["0.4"], filament_type: ["PLA"] }));
+  zip.file("Metadata/plate_1.json", JSON.stringify({ filament_ids: [0] }));
+  await fs.writeFile(file, await zip.generateAsync({ type: "nodebuffer" }));
+  const printer = new BambuImplementation(async () => true);
+  let uploadedPath;
+  const published = [];
+  printer.ftpUpload = async (_host, _token, _file, remote) => { uploadedPath = remote; };
+  printer.getSafetyStatus = async () => ({
+    connected: true, model: "a1mini", status: "IDLE", serial: "030TEST",
+    raw: { model: "a1mini", gcode_state: "IDLE", nozzle_diameter: "0.4", nozzle_type: "hardened_steel", device: { nozzle: { info: [{ id: 0, diameter: 0.4, type: "HH01", stat: 0 }] } }, print_error: 0, hms: [], ams: { tray_now: "254", ams: [{ id: "0", tray: [{ id: "1", tray_type: "PLA", nozzle_temp_min: "190", nozzle_temp_max: "240" }] }] } },
+    observation: { source: "mqtt", requestedAt: Date.now(), receivedAt: Date.now(), identitySource: "report" },
+  });
+  printer.getPrinter = async () => ({ publish: async (message) => { published.push(typeof message === "string" ? JSON.parse(message) : message); } });
+  const result = await printer.print3mf("127.0.0.1", "030TEST", "test", {
+    projectName: "cube", filePath: file, bambuModel: "Bambu Lab A1 mini", nozzleDiameters: [0.4], useAMS: true, amsSlots: [1],
+  });
   assert.equal(path.posix.dirname(uploadedPath), "/");
-  assert.equal(cmd.command, "project_file");
-  assert.equal(cmd.url, `file:///sdcard/${remote}`);
-  assert.equal(cmd.ams_mapping[0], 1);
+  assert.equal(published[0].print.command, "project_file");
+  assert.equal(published[0].print.url, `file:///sdcard/${result.remoteProjectPath}`);
 });
 
-test("A1 keeps an AMS selection beyond the fifth project filament", async (t) => {
-  const { cmd } = await capture(t, "a1", "039TEST", { sparse: true });
-  assert.deepEqual(cmd.ams_mapping, [-1, -1, -1, -1, -1, 1]);
-});
-
-for (const [model, serial] of [["p1s", "01PTEST"], ["p1p", "01STEST"], ["x1c", "00MTEST"], ["x1e", "03WTEST"], ["a1mini", "030TEST"]]) {
+for (const [model, serial] of [["p1s", "01PTEST"], ["p1p", "01STEST"], ["x1c", "00MTEST"], ["x1e", "03WTEST"]]) {
   test(`${model} retains the legacy cache/gcode_file route`, async (t) => {
     const { uploadedPath, remote, cmd } = await capture(t, model, serial, { useAMS: false });
     assert.equal(path.posix.dirname(uploadedPath), "/cache");
@@ -71,16 +109,14 @@ for (const [model, serial] of [["p1s", "01PTEST"], ["p1p", "01STEST"], ["x1c", "
   });
 }
 
-for (const [model, serial] of [["p1s", "01PTEST"], ["a1mini", "030TEST"]]) {
-  test(`${model} normal 3MF retains project_file AMS mapping`, async (t) => {
-    const { uploadedPath, remote, cmd } = await capture(t, model, serial, { suffix: ".3mf" });
-    assert.equal(path.posix.dirname(uploadedPath), "/cache");
-    assert.equal(cmd.command, "project_file");
-    assert.equal(cmd.url, `file:///sdcard/${remote}`);
-    assert.equal(cmd.ams_mapping[0], 1);
-    assert.equal(cmd.use_ams, true);
-  });
-}
+test("p1s normal 3MF retains cache/ project_file AMS mapping", async (t) => {
+  const { uploadedPath, remote, cmd } = await capture(t, "p1s", "01PTEST", { suffix: ".3mf" });
+  assert.equal(path.posix.dirname(uploadedPath), "/cache");
+  assert.equal(cmd.command, "project_file");
+  assert.equal(cmd.url, `file:///sdcard/${remote}`);
+  assert.equal(cmd.ams_mapping[0], 1);
+  assert.equal(cmd.use_ams, true);
+});
 
 test("P2S external spool uses the new payload without requiring AMS mapping", async (t) => {
   const { uploadedPath, remote, cmd } = await capture(t, "p2s", "22ETEST", { useAMS: false });
@@ -101,16 +137,29 @@ for (const [model, serial] of [["h2s", "093TEST"], ["h2d", "094TEST"], ["h2c", "
   });
 }
 
-for (const [model, serial] of [["p1s", "01PTEST"], ["a1", "039TEST"], ["a1mini", "030TEST"], ["h2s", "093TEST"], ["h2d", "094TEST"], ["h2c", "TESTH2C"]]) {
+for (const [model, serial, expectedCommand] of [
+  ["p1s", "01PTEST", "gcode_file"],
+  ["a1", "039TEST", "project_file"],
+  ["a1mini", "030TEST", "project_file"],
+  ["h2s", "093TEST", "project_file"],
+  ["h2d", "094TEST", "project_file"],
+  ["h2c", "TESTH2C", "project_file"],
+]) {
   test(`${model} preserves external-spool dispatch with a declared material`, async (t) => {
-    const { cmd } = await capture(t, model, serial, { useAMS: false });
-    assert.ok(["project_file", "gcode_file"].includes(cmd.command));
-    if (cmd.command === "project_file") assert.equal(cmd.use_ams, false);
+    const { uploadedPath, remote, cmd } = await capture(t, model, serial, { useAMS: false });
+    assert.equal(cmd.command, expectedCommand);
+    if (expectedCommand === "project_file") {
+      assert.equal(cmd.use_ams, false);
+      if (model === "a1" || model === "a1mini") {
+        assert.equal(path.posix.dirname(uploadedPath), "/");
+        assert.equal(cmd.url, `file:///sdcard/${remote}`);
+      }
+    }
   });
 }
 
 // counterpart/1: print_3mf returns what it sent, so a progress report can be matched to this print.
-for (const [model, serial, command] of [["p1s", "01PTEST", "project_file"], ["a1", "039TEST", "project_file"], ["h2s", "093TEST", "project_file"], ["p2s", "22ETEST", "project_file"]]) {
+for (const [model, serial, command] of [["p1s", "01PTEST", "project_file"], ["a1", "039TEST", "project_file"], ["a1mini", "030TEST", "project_file"], ["h2s", "093TEST", "project_file"], ["p2s", "22ETEST", "project_file"]]) {
   test(`${model} print_3mf returns the subtask name and task id it sent`, async (t) => {
     const { cmd, result } = await capture(t, model, serial, { suffix: ".3mf", useAMS: model !== "p2s" });
     assert.equal(cmd.command, command);

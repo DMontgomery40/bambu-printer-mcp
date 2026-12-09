@@ -282,8 +282,8 @@ For the default direct LAN path, the MCP selects the upload location and command
 
 | Model | Upload location | Command |
 |---|---|---|
-| P1P / P1S / X1 family / A1 mini | `/cache/<file>` | `gcode_file` |
-| Full-size A1 | SD root `/<file>` | `project_file`, `file:///sdcard/<file>` |
+| P1P / P1S / X1 family | `/cache/<file>` | `gcode_file` |
+| A1 / A1 mini | SD root `/<file>` | `project_file`, `file:///sdcard/<file>` |
 | P2S | `/cache/<file>` | `project_file`, `ftp:///cache/<file>` |
 | H2S / H2D / H2C | SD root `/<file>` | `project_file`, `ftp:///<file>` |
 | X2D | Native, to the SD card/USB stick or eMMC, on macOS or Linux | `print_3mf` uses a locally built helper and installed plug-in; legacy FTPS/remote-file starts are rejected |
@@ -316,7 +316,7 @@ precedence.
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `3MF does not contain any Metadata/plate_<n>.gcode` | File is a mesh `.3mf`, not a sliced one | Re-slice and export the sliced file |
-| `405004002` on a legacy P1/X1/A1 mini route | Unexpected container/command combination | Check model, firmware, and sliced-file suffix against the routing table; full-size A1 uses a different route |
+| `405004002` on a legacy P1/X1 route | Unexpected container/command combination | Check model, firmware, and sliced-file suffix against the routing table; A1 and A1 mini use the SD-root `project_file` route |
 | `0700-8012 032015` | AMS-map length mismatches plate's filament count | Re-slice; don't hand-edit the file. Confirm AMS slot matches loaded filament |
 | Print starts, heats, no extrusion | Stale start-g-code from different printer profile | Re-slice with the correct printer profile |
 | CLI slicing fails | Missing profiles, unsupported flags, or slicer-version failure | Preserve the error; use matching presets or GUI-export a sliced `.gcode.3mf`. Do not upload the unsliced input |
