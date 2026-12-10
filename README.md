@@ -614,6 +614,8 @@ On an H3C, `get_printer_status` also returns `toolRack`, decoded as Bambu Studio
 
 Returns a structured object with fields including `status` (gcode_state string), `temperatures.nozzle`, `temperatures.bed`, `temperatures.chamber`, `print.progress`, `print.currentLayer`, `print.totalLayers`, `print.timeRemaining`, and `ams` (raw AMS data from the printer).
 
+On newer V2 firmware reports that include `device.extruder`, `temperatures.nozzle` follows the active extruder's packed current and target temperature (matching `counterpart_print_progress` and falling back to legacy `nozzle_temper`/`nozzle_target_temper`). On a dual-nozzle printer whose report lists both extruders (observed on an H2D running firmware `01.04.20.00`; H2D Pro, H2C, and X2D follow the same Bambu Studio `ParseV2_0` layout without separate captures), `temperatures.nozzles` adds one entry per nozzle, main first: `id` (`0` is the right/main nozzle, `1` the left/deputy nozzle, as Bambu Studio numbers them), `nozzle` (`main` or `deputy`), `actual`, `target`, and `active` (the nozzle the printer reports as current). Single-nozzle printers have no `nozzles` key. This is display data only and is never used as safety evidence.
+
 #### get_printer_filaments
 
 Read the live AMS inventory and resolve each loaded tray to Bambu Studio

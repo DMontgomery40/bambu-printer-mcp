@@ -12,6 +12,7 @@ import { controlReply, refusedControlMessage, type ControlReply } from "../contr
 import { isFinishedIdleJob, isCancelledJob, readFreshPrinterStatus } from "../safety/printer-state.js";
 import { assertNotStatusOnly, isStatusOnlyModel, statusOnlyModel, statusOnlyDisplayName, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
+import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot, type AmsSlotRequest, type ReportedFilament } from "../ams-slot.js";
 import fs from "node:fs/promises";
 import { createReadStream, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
@@ -1267,15 +1268,19 @@ export class BambuImplementation {
       // A status-only printer (the H3C) gets its tool rack, nozzles and rack AMS units decoded as Bambu Studio reads
       // them (src/printers/tool-rack.ts). Display only: never safety evidence. Other printers' status is unchanged.
       const toolRack = statusOnlyModel(model) === "h3c" ? decodeToolRack(data) : undefined;
+      // V2 extruder temperatures (src/printers/extruders.ts). Display only: never safety evidence.
+      const activeNozzle = activeNozzleTemperature(data);
+      const nozzles = nozzleTemperatures(data);
 
       return {
         status: data.gcode_state || "UNKNOWN",
         connected: true,
         temperatures: {
-          nozzle: {
+          nozzle: activeNozzle ?? {
             actual: data.nozzle_temper || 0,
             target: data.nozzle_target_temper || 0,
           },
+          ...(nozzles ? { nozzles } : {}),
           bed: {
             actual: data.bed_temper || 0,
             target: data.bed_target_temper || 0,

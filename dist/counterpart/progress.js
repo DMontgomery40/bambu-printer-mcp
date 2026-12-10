@@ -5,6 +5,7 @@
  */
 import path from "node:path";
 import { BAMBU_STAGES } from "../printers/bambu-stages.js";
+import { activeExtruder, activeNozzleTemperature, unsigned32 } from "../printers/extruders.js";
 import { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
 import { studioDownloadedText } from "../studio-hms-text.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
@@ -114,29 +115,9 @@ function rgb(value) {
     return typeof value === "string" && /^#?[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value)
         ? `#${value.replace(/^#/, "").slice(0, 6).toUpperCase()}` : undefined;
 }
-/**
- * The active extruder of a V2 report (H2D, H2C, X2D): Bambu Studio
- * DevExtruderSystem.cpp ParseV2_0 reads its index from device.extruder.state
- * bits 4-7 and that entry's packed temp and snow fields.
- */
-function activeExtruder(raw) {
-    const extruder = raw.device?.extruder;
-    const state = finiteNumber(extruder?.state);
-    if (!Array.isArray(extruder?.info) || state === undefined || !Number.isInteger(state) || state < 0)
-        return undefined;
-    const current = (state >> 4) & 0xf;
-    return extruder.info.find((entry) => finiteNumber(entry?.id) === current);
-}
-function packed(value) {
-    const number = finiteNumber(value);
-    return number !== undefined && Number.isInteger(number) && number >= 0 && number <= 0xffffffff ? number : undefined;
-}
 /** V2 reports pack the active nozzle's current temperature in the low 16 bits and its target in the high 16. */
 function nozzleTemperature(raw) {
-    const temp = packed(activeExtruder(raw)?.temp);
-    if (temp !== undefined)
-        return { actual: temp & 0xffff, target: temp >>> 16 };
-    return temperature(raw.nozzle_temper, raw.nozzle_target_temper);
+    return activeNozzleTemperature(raw) ?? temperature(raw.nozzle_temper, raw.nozzle_target_temper);
 }
 function amsTray(raw, amsId, slotId) {
     const units = Array.isArray(raw.ams?.ams) ? raw.ams.ams : [];
@@ -166,7 +147,7 @@ function described(slot, tray) {
 function activeFilament(raw, model) {
     const dualNozzle = isDualNozzleModel(model);
     const extruder = activeExtruder(raw);
-    const snow = packed(extruder?.snow);
+    const snow = unsigned32(extruder?.snow);
     if (extruder && snow !== undefined) {
         if (snow === 0xffff)
             return undefined;
