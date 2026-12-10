@@ -5,6 +5,7 @@
  */
 import path from "node:path";
 import { BAMBU_STAGES } from "../printers/bambu-stages.js";
+import { activeExtruder, activeNozzleTemperature, unsigned32 } from "../printers/extruders.js";
 import { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES, type HmsText } from "../safety/hms-messages.js";
 import { studioDownloadedText } from "../studio-hms-text.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
@@ -122,29 +123,9 @@ function rgb(value: unknown): string | undefined {
     ? `#${value.replace(/^#/, "").slice(0, 6).toUpperCase()}` : undefined;
 }
 
-/**
- * The active extruder of a V2 report (H2D, H2C, X2D): Bambu Studio
- * DevExtruderSystem.cpp ParseV2_0 reads its index from device.extruder.state
- * bits 4-7 and that entry's packed temp and snow fields.
- */
-function activeExtruder(raw: Record<string, any>): Record<string, any> | undefined {
-  const extruder = raw.device?.extruder;
-  const state = finiteNumber(extruder?.state);
-  if (!Array.isArray(extruder?.info) || state === undefined || !Number.isInteger(state) || state < 0) return undefined;
-  const current = (state >> 4) & 0xf;
-  return extruder.info.find((entry: any) => finiteNumber(entry?.id) === current);
-}
-
-function packed(value: unknown): number | undefined {
-  const number = finiteNumber(value);
-  return number !== undefined && Number.isInteger(number) && number >= 0 && number <= 0xffffffff ? number : undefined;
-}
-
 /** V2 reports pack the active nozzle's current temperature in the low 16 bits and its target in the high 16. */
 function nozzleTemperature(raw: Record<string, any>): Temperature | undefined {
-  const temp = packed(activeExtruder(raw)?.temp);
-  if (temp !== undefined) return { actual: temp & 0xffff, target: temp >>> 16 };
-  return temperature(raw.nozzle_temper, raw.nozzle_target_temper);
+  return activeNozzleTemperature(raw) ?? temperature(raw.nozzle_temper, raw.nozzle_target_temper);
 }
 
 function amsTray(raw: Record<string, any>, amsId: number, slotId: number): Record<string, any> | undefined {
@@ -177,7 +158,7 @@ function described(slot: string, tray: Record<string, any> | undefined): NonNull
 function activeFilament(raw: Record<string, any>, model: string): PrintProgress["activeFilament"] {
   const dualNozzle = isDualNozzleModel(model);
   const extruder = activeExtruder(raw);
-  const snow = packed(extruder?.snow);
+  const snow = unsigned32(extruder?.snow);
   if (extruder && snow !== undefined) {
     if (snow === 0xffff) return undefined;
     const amsId = (snow >> 8) & 0xff, slotId = snow & 0xff;

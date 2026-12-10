@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.115] – 2026-12-10
+
+- Report both nozzles of a dual-nozzle printer in `get_printer_status` as `temperatures.nozzles` (`id`, `nozzle` as `main`/`deputy`, `actual`, `target`, and `active`), and decode `temperatures.nozzle` from the active V2 extruder (`device.extruder`, sharing the `ParseV2_0` decoder with `counterpart_print_progress`) with fallback to legacy `nozzle_temper`/`nozzle_target_temper` so preparation reads do not lag behind the active nozzle (#212). Display data only; single-nozzle reports omit `temperatures.nozzles`, and safety gates remain unchanged.
+- Credit Paolo Fedele ([@fedeleinformatico](https://github.com/fedeleinformatico)) for the idle and live-printing H2D (firmware `01.04.20.00`) MQTT payload captures, `ParseV2_0` analysis, and initial patch in #212. Maintainer validation uses offline unit and mocked-status regressions; H2D Pro, H2C, and X2D are not separately hardware-verified.
+
 ## [1.1.114] – 2026-12-09
 
 - Route A1 mini (`a1mini`, normalized across model aliases such as `Bambu Lab A1 mini`) `print_3mf` jobs through the same SD-root `/<file>` upload and `project_file` (`file:///sdcard/<file>`) dispatch as the full-size A1, replacing the legacy `/cache/` + `gcode_file` route that A1 mini firmware `01.09.00.00` rejects (#209), and expose A1/A1 mini root `/<file>` entries in `list_printer_files`, `delete_printer_file`, and explicit `/<file>` lookups while bare names keep referring to `cache/`. P1 and X1 models keep their legacy route.
