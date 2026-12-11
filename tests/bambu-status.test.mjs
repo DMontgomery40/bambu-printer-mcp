@@ -75,7 +75,7 @@ for (const [name, data, expected] of [
 
 // Synthetic reports: the H3C's model id N10 and serial prefix 32X come from Bambu Studio's resources/printers/N10.json.
 test("printer status names an H3C by its reported model id, as a display name only", async () => {
-  for (const [reportData, serial] of [[{ gcode_state: "IDLE", model_id: "N10" }, "32XTEST"], [{ gcode_state: "IDLE", model: "H3C" }, "32XTEST"]]) {
+  for (const [reportData, serial] of [[{ gcode_state: "IDLE" }, "32XTEST"], [{ gcode_state: "IDLE", model_id: "N10" }, "ZZZTEST"], [{ gcode_state: "IDLE", model: "H3C" }, "32XTEST"]]) {
     const bambu = new BambuImplementation();
     bambu.printerStore.waitForInitialReport = async () => reportData;
     bambu.getPrinter = async () => ({ data: reportData, publish: async () => {} });
@@ -86,7 +86,7 @@ test("printer status names an H3C by its reported model id, as a display name on
 
 // Synthetic reports: the P3C's model id N11 and serial prefix 331 come from Bambu Studio's resources/printers/N11.json.
 test("printer status names an P3C by its reported model id, as a display name only", async () => {
-  for (const [reportData, serial] of [[{ gcode_state: "IDLE", model_id: "N11" }, "331TEST"], [{ gcode_state: "IDLE", model: "P3C" }, "331TEST"]]) {
+  for (const [reportData, serial] of [[{ gcode_state: "IDLE" }, "331TEST"], [{ gcode_state: "IDLE", model_id: "N11" }, "ZZZTEST"], [{ gcode_state: "IDLE", model: "P3C" }, "331TEST"]]) {
     const bambu = new BambuImplementation();
     bambu.printerStore.waitForInitialReport = async () => reportData;
     bambu.getPrinter = async () => ({ data: reportData, publish: async () => {} });

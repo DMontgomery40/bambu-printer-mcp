@@ -1,3 +1,9 @@
+/** Optional setup metadata. These values describe a monitor and never enter the printer model allowlist. */
+export declare function statusOnlyChoices(): {
+    value: string;
+    label: string;
+    prefixes: string[];
+}[];
 /** The status-only model value ("h3c") a reported model id, model name or value names, if any. */
 export declare function statusOnlyModel(value: unknown): string | undefined;
 /** The status-only model value a returned serial number's prefix names, if any. */
@@ -6,6 +12,10 @@ export declare function statusOnlyModelFromSerial(serial: unknown): string | und
 export declare function statusOnlyDisplayName(value: unknown): string | undefined;
 /** Bambu's display name for a status-only printer's serial number. */
 export declare function statusOnlyDisplayNameFromSerial(serial: unknown): string | undefined;
+/** Use only to restrict actions and describe a configured printer. Never evidence for starting a job. */
+export declare function statusOnlyPrinterName(serial: unknown, model: unknown): string | undefined;
+/** The printer may send a model id, a name, or just a serial in a sparse report. */
+export declare function reportedStatusOnlyName(data: Record<string, any>, serial?: string): string | undefined;
 /** Whether a model id ("N10"), model name ("Bambu Lab H3C") or model value ("h3c") names a status-only printer. */
 export declare function isStatusOnlyModel(value: unknown): boolean;
 /** Why an operation on a printer that reported itself as status-only was refused before anything was sent to it. */

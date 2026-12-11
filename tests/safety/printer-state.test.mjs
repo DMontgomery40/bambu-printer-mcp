@@ -411,7 +411,7 @@ test('H3C identity still rejects contradictions with H2C, P1S and other serials'
   ]) {
     assert.throws(() => check(fresh(raw,extra),req({model:'h2c',nozzleDiameters:[],verifyMaterials:false})),/contradictory/i,JSON.stringify(raw));
   }
-  assert.throws(() => check(fresh({model_id:'N10-V2'})),/model|identity/i,'an unpublished H3C variant id is not guessed');
+  assert.throws(() => check(fresh({model_id:'N10-V2'})),/model|identity/i,'a subseries label is not substituted for the published model_id');
 });
 test('the H3C stays out of every printable model, limit and route table', async () => {
   const limits = await import('../../dist/safety/limits.js');

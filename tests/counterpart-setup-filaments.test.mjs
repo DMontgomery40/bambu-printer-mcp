@@ -149,7 +149,13 @@ test("setup fields: the .env names this server reads, its model choices, and the
   assert.deepEqual(model.choices, [{ value: "p1s", label: "P1S" }, { value: "p1p", label: "P1P" }, { value: "a1mini", label: "A1 Mini" }, { value: "h2dpro", label: "H2D Pro" }, { value: "x2d", label: "X2D" }]);
   assert.equal(model.fromSerial.models["01P"], "p1s");
   assert.equal(model.fromSerial.models["039"], undefined, "a model this server lists no choice for is left out");
-  assert.equal(model.fromSerial.models["32X"], undefined, "the status-only H3C is not a setup choice");
+  assert.deepEqual(model.statusOnly, [
+    {value: "h3c", label: "H3C (status only)", prefixes: ["32X"]},
+    {value: "p3c", label: "P3C (status only)", prefixes: ["331"]},
+  ]);
+  assert.equal(model.choices.some(({value}) => ["h3c", "p3c"].includes(value)), false);
+  assert.equal(model.fromSerial.models["32X"], undefined);
+  assert.equal(model.fromSerial.models["331"], undefined);
   assert.equal(model.choices.some(choice => /h3c/i.test(choice.value) || /H3C/.test(choice.label)), false);
   assert.equal(bambuSetupFields({ server: { name: "b", version: "1" }, models, serial: "ZZZ" }).model, undefined);
 });

@@ -48,7 +48,7 @@ import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
 import { loadSafe3mfArchive } from "./safety/archive.js";
 import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, validatePrinterState } from "./safety/printer-state.js";
-import { isStatusOnlyModel, statusOnlyDisplayName, statusOnlyModelFromSerial, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
+import { isStatusOnlyModel, statusOnlyPrinterName, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
 import { isDualNozzleModel } from "./safety/limits.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safety/artifact.js";
 import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
@@ -1979,16 +1979,18 @@ class BambuPrinterMCPServer {
             let status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
             // A status-only printer's feeds (the H3C's tool rack and AMS-3H) aren't decoded, so the requested model's
             // external-spool and four-slot AMS rules must not count them (src/safety/status-only-models.ts).
-            const statusOnly = isStatusOnlyModel(status?.model) ? status.model : statusOnlyModelFromSerial(bambuSerial);
-            if (statusOnly)
-                return unknown(`this printer is a Bambu Lab ${statusOnlyDisplayName(statusOnly)}, whose filament feeds this server doesn't read yet`);
-            let feed = feedFromBambuReport(status?.raw, status?.connected === true, dual);
+            const readFeed = () => {
+                const name = statusOnlyPrinterName(bambuSerial, status?.model);
+                return name ? unknown(`this printer is a Bambu Lab ${name}, whose filament feeds this server doesn't read yet`)
+                    : feedFromBambuReport(status?.raw, status?.connected === true, dual);
+            };
+            let feed = readFeed();
             // An idle printer's first push can be sparse; its AMS block follows (as get_printer_filaments waits for). A
             // printer that isn't connected isn't asked twice.
-            if (status?.connected === true && (!feed.known || feed.ams_slots === 0)) {
+            if (status?.connected === true && !statusOnlyPrinterName(bambuSerial, status.model) && (!feed.known || feed.ams_slots === 0)) {
                 await new Promise(resolve => setTimeout(resolve, 1500));
                 status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
-                feed = feedFromBambuReport(status?.raw, status?.connected === true, dual);
+                feed = readFeed();
             }
             return feed;
         }
@@ -1997,16 +1999,21 @@ class BambuPrinterMCPServer {
         }
     }
     async getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, bambuModel, nozzleDiameter) {
-        const status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
-        let inventory = normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter);
+        const read = async () => {
+            const status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
+            const name = statusOnlyPrinterName(bambuSerial, status?.model);
+            if (name)
+                throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
+            return { status, inventory: normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter) };
+        };
+        const { status, inventory } = await read();
         // The first MQTT push from an idle printer is sparse (model/modules
         // only). AMS data arrives on a second push a short while later. If
         // we have a live connection but no loaded trays, wait for the follow-
         // up push and retry.
         if (inventory.trays.length === 0 && status.connected) {
             await new Promise((r) => setTimeout(r, 1500));
-            const retryStatus = await this.bambu.getStatus(host, bambuSerial, bambuToken);
-            inventory = normalizePrinterFilamentInventory(retryStatus, bambuModel, nozzleDiameter);
+            return (await read()).inventory;
         }
         return inventory;
     }

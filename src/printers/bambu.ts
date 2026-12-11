@@ -11,7 +11,7 @@ import {cameraFrameParser, cameraAuth} from "./camera-wire.js";
 import { createHash } from "node:crypto";
 import { controlReply, refusedControlMessage, type ControlReply } from "../control-reply.js";
 import { SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, readFreshPrinterStatus } from "../safety/printer-state.js";
-import { assertNotStatusOnly, isStatusOnlyModel, statusOnlyModel, statusOnlyDisplayName, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
+import { assertNotStatusOnly, reportedStatusOnlyName, isStatusOnlyModel, statusOnlyModel, statusOnlyDisplayName, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot, type AmsSlotRequest, type ReportedFilament } from "../ams-slot.js";
@@ -1179,7 +1179,7 @@ export class BambuImplementation {
         typeof ctcTemperature === "number" && Number.isInteger(ctcTemperature) && ctcTemperature >= 0 && ctcTemperature <= 0xffffffff
           ? ctcTemperature & 0xffff
           : data.chamber_temper || data.frame_temper || 0;
-      const model = resolveModelName(data);
+      const model = reportedStatusOnlyName(data, serial) ?? resolveModelName(data);
       // A status-only printer (the H3C) gets its tool rack, nozzles and rack AMS units decoded as Bambu Studio reads
       // them (src/printers/tool-rack.ts). Display only: never safety evidence. Other printers' status is unchanged.
       const toolRack = statusOnlyModel(model) === "h3c" ? decodeToolRack(data) : undefined;

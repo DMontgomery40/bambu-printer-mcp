@@ -8,6 +8,9 @@
  * value here, and validatePrinterState and hardware-error clearing refuse it before anything is sent. Stop and
  * heater-off need no identity and stay available.
  *
+ * Rechecked at v02.09.02.65, resources/printers/N10.json:89–91 and N11.json:87–89.
+ * The -V2 strings are subseries labels. Neither is a separate model_id or serial prefix.
+ *
  * H3C: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5), resources/printers/N10.json:
  * display_name "Bambu Lab H3C", model_id "N10", sn_prefix "32X". This is source-derived: no H3C report has been
  * captured here. Its tool rack is decoded for display only. Filament-to-nozzle mapping, G-code forms, upload storage and job
@@ -22,6 +25,12 @@ const STATUS_ONLY_PRINTERS = [
     { model: "h3c", display: "H3C", modelIds: ["N10"], serialPrefixes: ["32X"] },
     { model: "p3c", display: "P3C", modelIds: ["N11"], serialPrefixes: ["331"] },
 ];
+/** Optional setup metadata. These values describe a monitor and never enter the printer model allowlist. */
+export function statusOnlyChoices() {
+    return STATUS_ONLY_PRINTERS.map(({ model, display, serialPrefixes }) => ({
+        value: model, label: `${display} (status only)`, prefixes: [...serialPrefixes],
+    }));
+}
 function byIdentity(value) {
     if (typeof value !== "string" || !value.trim())
         return undefined;
@@ -50,6 +59,18 @@ export function statusOnlyDisplayName(value) {
 /** Bambu's display name for a status-only printer's serial number. */
 export function statusOnlyDisplayNameFromSerial(serial) {
     return bySerial(serial)?.display;
+}
+/** Use only to restrict actions and describe a configured printer. Never evidence for starting a job. */
+export function statusOnlyPrinterName(serial, model) {
+    return statusOnlyDisplayNameFromSerial(serial) ?? statusOnlyDisplayName(model);
+}
+/** The printer may send a model id, a name, or just a serial in a sparse report. */
+export function reportedStatusOnlyName(data, serial) {
+    return statusOnlyDisplayName(data.model_id) ?? statusOnlyDisplayName(data.model) ??
+        statusOnlyDisplayName(data.printer_type) ?? statusOnlyDisplayName(data.device?.devModel) ??
+        statusOnlyDisplayName(data.device?.dev_model) ?? statusOnlyDisplayNameFromSerial(data.serial) ??
+        statusOnlyDisplayNameFromSerial(data.serial_number) ?? statusOnlyDisplayNameFromSerial(data.sn) ??
+        statusOnlyDisplayNameFromSerial(data.device?.sn) ?? statusOnlyDisplayNameFromSerial(serial);
 }
 /** Whether a model id ("N10"), model name ("Bambu Lab H3C") or model value ("h3c") names a status-only printer. */
 export function isStatusOnlyModel(value) {
