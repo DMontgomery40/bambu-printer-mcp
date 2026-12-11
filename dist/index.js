@@ -1540,7 +1540,7 @@ class BambuPrinterMCPServer {
         }
         return config;
     }
-    async ensurePrintableThreeMFPath(args, printModel, printPreset, bedType) {
+    async ensurePrintableThreeMFPath(args, printModel, printPreset, bedType, signal) {
         const { slicerType, slicerPath, slicerProfile } = this.resolveSlicerConfigFromArgs(args, "print_3mf_bambu_network");
         let threeMFPath = String(args.three_mf_path);
         const JSZip = (await import('jszip')).default;
@@ -1553,6 +1553,7 @@ class BambuPrinterMCPServer {
         assertUniformCliNozzles(args);
         console.error(`3MF has no gcode - auto-slicing with ${slicerType} for ${printModel}`);
         const autoSliceOptions = {
+            signal,
             ...(slicerType === "orca-slicer-api" ? {} : {
                 uptodate: true, ensureOnBed: true, minSave: true, skipModifiedGcodes: true,
             }),
@@ -1628,7 +1629,7 @@ class BambuPrinterMCPServer {
         }
         return { useAMS, finalAmsMapping, finalAmsSlots };
     }
-    async print3mfViaBambuNetwork(args, host, bambuSerial, bambuToken, native) {
+    async print3mfViaBambuNetwork(args, host, bambuSerial, bambuToken, signal, native) {
         if (!args?.three_mf_path) {
             throw new Error("Missing required parameter: three_mf_path");
         }
@@ -1677,7 +1678,8 @@ class BambuPrinterMCPServer {
             if (args[field] !== undefined && args[field] !== "")
                 throw new Error(`${field} cannot override a verified print. Use the structured plate, nozzle, and AMS arguments.`);
         }
-        const { threeMFPath, autoSliced } = await this.ensurePrintableThreeMFPath(args, printModel, printPreset, printBedType);
+        const { threeMFPath, autoSliced } = await this.ensurePrintableThreeMFPath(args, printModel, printPreset, printBedType, signal);
+        signal?.throwIfAborted();
         const { useAMS, finalAmsMapping, finalAmsSlots } = await this.resolveAmsPrintSettings(threeMFPath, args, host, bambuSerial, bambuToken, printModel, printNozzle);
         if (native && args.use_ams !== false && !useAMS) {
             throw new Error("Native printing requires ams_mapping, ams_slots, auto_match_ams, or explicit use_ams: false for an external spool.");
@@ -1803,7 +1805,7 @@ class BambuPrinterMCPServer {
                     extruderCaliManualMode: studio.extruder_cali_manual_mode,
                     timelapse: params.task_record_timelapse,
                     externalStorage,
-                }, native.onUpdate, { signal: native.signal, assertActive, beforeDispatch: async () => {
+                }, native.onUpdate, { signal, assertActive, beforeDispatch: async () => {
                         assertActive();
                         const dispatchStatus = await this.bambu.getSafetyStatus(devIp, devId, password || bambuToken);
                         validatePrinterState(dispatchStatus, requirements);
@@ -1832,6 +1834,7 @@ class BambuPrinterMCPServer {
                     this.bambu.assertPrintPreflight(dispatchStatus, preflight);
                 },
                 assertDispatchAllowed: method => { if (method === bridgeMethod || method === cloudFallbackMethod) {
+                    signal?.throwIfAborted();
                     assertActive();
                     this.bambu.recordFlightDispatch(devIp, devId, remoteFileName, requirements, resumeFile);
                     markPrintCommandSent();
@@ -1884,7 +1887,7 @@ class BambuPrinterMCPServer {
             };
         }, bridgeSnapshotRoot()));
     }
-    async handoff3mfViaBambuConnect(args) {
+    async handoff3mfViaBambuConnect(args, signal) {
         if (!args?.three_mf_path) {
             throw new Error("Missing required parameter: three_mf_path");
         }
@@ -1896,7 +1899,8 @@ class BambuPrinterMCPServer {
         if (!Number.isInteger(plateIndex) || plateIndex < 0) {
             throw new Error("plate_index must be a non-negative integer.");
         }
-        const { threeMFPath, autoSliced } = await this.ensurePrintableThreeMFPath(args, printModel, printPreset, printBedType);
+        const { threeMFPath, autoSliced } = await this.ensurePrintableThreeMFPath(args, printModel, printPreset, printBedType, signal);
+        signal?.throwIfAborted();
         const threeMfFilename = path.basename(threeMFPath);
         const projectName = String(args?.project_name || threeMfFilename.replace(/\.3mf$/i, ""));
         const handoff = await importFileViaBambuConnect({
@@ -1918,7 +1922,7 @@ class BambuPrinterMCPServer {
         const model = await this.resolveBambuModel(args.bambu_model);
         if (!NATIVE_ROUTE_MODELS.has(model))
             throw new Error(NATIVE_ROUTE_RESTRICTION);
-        return this.print3mfViaBambuNetwork({ ...args, bambu_model: model, connection_type: "lan", bambu_network_method: "start_local_print" }, host, bambuSerial, bambuToken, { onUpdate, signal });
+        return this.print3mfViaBambuNetwork({ ...args, bambu_model: model, connection_type: "lan", bambu_network_method: "start_local_print" }, host, bambuSerial, bambuToken, signal, { onUpdate });
     }
     async uploadFileViaBambuNative(args, host, bambuSerial, bambuToken, onUpdate, signal) {
         if (args.print)
@@ -2053,7 +2057,7 @@ class BambuPrinterMCPServer {
             raw_key_count: Object.keys(config).length,
         };
     }
-    async resolveCollarCharmPrepared3MF(sourcePath, template3mfPath, slicerType, slicerPath, slicerProfile, printModel, printNozzle, bedType, host, bambuSerial, bambuToken) {
+    async resolveCollarCharmPrepared3MF(sourcePath, template3mfPath, slicerType, slicerPath, slicerProfile, printModel, printNozzle, bedType, host, bambuSerial, bambuToken, signal) {
         if (!sourcePath.toLowerCase().endsWith(".3mf")) {
             throw new Error("print_collar_charm requires a prepared .3mf project or sliced 3MF.");
         }
@@ -2071,6 +2075,7 @@ class BambuPrinterMCPServer {
         }
         const printPreset = BAMBU_MODEL_PRESETS[printModel]?.(printNozzle);
         const autoSliceOptions = {
+            signal,
             ...(slicerType === "orca-slicer-api" ? {} : {
                 uptodate: true, ensureOnBed: true, minSave: true, skipModifiedGcodes: true,
             }),
@@ -2258,7 +2263,7 @@ class BambuPrinterMCPServer {
                 content = await this.bambu.getStatus(host || DEFAULT_HOST, bambuSerial, bambuToken);
             }
             else if (resource === "files") {
-                content = await this.bambu.getFiles(host || DEFAULT_HOST, bambuSerial, bambuToken);
+                content = await this.bambu.getFiles(host || DEFAULT_HOST, bambuSerial, bambuToken, DEFAULT_BAMBU_MODEL);
             }
             else if (resource === "hms") {
                 const status = await this.bambu.getStatus(host || DEFAULT_HOST, bambuSerial, bambuToken);
@@ -2638,7 +2643,7 @@ class BambuPrinterMCPServer {
                     },
                     {
                         name: "list_printer_files",
-                        description: "List files stored on the Bambu Lab printer: on H2-series printers, the top-level folder (directories[\"/\"], where H2-series printers keep print and upload files; listed in files as /<name>) and the cache/, timelapse/ and logs/ directories. Directories absent from the printer's drive are named in missingDirectories.",
+                        description: "List cache/, timelapse/ and logs/ on the printer. On H2, A1 and A1 mini, top-level files also appear in directories[\"/\"] and in files as /<name>. Absent directories appear in missingDirectories.",
                         inputSchema: {
                             type: "object",
                             properties: {
@@ -2776,13 +2781,13 @@ class BambuPrinterMCPServer {
                     },
                     {
                         name: "delete_printer_file",
-                        description: "Delete a file from the Bambu Lab printer's SD card via FTPS. Destructive: requires confirm:true. Restricted to cache/, timelapse/, and logs/ directories, plus top-level files on H2-series printers (except X2D). Path traversal segments (..) are rejected.",
+                        description: "Delete a file from the Bambu Lab printer's SD card via FTPS. Destructive: requires confirm:true. Restricted to cache/, timelapse/, and logs/ directories, plus top-level files on H2, A1 and A1 mini. Path traversal segments (..) are rejected.",
                         inputSchema: {
                             type: "object",
                             properties: {
                                 filename: {
                                     type: "string",
-                                    description: "File to delete. Bare names default to cache/<name>; pass a relative path like timelapse/foo.mp4 to target other allowed directories, or /<name> as list_printer_files reports it for a top-level file on an H2-series printer."
+                                    description: "File to delete. Bare names default to cache/<name>; pass a relative path like timelapse/foo.mp4 to target other allowed directories, or /<name> as list_printer_files reports it for a top-level file on H2, A1 or A1 mini."
                                 },
                                 confirm: {
                                     type: "boolean",
@@ -2867,7 +2872,7 @@ class BambuPrinterMCPServer {
                         inputSchema: {
                             type: "object",
                             properties: {
-                                filename: { type: "string", description: "Name of the file to print. A bare name means cache/<name>; /<name>, as list_printer_files and upload_file report it, is a top-level file on an H2-series printer." },
+                                filename: { type: "string", description: "Name of the file to print. A bare name means cache/<name>; /<name>, as list_printer_files and upload_file report it, is a top-level file on H2, A1 or A1 mini." },
                                 bambu_model: {
                                     type: "string",
                                     enum: [...VALID_BAMBU_MODELS],
@@ -2940,7 +2945,7 @@ class BambuPrinterMCPServer {
                     },
                     {
                         name: "clear_hms_errors",
-                        description: "Clear HMS or print error state on the Bambu Lab printer using the clean_print_error MQTT command.",
+                        description: "Send one confirmed clean_print_error request and check a fresh report. Review still_present or unconfirmed results at the printer. Never retry automatically.",
                         inputSchema: {
                             type: "object",
                             properties: {
@@ -3348,6 +3353,7 @@ class BambuPrinterMCPServer {
                         inputSchema: {
                             type: "object",
                             properties: {
+                                configured_only: { type: "boolean", description: "Return installed features without contacting the printer. This server always answers from configuration." },
                                 bambu_model: { type: "string", description: "Printer model; defaults to BAMBU_MODEL. Selects the camera transport." },
                                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
@@ -3615,6 +3621,7 @@ class BambuPrinterMCPServer {
                 defaultSerial: DEFAULT_BAMBU_SERIAL,
                 defaultToken: DEFAULT_BAMBU_TOKEN,
             });
+            const configuredModel = sameDefaultHost && bambuSerial === DEFAULT_BAMBU_SERIAL ? DEFAULT_BAMBU_MODEL : undefined;
             const x2dTarget = bambuSerial.trim().toUpperCase().startsWith("20P") ||
                 (sameDefaultHost && DEFAULT_BAMBU_MODEL === "x2d" && bambuSerial === DEFAULT_BAMBU_SERIAL);
             // Resolved lazily: the Linux availability check reads files, and most
@@ -3792,7 +3799,7 @@ class BambuPrinterMCPServer {
                         result = this.saveTemplate(String(args.source_path), typeof args?.template_name === "string" ? String(args.template_name) : undefined, requestedTemplateDir);
                         break;
                     case "list_printer_files":
-                        result = await this.bambu.getFiles(host, bambuSerial, bambuToken);
+                        result = await this.bambu.getFiles(host, bambuSerial, bambuToken, configuredModel);
                         break;
                     case "bambu_connect_import_file":
                         if (!args?.file_path) {
@@ -3838,7 +3845,7 @@ class BambuPrinterMCPServer {
                         break;
                     }
                     case "print_3mf_bambu_network": {
-                        result = await this.print3mfViaBambuNetwork(args, host, bambuSerial, bambuToken);
+                        result = await this.print3mfViaBambuNetwork(args, host, bambuSerial, bambuToken, extra.signal);
                         break;
                     }
                     case "camera_stream_start":
@@ -3873,7 +3880,7 @@ class BambuPrinterMCPServer {
                         if (!args?.filename) {
                             throw new Error("Missing required parameter: filename");
                         }
-                        result = await this.bambu.deleteFile(host, bambuSerial, bambuToken, String(args.filename), args.confirm);
+                        result = await this.bambu.deleteFile(host, bambuSerial, bambuToken, String(args.filename), args.confirm, configuredModel);
                         break;
                     case "upload_gcode": {
                         if (!args?.filename) {
@@ -4248,7 +4255,7 @@ class BambuPrinterMCPServer {
                         const activeSlicerProfile = await resolveTemplateFirstSlicerProfilePath(args, slicerProfile || undefined, resolveTemplatePathFromName(["json", "config", "3mf"]) || explicitTemplatePath || undefined, TEMP_DIR);
                         const explicitSlicerProfile = hasExplicitSlicerProfile(args);
                         const printerPreset = BAMBU_MODEL_PRESETS[sliceModel]?.(nozzleDiam);
-                        const sliceBambuOptions = {};
+                        const sliceBambuOptions = { signal: extra.signal };
                         if (args?.uptodate !== undefined)
                             sliceBambuOptions.uptodate = Boolean(args.uptodate);
                         if (args?.repetitions !== undefined)
@@ -4343,7 +4350,7 @@ class BambuPrinterMCPServer {
                             : await resolveSlicerProfilePath(slicerProfile || undefined, requestedTemplatePath || explicitTemplatePath || undefined, TEMP_DIR);
                         // Resolve printer preset for BambuStudio slicer
                         const printerPreset = BAMBU_MODEL_PRESETS[sliceModel]?.(nozzleDiam);
-                        const sliceBambuOptions = {};
+                        const sliceBambuOptions = { signal: extra.signal };
                         if (args?.uptodate !== undefined)
                             sliceBambuOptions.uptodate = Boolean(args.uptodate);
                         if (args?.repetitions !== undefined)
@@ -4422,8 +4429,6 @@ class BambuPrinterMCPServer {
                                 console.warn("Could not resolve live printer filaments for slicing:", filamentError);
                             }
                         }
-                        // A client that cancels this call (it no longer wants the slice) stops the slicer.
-                        sliceBambuOptions.signal = extra.signal;
                         const sliced = await this.stlManipulator.sliceSTLWithResult(String(args.stl_path), slicerType, slicerPath, activeSlicerProfile, undefined, // progressCallback
                         printerPreset, sliceBambuOptions);
                         await progressNotifications;
@@ -4465,11 +4470,11 @@ class BambuPrinterMCPServer {
                             ? "bambu_native"
                             : connectionMode;
                         if (effectiveConnectionMode === "bambu_connect") {
-                            result = await this.handoff3mfViaBambuConnect(resolvedArgs);
+                            result = await this.handoff3mfViaBambuConnect(resolvedArgs, extra.signal);
                             break;
                         }
                         if (effectiveConnectionMode === "bambu_network") {
-                            result = await this.print3mfViaBambuNetwork(resolvedArgs, host, bambuSerial, bambuToken);
+                            result = await this.print3mfViaBambuNetwork(resolvedArgs, host, bambuSerial, bambuToken, extra.signal);
                             break;
                         }
                         if (effectiveConnectionMode === "bambu_native") {
@@ -4515,6 +4520,7 @@ class BambuPrinterMCPServer {
                             assertUniformCliNozzles(args);
                             console.error(`3MF has no gcode — auto-slicing with ${slicerType} for ${printModel}`);
                             const autoSliceOptions = {
+                                signal: extra.signal,
                                 ...(slicerType === "orca-slicer-api" ? { slicePlate: plateIndex + 1 } : {
                                     uptodate: true, ensureOnBed: true, minSave: true, skipModifiedGcodes: true,
                                 }),
@@ -4612,6 +4618,7 @@ class BambuPrinterMCPServer {
                         }
                         const threeMfFilename = path.basename(threeMFPath);
                         const projectName = threeMfFilename.replace(/\.3mf$/i, '');
+                        extra.signal.throwIfAborted();
                         result = await this.bambu.print3mf(host, bambuSerial, bambuToken, {
                             projectName,
                             filePath: threeMFPath,
@@ -4644,10 +4651,11 @@ class BambuPrinterMCPServer {
                         const printBedType = resolveBedType(args?.bed_type);
                         const printNozzle = String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER);
                         const activeSlicerProfile = await resolveTemplateFirstSlicerProfilePath(args, slicerProfile || undefined, resolvedTemplateSourcePath || explicitTemplatePath || undefined, TEMP_DIR);
-                        const preparedThreeMFPath = await this.resolveCollarCharmPrepared3MF(resolvedSourcePath, resolvedTemplateSourcePath || explicitTemplatePath || undefined, slicerType, slicerPath, activeSlicerProfile || undefined, printModel, printNozzle, printBedType, host, bambuSerial, bambuToken);
+                        const preparedThreeMFPath = await this.resolveCollarCharmPrepared3MF(resolvedSourcePath, resolvedTemplateSourcePath || explicitTemplatePath || undefined, slicerType, slicerPath, activeSlicerProfile || undefined, printModel, printNozzle, printBedType, host, bambuSerial, bambuToken, extra.signal);
                         const collarAnalysis = await analyzeCollarCharm3MF(preparedThreeMFPath, 0);
                         const inventory = await this.preflightCollarCharmPolicy(host, bambuSerial, bambuToken, printModel, printNozzle);
                         const projectName = path.basename(preparedThreeMFPath).replace(/\.3mf$/i, '');
+                        extra.signal.throwIfAborted();
                         result = await this.bambu.print3mf(host, bambuSerial, bambuToken, {
                             projectName,
                             filePath: preparedThreeMFPath,

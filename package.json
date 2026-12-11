@@ -1,10 +1,10 @@
 {
   "name": "bambu-printer-mcp",
-  "version": "1.1.115",
+  "version": "1.1.116",
   "description": "MCP server for Bambu Lab 3D printers with STL manipulation, slicing, and print management",
   "counterpart": {
     "contract": "counterpart/1",
-    "notes": "Refuses or flags a multi-colour slice the printer can't feed, saying how many times it would stop, and makes copies in one colour on a printer without an AMS.",
+    "notes": "Recovers from a lost printer connection and checks whether hardware errors actually cleared.",
     "autoUpdate": true
   },
   "main": "dist/index.js",

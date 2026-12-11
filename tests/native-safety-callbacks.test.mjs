@@ -107,9 +107,12 @@ test("native error clearing rechecks identical confirmed codes for every attempt
   const result = await s.printer.clearHmsErrors(host, serial, token, async (_active, beforeDispatch) => {
     await beforeDispatch?.();
     await beforeDispatch?.();
+    s.report.print_error = 0;
+    s.report.hms = [];
   });
-  assert.equal(s.reads(), 4);
+  assert.equal(s.reads(), 5);
   assert.equal(s.confirmations(), 1);
+  assert.equal(result.status, "success");
   assert.deepEqual(result.cleared_codes, ["hms:1:131073", "print_error:123"]);
 });
 

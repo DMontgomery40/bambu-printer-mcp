@@ -106,7 +106,7 @@ test("activeNozzleTemperature refuses ambiguous duplicate ids and invalid packed
 
 async function status(data) {
   const bambu = new BambuImplementation();
-  bambu.printerStore = { waitForInitialReport: async () => data };
+  bambu.printerStore.waitForInitialReport = async () => data;
   bambu.getPrinter = async () => ({ data, publish: async () => {} });
   return bambu.getStatus("127.0.0.1", "094TEST", "TEST_TOKEN");
 }

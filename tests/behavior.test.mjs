@@ -734,9 +734,7 @@ test("printer model safety: schema requires bambu_model, rejects missing/invalid
 
 test("printer status maps the Bambu Studio N6 model id to X2D", async () => {
   const bambu = new BambuImplementation();
-  bambu.printerStore = {
-    waitForInitialReport: async () => ({ gcode_state: "IDLE", model_id: "N6" }),
-  };
+  bambu.printerStore.waitForInitialReport = async () => ({ gcode_state: "IDLE", model_id: "N6" });
   bambu.getPrinter = async () => ({
     data: { gcode_state: "IDLE", model_id: "N6" },
     publish: async () => {},
@@ -757,7 +755,7 @@ test("printer status preserves unknown reported identity despite a configured mo
       for (const modelId of ["", "UNRECOGNIZED_MODEL"]) {
         const data = { gcode_state: "IDLE", model_id: modelId };
         const bambu = new BambuImplementation();
-        bambu.printerStore = { waitForInitialReport: async () => data };
+        bambu.printerStore.waitForInitialReport = async () => data;
         bambu.getPrinter = async () => ({ data, publish: async () => {} });
 
         const status = await bambu.getStatus("127.0.0.1", "TEST_SERIAL", "TEST_TOKEN");
@@ -2594,10 +2592,11 @@ test("set_ams_drying sends correct MQTT command for stop", async () => {
   assert.match(result.message, /stopped.*AMS 0/i);
 });
 
-test("Bambu report snapshots are cleared with connection state", () => {
+test("Bambu report snapshots are cleared with connection state", async () => {
   const bambu = new BambuImplementation(async () => true);
   const store = bambu.printerStore;
-  const key = "127.0.0.1-SERIAL-TOKEN";
+  const { getPrinterKey } = await import("../dist/printers/bambu-connections.js");
+  const key = getPrinterKey("127.0.0.1", "SERIAL", "TOKEN");
 
   store.updateReportSnapshot(key, {
     gcode_state: "FINISH",
@@ -2609,7 +2608,7 @@ test("Bambu report snapshots are cleared with connection state", () => {
     "STALE"
   );
 
-  store.clearPrinterState(key);
+  store.clearReports(key);
 
   assert.equal(
     store.getCachedReport("127.0.0.1", "SERIAL", "TOKEN"),
@@ -2966,7 +2965,7 @@ fs.writeFileSync(path.join(outputDir,args[args.indexOf("--export-3mf")+1]),await
   };
   const slice = (stl_path, options) => client.callTool({ name: "slice_stl",
     arguments: { stl_path, bambu_model: "p1s", slicer_path: fakeSlicer.fakeSlicerPath, use_printer_filaments: false } }, undefined, options);
-  return { fakeSlicer, pids, model, slice, logged, cache: path.join(fakeSlicer.tempDir, "cache") };
+  return { client, fakeSlicer, pids, model, slice, logged, cache: path.join(fakeSlicer.tempDir, "cache") };
 }
 
 test("overlapping slices of same-named models each keep their own sliced file and result.json", async (t) => {
@@ -3011,6 +3010,28 @@ test("an identical slice still reuses the kept one from its own folder", async (
 
 // A client that no longer wants a slice (Counterpart's sheet moved on to newer settings) cancels the call: the
 // slicer is stopped, and nothing half-finished is kept for reuse.
+test("a cancelled slice_with_template stops the same slicer as slice_stl", async t => {
+  const { client, model, fakeSlicer, pids, logged } = await startOverlapSlicer(t, { holdMs: 30000 });
+  const templateDir = path.join(fakeSlicer.tempDir, "templates");
+  fs.mkdirSync(templateDir, { recursive: true });
+  await writeTemplate3mfFixture(templateDir);
+  const controller = new AbortController();
+  const call = client.callTool({ name: "slice_with_template", arguments: {
+    stl_path: model("template-cancel"), template_name: "template-process", template_dir: templateDir,
+    bambu_model: "p1s", slicer_path: fakeSlicer.fakeSlicerPath, use_printer_filaments: false,
+  } }, undefined, { signal: controller.signal });
+  call.catch(() => undefined);
+  const started = Date.now();
+  while (!fs.readdirSync(pids).length && Date.now() - started < 10000) await new Promise(resolve => setTimeout(resolve, 50));
+  const [pid] = fs.readdirSync(pids).map(Number);
+  assert.ok(Number.isInteger(pid) && pid > 1);
+  t.after(() => { try { process.kill(pid, "SIGKILL"); } catch { /* already stopped */ } });
+  controller.abort();
+  await assert.rejects(call);
+  await logged(/Removed the folder of the failed or cancelled slice: /, 8000);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
 test("a cancelled slice_stl call stops the slicer and keeps nothing", async (t) => {
   const { model, slice, pids, cache, fakeSlicer, logged } = await startOverlapSlicer(t, { holdMs: 30000 });
   const controller = new AbortController();

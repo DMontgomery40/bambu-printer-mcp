@@ -245,7 +245,7 @@ export declare class BambuImplementation {
         message: string;
         object_ids: number[];
     }>;
-    getFiles(host: string, serial: string, token: string): Promise<{
+    getFiles(host: string, serial: string, token: string, model?: string): Promise<{
         missingDirectories?: string[] | undefined;
         files: string[];
         directories: Record<string, string[]>;
@@ -400,7 +400,7 @@ export declare class BambuImplementation {
      * filesystem than expected. On printers that store files at the FTP root,
      * "/<name>" (as list_printer_files reports it) names a file there.
      */
-    deleteFile(host: string, serial: string, token: string, filename: string, confirm: unknown): Promise<{
+    deleteFile(host: string, serial: string, token: string, filename: string, confirm: unknown, model?: string): Promise<{
         status: string;
         deleted: boolean;
         remotePath: string;

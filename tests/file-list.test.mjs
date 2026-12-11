@@ -150,3 +150,16 @@ test("file listing matches uppercase FAT/exFAT directory names without marking t
   });
   assert.deepEqual(calls.slice(1), [["list", "/"], ["list", "/CACHE"], ["list", "/timelapse"], ["list", "/logs"], ["close"]]);
 });
+
+test("A1 mini configured by model lists and deletes SD root files even with an unknown serial prefix", async t => {
+  ftp(t, { "/": [directory("cache"), file("part.3mf")], "/cache": [file("part.3mf")] });
+  const printer = new BambuImplementation();
+  const deletions = [];
+  printer.ftpDelete = async (_host, _token, name) => deletions.push(name);
+  assert.deepEqual((await printer.getFiles(...credentials, "a1mini")).files, ["/part.3mf", "cache/part.3mf"]);
+  assert.deepEqual((await printer.getFiles("mock", "01PTEST", "test", "a1mini")).files, ["cache/part.3mf"]);
+  await printer.deleteFile(...credentials, "/part.3mf", true, "a1mini");
+  await printer.deleteFile(...credentials, "part.3mf", true, "a1mini");
+  await printer.deleteFile(...credentials, "part.3mf", false, "a1mini");
+  assert.deepEqual(deletions, ["/part.3mf", "/cache/part.3mf"]);
+});

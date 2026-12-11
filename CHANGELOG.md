@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.116] – 2026-12-11
+
+- Wait for the printer to accept its MQTT report subscription. Share a pending connection only with the same host, serial and LAN code. Drop a closed socket and its reports together, ignore its late events, and let the next request reconnect. Keep one report parser per connection and preserve the time a status report arrived across polls, version replies and command acknowledgements.
+- Recognize an A1 or A1 mini by its configured model when a serial prefix is unknown on the configured printer. Keep explicit `/<file>` SD-root paths distinct from bare cache filenames. Thanks to [@kolyan94](https://github.com/kolyan94) for the A1 mini firmware report and root-path verification in [#209](https://github.com/DMontgomery40/bambu-printer-mcp/issues/209).
+- Check a fresh report for the same job after a confirmed `clear_hms_errors` request. Report remaining codes or an unconfirmed result when the printer cannot verify the change. Keep the physical inspection and print checks in place. [@kolyan94](https://github.com/kolyan94) reported the persistent A1 mini nozzle alert in [#196](https://github.com/DMontgomery40/bambu-printer-mcp/issues/196).
+- Forward cancellation through template and automatic slicing and stop before dispatch if preparation was cancelled. Accept `configured_only` on `counterpart_printer_info`, which already answers without contacting a printer.
+- Validation uses simulated reports, local MQTT over TLS, and local slicer processes. No physical alarm clearance or print was tested.
+
 ## [1.1.115] – 2026-12-10
 
 - Report both nozzles of a dual-nozzle printer in `get_printer_status` as `temperatures.nozzles` (`id`, `nozzle` as `main`/`deputy`, `actual`, `target`, and `active`), and decode `temperatures.nozzle` from the active V2 extruder (`device.extruder`, sharing the `ParseV2_0` decoder with `counterpart_print_progress`) with fallback to legacy `nozzle_temper`/`nozzle_target_temper` so preparation reads do not lag behind the active nozzle (#212). Display data only; single-nozzle reports omit `temperatures.nozzles`, and safety gates remain unchanged.
