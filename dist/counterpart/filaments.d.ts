@@ -1,3 +1,4 @@
+import { type SingleDecision } from "./single-spool.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
 /** One loaded spool as a client shows it. `feed` groups the spools that can feed one print together. */
 export type ProposalTray = {
@@ -49,6 +50,7 @@ export type ProposalProblem = {
     index?: number;
 };
 export type FilamentProposal = {
+    single?: SingleDecision;
     contract: typeof COUNTERPART_CONTRACT;
     /** The spools a person may choose from: every loaded one for a sliced file, the sliceable ones otherwise. */
     trays: ProposalTray[];
@@ -93,6 +95,12 @@ export declare function bambuTrayLabel(amsId: number, trayId: number): string;
 /** A spool's name: its colour name (when Bambu names it) and product ("Sunflower Yellow PLA Basic"), else the product. */
 export declare function spoolName(product: string, colourName: string | undefined): string;
 export declare function proposeFilaments(input: {
+    single?: unknown;
+    currentSlot?: number;
+    fixedFeed?: {
+        material?: string;
+        profile?: string;
+    };
     trays: ProposalTray[];
     filaments: ProposalFilament[];
     painted?: PaintedFilament[];
@@ -101,6 +109,32 @@ export declare function proposeFilaments(input: {
     names?: ColourNames;
 }): FilamentProposal;
 export declare const PROPOSE_FILAMENTS_INPUT_PROPERTIES: {
+    readonly single: {
+        readonly type: "object";
+        readonly additionalProperties: false;
+        readonly description: "One unsliced model. Send filaments: []. preferredMaterial is a preference, material is required when given. Use slot for a new selection. Re-check an earlier choice by returning its complete identity in chosen, index 1.";
+        readonly properties: {
+            readonly preferredMaterial: {
+                readonly type: "string";
+                readonly minLength: 1;
+                readonly maxLength: 128;
+            };
+            readonly material: {
+                readonly type: "string";
+                readonly minLength: 1;
+                readonly maxLength: 128;
+            };
+            readonly feed: {
+                readonly type: "string";
+                readonly enum: readonly ["ams", "external"];
+            };
+            readonly slot: {
+                readonly type: "integer";
+                readonly minimum: 0;
+                readonly maximum: 4095;
+            };
+        };
+    };
     readonly filaments: {
         readonly type: "array";
         readonly maxItems: 64;
@@ -203,6 +237,58 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
         contract: {
             type: string;
             const: string;
+        };
+        single: {
+            readonly type: "object";
+            readonly properties: {
+                readonly proposedSlot: {
+                    readonly type: "integer";
+                };
+                readonly selectedSlot: {
+                    readonly type: "integer";
+                };
+                readonly reason: {
+                    readonly type: "string";
+                    readonly enum: readonly ["current", "preferred-material", "first-loaded", "requested-material", "chosen", "external", "configured", "choose"];
+                };
+                readonly note: {
+                    readonly type: "string";
+                };
+                readonly needsChoice: {
+                    readonly type: "boolean";
+                };
+                readonly profile: {
+                    readonly type: "string";
+                };
+                readonly colour: {
+                    readonly type: "string";
+                };
+                readonly selection: {
+                    readonly type: "object";
+                    readonly properties: {
+                        readonly material: {
+                            readonly type: "string";
+                        };
+                        readonly useAms: {
+                            readonly type: "boolean";
+                        };
+                        readonly autoMatchAms: {
+                            readonly type: "boolean";
+                            readonly const: false;
+                        };
+                        readonly amsSlots: {
+                            readonly type: "array";
+                            readonly items: {
+                                readonly type: "integer";
+                            };
+                            readonly minItems: 1;
+                            readonly maxItems: 1;
+                        };
+                    };
+                    readonly required: readonly ["material"];
+                };
+            };
+            readonly required: readonly ["reason", "note", "needsChoice"];
         };
         trays: {
             type: string;

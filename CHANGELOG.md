@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show which spool is proposed and which one was selected for a single-colour model. The printer service checks a saved choice against a new report, including the slot, colour, material and filament ID. A changed spool requires a new choice.
 - Show the model label when a Bambu network announcement omits the printer’s name or repeats a firmware code such as C12. Keep distinct names like Workshop P1S.
 
 ## [1.1.118] – 2026-12-11

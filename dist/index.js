@@ -48,6 +48,7 @@ import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
 import { loadSafe3mfArchive } from "./safety/archive.js";
 import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, validatePrinterState } from "./safety/printer-state.js";
+import { checkedSpoolModel, readSingleSpoolRequest } from "./counterpart/single-spool.js";
 import { assertSupportedTarget, isStatusOnlyModel, statusOnlyPrinterName, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
 import { isDualNozzleModel } from "./safety/limits.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safety/artifact.js";
@@ -668,6 +669,69 @@ function parseIntegerOrNull(value) {
     const parsed = Number.parseInt(String(value), 10);
     return Number.isFinite(parsed) ? parsed : null;
 }
+function trayEntry(tray, ids, bambuModel, nozzleDiameter) {
+    const trayInfoIdx = typeof tray?.tray_info_idx === "string" ? tray.tray_info_idx : null;
+    const profileResolution = trayInfoIdx
+        ? resolveFilamentProfileCandidates(trayInfoIdx, bambuModel, nozzleDiameter)
+        : { baseName: null, paths: [], resolution: "unresolved" };
+    const matchConfidence = profileResolution.resolution === "exact-model-nozzle" ? "high" :
+        profileResolution.resolution === "model" ? "medium" :
+            profileResolution.resolution === "generic" ? "low" :
+                "none";
+    const trayType = typeof tray?.tray_type === "string" ? tray.tray_type : null;
+    const traySubBrands = typeof tray?.tray_sub_brands === "string" ? tray.tray_sub_brands : null;
+    const trayColor = typeof tray?.tray_color === "string" ? tray.tray_color : null;
+    const displayParts = [
+        traySubBrands && traySubBrands !== trayType ? traySubBrands : null,
+        trayType,
+        trayColor ? `#${normalizeRgbColor(trayColor) ?? trayColor.replace(/^#/, "").slice(0, 6)}` : null,
+    ].filter(Boolean);
+    return {
+        ams_id: ids.amsId,
+        tray_id: ids.trayId,
+        slot: ids.slot,
+        state: ids.state,
+        loaded: ids.state !== 0 && Boolean(trayInfoIdx),
+        tray_info_idx: trayInfoIdx,
+        tray_type: trayType,
+        tray_sub_brands: traySubBrands,
+        tray_color: trayColor,
+        remain_percent: typeof tray?.remain === "number" && tray.remain >= 0 ? tray.remain : null,
+        nozzle_temp_min: parseIntegerOrNull(tray?.nozzle_temp_min),
+        nozzle_temp_max: parseIntegerOrNull(tray?.nozzle_temp_max),
+        resolved_base_profile_name: profileResolution.baseName,
+        resolved_profile_path: profileResolution.paths[0] || null,
+        profile_resolution: profileResolution.resolution,
+        match_confidence: matchConfidence,
+        display_name: displayParts.length > 0 ? displayParts.join(" ") : "empty/unknown",
+        label: ids.label ?? (ids.amsId !== null && ids.trayId !== null ? bambuTrayLabel(ids.amsId, ids.trayId) : null),
+        spool_name: trayType ? spoolName(traySubBrands || trayType, trayInfoIdx && trayColor ? colourNames().spool(trayInfoIdx, trayColor) : undefined) : null,
+        profile_candidates: profileResolution.paths,
+    };
+}
+/**
+ * The external spool(s) the printer reports: vir_slot entries 254/255 on
+ * dual-nozzle printers, else vt_tray as 254. A spool is loaded once the printer
+ * knows its type (tray_type), as Bambu Studio shows it.
+ */
+function externalSpools(status, bambuModel, nozzleDiameter) {
+    const raw = status?.raw ?? status ?? {};
+    const virtual = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
+    const spools = virtual
+        .filter((slot) => [254, 255].includes(Number(slot?.id)))
+        .map((slot) => ({ slot: Number(slot.id), tray: slot }));
+    if (!spools.length && raw?.vt_tray && typeof raw.vt_tray === "object")
+        spools.push({ slot: 254, tray: raw.vt_tray });
+    // vir_slot is the dual-nozzle report; a single-nozzle printer reports vt_tray.
+    const dual = virtual.length > 0;
+    return spools.map(({ slot, tray }) => {
+        const known = typeof tray?.tray_type === "string" && tray.tray_type.trim() !== "";
+        // Dual-nozzle printers: 255 feeds the right (main) nozzle and 254 the left.
+        const label = !dual ? "External" : slot === 255 ? "Right external" : "Left external";
+        const entry = trayEntry(tray, { amsId: slot, trayId: 0, slot, state: known ? 1 : 0, label }, bambuModel, nozzleDiameter);
+        return { ...entry, loaded: known };
+    });
+}
 function normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter) {
     const rawAms = status?.raw?.ams || status?.ams || {};
     const trayNow = parseIntegerOrNull(rawAms?.tray_now);
@@ -680,45 +744,7 @@ function normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter) {
             const trayId = parseIntegerOrNull(tray?.id) ?? trayIndex;
             const slot = amsId !== null && trayId !== null ? amsId * 4 + trayId : null;
             const state = parseIntegerOrNull(tray?.state) ?? 0;
-            const trayInfoIdx = typeof tray?.tray_info_idx === "string" ? tray.tray_info_idx : null;
-            const profileResolution = trayInfoIdx
-                ? resolveFilamentProfileCandidates(trayInfoIdx, bambuModel, nozzleDiameter)
-                : { baseName: null, paths: [], resolution: "unresolved" };
-            const resolvedProfilePath = profileResolution.paths[0] || null;
-            const matchConfidence = profileResolution.resolution === "exact-model-nozzle" ? "high" :
-                profileResolution.resolution === "model" ? "medium" :
-                    profileResolution.resolution === "generic" ? "low" :
-                        "none";
-            const trayType = typeof tray?.tray_type === "string" ? tray.tray_type : null;
-            const traySubBrands = typeof tray?.tray_sub_brands === "string" ? tray.tray_sub_brands : null;
-            const trayColor = typeof tray?.tray_color === "string" ? tray.tray_color : null;
-            const displayParts = [
-                traySubBrands && traySubBrands !== trayType ? traySubBrands : null,
-                trayType,
-                trayColor ? `#${normalizeRgbColor(trayColor) ?? trayColor.replace(/^#/, "").slice(0, 6)}` : null,
-            ].filter(Boolean);
-            trays.push({
-                ams_id: amsId,
-                tray_id: trayId,
-                slot,
-                state,
-                loaded: state !== 0 && Boolean(trayInfoIdx),
-                tray_info_idx: trayInfoIdx,
-                tray_type: trayType,
-                tray_sub_brands: traySubBrands,
-                tray_color: trayColor,
-                remain_percent: typeof tray?.remain === "number" && tray.remain >= 0 ? tray.remain : null,
-                nozzle_temp_min: parseIntegerOrNull(tray?.nozzle_temp_min),
-                nozzle_temp_max: parseIntegerOrNull(tray?.nozzle_temp_max),
-                resolved_base_profile_name: profileResolution.baseName,
-                resolved_profile_path: resolvedProfilePath,
-                profile_resolution: profileResolution.resolution,
-                match_confidence: matchConfidence,
-                display_name: displayParts.length > 0 ? displayParts.join(" ") : "empty/unknown",
-                label: amsId !== null && trayId !== null ? bambuTrayLabel(amsId, trayId) : null,
-                spool_name: trayType ? spoolName(traySubBrands || trayType, trayInfoIdx && trayColor ? colourNames().spool(trayInfoIdx, trayColor) : undefined) : null,
-                profile_candidates: profileResolution.paths,
-            });
+            trays.push(trayEntry(tray, { amsId, trayId, slot, state }, bambuModel, nozzleDiameter));
         }
     }
     const loadedTrays = trays.filter((tray) => tray.loaded);
@@ -2006,13 +2032,19 @@ class BambuPrinterMCPServer {
             return unknown("the printer could not be reached");
         }
     }
-    async getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, bambuModel, nozzleDiameter) {
+    async getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, bambuModel, nozzleDiameter, freshSpools = false) {
         const read = async () => {
-            const status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
+            const status = freshSpools
+                ? await this.bambu.getSafetyStatus(host, bambuSerial, bambuToken)
+                : await this.bambu.getStatus(host, bambuSerial, bambuToken);
             const name = statusOnlyPrinterName(bambuSerial, status?.model);
             if (name)
                 throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
-            return { status, inventory: normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter) };
+            const model = freshSpools ? checkedSpoolModel(status, bambuModel) : bambuModel;
+            const inventory = normalizePrinterFilamentInventory(status, model, nozzleDiameter);
+            if (freshSpools)
+                inventory.trays.push(...externalSpools(status, model, nozzleDiameter));
+            return { status, inventory };
         };
         const { status, inventory } = await read();
         // The first MQTT push from an idle printer is sparse (model/modules
@@ -3411,7 +3443,7 @@ class BambuPrinterMCPServer {
                     },
                     {
                         name: "counterpart_propose_filaments",
-                        description: "Counterpart contract (counterpart/1): which loaded AMS spool prints each of a model's colours, before slicing. Reads the live AMS once. trays lists the spools a person may choose (label like \"A2\", a person-readable name, colour, material, feed). proposal gives each filament its nearest spool in OKLab colour with the asked-for material preferred, and a verdict: same-colour, closest (that colour isn't loaded; note says so), no-colour or none. One print feeds from one source. Pass chosen to check the person's spools against what is loaded now; mapping then lists every filament slot's spool (painted slots included), and problems says why a choice can't print.",
+                        description: "For one spool, send single with filaments: [] and read single.selection. Repeat with chosen at index 1 to check a prior spool. For multiple colours, use the model filaments. Counterpart contract (counterpart/1): which loaded AMS spool prints each of a model's colours, before slicing. Reads the live AMS once. trays lists the spools a person may choose (label like \"A2\", a person-readable name, colour, material, feed). proposal gives each filament its nearest spool in OKLab colour with the asked-for material preferred, and a verdict: same-colour, closest (that colour isn't loaded; note says so), no-colour or none. One print feeds from one source. Pass chosen to check the person's spools against what is loaded now; mapping then lists every filament slot's spool (painted slots included), and problems says why a choice can't print.",
                         inputSchema: {
                             type: "object",
                             properties: {
@@ -3774,7 +3806,7 @@ class BambuPrinterMCPServer {
                         result = await this.bambu.getStatus(host, bambuSerial, bambuToken);
                         break;
                     case "get_printer_filaments": {
-                        const requestedModel = (String(args?.bambu_model ?? DEFAULT_BAMBU_MODEL ?? "")).trim().toLowerCase();
+                        const requestedModel = (String(args?.bambu_model ?? configuredModel ?? "")).trim().toLowerCase();
                         const normalizedModel = requestedModel ? validateBambuModel(requestedModel) : undefined;
                         const nozzleDiam = String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER);
                         result = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, normalizedModel, nozzleDiam);
@@ -3784,7 +3816,7 @@ class BambuPrinterMCPServer {
                         if (!args?.three_mf_path) {
                             throw new Error("Missing required parameter: three_mf_path");
                         }
-                        const requestedModel = (String(args?.bambu_model ?? DEFAULT_BAMBU_MODEL ?? "")).trim().toLowerCase();
+                        const requestedModel = (String(args?.bambu_model ?? configuredModel ?? "")).trim().toLowerCase();
                         const normalizedModel = requestedModel ? validateBambuModel(requestedModel) : undefined;
                         const nozzleDiam = String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER);
                         const requirements = await analyze3MFAmsRequirements(String(args.three_mf_path), args?.plate_index !== undefined ? Number(args.plate_index) : 0);
@@ -4761,9 +4793,11 @@ class BambuPrinterMCPServer {
                         result = bambuSetupFields({ server: SERVER_INFO, models: VALID_BAMBU_MODELS, slicer: slicerSetupNow(), ...(typeof args?.serial === "string" ? { serial: args.serial } : {}) });
                         break;
                     case "counterpart_propose_filaments": {
-                        const requestedModel = (String(args?.bambu_model ?? DEFAULT_BAMBU_MODEL ?? "")).trim().toLowerCase();
+                        if (args?.single !== undefined)
+                            readSingleSpoolRequest(args);
+                        const requestedModel = (String(args?.bambu_model ?? configuredModel ?? "")).trim().toLowerCase();
                         const normalizedModel = requestedModel ? validateBambuModel(requestedModel) : undefined;
-                        const inventory = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, normalizedModel, String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER));
+                        const inventory = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, normalizedModel, String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER), args?.single !== undefined);
                         const trays = inventory.trays.flatMap(tray => {
                             const colour = normalizeRgbColor(tray.tray_color);
                             if (!tray.loaded || tray.slot === null || !colour || !tray.tray_type || !tray.label)
@@ -4771,10 +4805,10 @@ class BambuPrinterMCPServer {
                             // print_3mf's tray value: an AMS-HT unit (id 128 and up, one tray) is its unit id, not ams_id × 4 + tray.
                             const slot = tray.ams_id !== null && tray.ams_id >= 128 ? tray.ams_id : tray.slot;
                             return [{ slot, label: tray.label, name: tray.spool_name ?? tray.tray_type, colour: `#${colour.toUpperCase()}`,
-                                    material: tray.tray_type, filamentId: tray.tray_info_idx ?? "", feed: "ams", sliceable: Boolean(tray.resolved_profile_path),
+                                    material: tray.tray_type, filamentId: tray.tray_info_idx ?? "", feed: slot >= 254 ? "external" : "ams", sliceable: Boolean(tray.resolved_profile_path),
                                     ...(tray.resolved_profile_path ? { profile: tray.resolved_profile_path } : {}) }];
                         });
-                        result = proposeFilaments({ trays, filaments: Array.isArray(args?.filaments) ? args.filaments : [],
+                        result = proposeFilaments({ trays, single: args?.single, currentSlot: inventory.current_slot ?? undefined, filaments: Array.isArray(args?.filaments) ? args.filaments : [],
                             ...(Array.isArray(args?.painted) ? { painted: args.painted } : {}), ...(Array.isArray(args?.chosen) ? { chosen: args.chosen } : {}),
                             sliced: args?.sliced === true, names: colourNames() });
                         break;
