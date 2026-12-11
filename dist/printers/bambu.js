@@ -963,13 +963,15 @@ export class BambuImplementation {
     async readProgressReport(host, serial, token, timeoutMs = 8000) {
         const cached = this.printerStore.getCachedReportWithTime(host, serial, token);
         const warm = cached !== null && typeof cached.raw.gcode_state === "string";
-        if (warm && (Date.now() - cached.receivedAt <= STALE_REPORT_MS || !this.printerStore.claimRefresh(host, serial, token, STALE_REPORT_MS)))
+        if (warm && Date.now() - cached.receivedAt <= STALE_REPORT_MS)
             return cached;
         // One first read or refresh per printer at a time. Callers that gave up share
         // it, so a printer that comes back gets one PushAll, not one per expired poll.
         const key = getPrinterKey(host, serial, token);
         let read = this.progressReads.get(key);
         if (!read) {
+            if (warm && !this.printerStore.claimRefresh(host, serial, token, STALE_REPORT_MS))
+                return cached;
             const started = warm ? this.refreshProgressReport(host, serial, token, cached) : this.firstProgressReport(host, serial, token);
             read = started.finally(() => { if (this.progressReads.get(key) === read)
                 this.progressReads.delete(key); });

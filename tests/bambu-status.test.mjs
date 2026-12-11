@@ -211,8 +211,10 @@ test("a quiet printer's stale report is refreshed with PushAll at most once per 
   const { store, printer, published } = heldSession(bambu, key, { gcode_state: "IDLE" }, 600_000);
   bambu.getPrinter = async () => printer;
   setTimeout(() => store.updateReportSnapshot(key, { gcode_state: "IDLE", nozzle_temper: 26 }), 350);
-  const refreshed = await bambu.readProgressReport("127.0.0.1", "01PTEST", "test");
+  const read = () => bambu.readProgressReport("127.0.0.1", "01PTEST", "test");
+  const [refreshed, concurrent] = await Promise.all([read(), read()]);
   assert.equal(refreshed.raw.nozzle_temper, 26);
+  assert.equal(concurrent.raw.nozzle_temper, 26);
   assert.equal(published.length, 1, "one pushall");
   store.reportTimes.set(key, Date.now() - 600_000);
   const again = await bambu.readProgressReport("127.0.0.1", "01PTEST", "test");

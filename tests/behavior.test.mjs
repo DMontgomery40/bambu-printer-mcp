@@ -2926,6 +2926,7 @@ if (${JSON.stringify(helper)} === "group") {
   const child = spawn(process.execPath, ["-e", ${JSON.stringify('const fs=require("fs"),path=require("path");setInterval(()=>{fs.mkdirSync(process.argv[1],{recursive:true});fs.writeFileSync(path.join(process.argv[1],"helper.txt"),"late")},50)')}, outputDir], { stdio: "inherit" });
   fs.writeFileSync(path.join(${JSON.stringify(pids)}, "helper-" + child.pid), "");
 } else if (${JSON.stringify(helper)} === "session") {
+  console.error("starting helper");
   // A daemonized helper (its own session, as setsid makes it) that holds the slicer's output pipes open.
   const { spawn } = await import("node:child_process");
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit", detached: true });
@@ -2967,6 +2968,35 @@ fs.writeFileSync(path.join(outputDir,args[args.indexOf("--export-3mf")+1]),await
     arguments: { stl_path, bambu_model: "p1s", slicer_path: fakeSlicer.fakeSlicerPath, use_printer_filaments: false } }, undefined, options);
   return { client, fakeSlicer, pids, model, slice, logged, cache: path.join(fakeSlicer.tempDir, "cache") };
 }
+
+test("cancelling while the slicer launch is prepared never starts a process", async t => {
+  const { STLManipulator } = await import("../dist/stl/stl-manipulator.js");
+  const { tempDir, fakeSlicerPath } = await createFakeBambuSlicer();
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+  const marker = path.join(tempDir, "started");
+  fs.writeFileSync(fakeSlicerPath, `#!/usr/bin/env node\nimport fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "started");`);
+  const cancel = new AbortController();
+  await assert.rejects(new STLManipulator(tempDir).sliceSTL(SAMPLE_STL, "prusaslicer", fakeSlicerPath, undefined,
+    percent => { if (percent === 20) cancel.abort(); }, undefined, { signal: cancel.signal }), /Slicing operation cancelled/);
+  assert.equal(cancel.signal.aborted, true);
+  assert.equal(fs.existsSync(marker), false);
+});
+
+test("a stalled slicer settles even when a daemonized helper holds the pipes", { skip: macOnly }, async t => {
+  const { model, slice, pids, logged } = await startOverlapSlicer(t, {
+    holdMs: 30000, helper: "session", env: { SLICER_STALL_SECONDS: "1" },
+  });
+  try {
+    const result = await slice(model("stalled"), { timeout: 12000 });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent.code, "slicer-waiting-on-dialog");
+    await logged(/Removed the folder of the failed or cancelled slice: /);
+  } finally {
+    for (const name of fs.readdirSync(pids)) {
+      if (name.startsWith("helper-")) try { process.kill(Number(name.slice(7)), "SIGKILL"); } catch { /* gone */ }
+    }
+  }
+});
 
 test("overlapping slices of same-named models each keep their own sliced file and result.json", async (t) => {
   const { model, slice, fakeSlicer } = await startOverlapSlicer(t);
