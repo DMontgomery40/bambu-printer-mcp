@@ -15,9 +15,15 @@ export declare function statusOnlyDisplayNameFromSerial(serial: unknown): string
 /** Use only to restrict actions and describe a configured printer. Never evidence for starting a job. */
 export declare function statusOnlyPrinterName(serial: unknown, model: unknown): string | undefined;
 /** A saved model or serial can restrict an operation, never authorize one. */
-export declare function assertSupportedTarget(serial: unknown, model?: unknown): void;
-/** The printer may send a model id, a name, or just a serial in a sparse report. */
-export declare function reportedStatusOnlyName(data: Record<string, any>, serial?: string): string | undefined;
+export declare function assertSupportedTarget(serial: unknown, model?: unknown, requested?: unknown): void;
+/** Additional IDs from Bambu Studio device definitions for discovery and display only. */
+export declare const ANNOUNCED_MODEL_IDS: Readonly<Record<string, string>>;
+/**
+ * Display only. Firmware IDs take priority over a model inferred by the MQTT
+ * library. A configured serial is the last resort, never live safety evidence.
+ * N1 and N7 are the discovery IDs for A1 mini and P2S.
+ */
+export declare function reportDisplayModel(data: Record<string, any>, serial: string, modelIds: Readonly<Record<string, string>>): string;
 /** Whether a model id ("N10"), model name ("Bambu Lab H3C") or model value ("h3c") names a status-only printer. */
 export declare function isStatusOnlyModel(value: unknown): boolean;
 /** Why an operation on a printer that reported itself as status-only was refused before anything was sent to it. */

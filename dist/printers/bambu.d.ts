@@ -158,6 +158,9 @@ export declare class BambuImplementation {
     observeReport(host: string, serial: string, raw: Record<string, any> | undefined): void;
     private validateLoadedGcodeState;
     private resolveProjectFileMetadata;
+    /** Never send accessory changes to an unverified model, even with stale saved settings. */
+    verifyControlTarget(host: string, serial: string, token: string): Promise<void>;
+    private controlPrinter;
     /** Safety reads never use the display cache or configured-serial model inference. */
     getSafetyStatus(host: string, serial: string, token: string): Promise<any>;
     /**

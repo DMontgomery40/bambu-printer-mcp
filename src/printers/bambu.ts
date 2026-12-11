@@ -10,8 +10,8 @@ import {cameraNumber} from "./camera-tools.js";
 import {cameraFrameParser, cameraAuth} from "./camera-wire.js";
 import { createHash } from "node:crypto";
 import { controlReply, refusedControlMessage, type ControlReply } from "../control-reply.js";
-import { SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, readFreshPrinterStatus } from "../safety/printer-state.js";
-import { assertNotStatusOnly, assertSupportedTarget, reportedStatusOnlyName, isStatusOnlyModel, statusOnlyModel, statusOnlyDisplayName, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
+import { MODEL_IDS, SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, readFreshPrinterStatus } from "../safety/printer-state.js";
+import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel, isStatusOnlyModel, statusOnlyModel, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot, type AmsSlotRequest, type ReportedFilament } from "../ams-slot.js";
@@ -225,22 +225,6 @@ function dispatchCheckMs(): number {
   return Number.isInteger(value) && value >= 0 && value <= 60_000 ? value : 15_000;
 }
 
-const MODEL_ID_TO_NAME: Record<string, string> = {
-  O1C: "H2C",
-  O1C2: "H2C",
-  O1D: "H2D",
-  O1E: "H2D Pro",
-  O1S: "H2S",
-  N6: "X2D",
-  N2S: "A1",
-  A1M: "A1 Mini",
-  C11: "P1P",
-  C12: "P1S",
-  "BL-P001": "X1C",
-  "BL-P002": "X1",
-  C13: "X1E",
-};
-
 const H2_MODEL_NAMES = new Set(["h2", "h2c", "h2d", "h2dpro", "h2d pro", "h2s", "x2d"]);
 
 const SUPPRESS_STORAGE_HINT = Symbol("ftpsSuppressStorageHint");
@@ -395,19 +379,6 @@ interface ProjectFileMetadata {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function resolveModelName(data: Record<string, any>): string {
-  const modelId = `${data?.model_id ?? ""}`.toUpperCase();
-  return (
-    MODEL_ID_TO_NAME[modelId] ||
-    // Named for status only (src/safety/status-only-models.ts); every operation still refuses it.
-    statusOnlyDisplayName(modelId) ||
-    data?.model ||
-    data?.device?.devModel ||
-    data?.device?.dev_model ||
-    "Unknown"
-  );
 }
 
 async function invokeWithoutAck(printer: BambuClient, command: { invoke(client: BambuClient): Promise<void> }) {
@@ -1083,6 +1054,19 @@ export class BambuImplementation {
     };
   }
 
+  /** Never send accessory changes to an unverified model, even with stale saved settings. */
+  async verifyControlTarget(host: string, serial: string, token: string): Promise<void> {
+    assertSupportedTarget(serial);
+    const status = await this.getSafetyStatus(host, serial, token);
+    assertNotStatusOnly(status.model);
+    if (!normalizeModel(status.model)) throw new Error("Cannot verify this printer for a control change.");
+  }
+
+  private async controlPrinter(host: string, serial: string, token: string): Promise<BambuClient> {
+    await this.verifyControlTarget(host, serial, token);
+    return this.getPrinter(host, serial, token);
+  }
+
   /** Safety reads never use the display cache or configured-serial model inference. */
   async getSafetyStatus(host: string, serial: string, token: string): Promise<any> {
     return readFreshPrinterStatus(await this.getPrinter(host, serial, token), serial);
@@ -1179,9 +1163,7 @@ export class BambuImplementation {
         typeof ctcTemperature === "number" && Number.isInteger(ctcTemperature) && ctcTemperature >= 0 && ctcTemperature <= 0xffffffff
           ? ctcTemperature & 0xffff
           : data.chamber_temper || data.frame_temper || 0;
-      const id = String(data.model_id ?? "").trim().toUpperCase();
-      const model = (Object.prototype.hasOwnProperty.call(MODEL_ID_TO_NAME, id) ? MODEL_ID_TO_NAME[id] : undefined)
-        ?? reportedStatusOnlyName(data, serial) ?? resolveModelName(data);
+      const model = reportDisplayModel(data, serial, MODEL_IDS);
       // A status-only printer (the H3C) gets its tool rack, nozzles and rack AMS units decoded as Bambu Studio reads
       // them (src/printers/tool-rack.ts). Display only: never safety evidence. Other printers' status is unchanged.
       const toolRack = statusOnlyModel(model) === "h3c" ? decodeToolRack(data) : undefined;
@@ -1618,6 +1600,9 @@ export class BambuImplementation {
   }
 
   async pauseJob(host: string, serial: string, token: string, dispatch?: () => Promise<any>): Promise<any> {
+    // Keep pause immediate on established models, including native and bridge connections.
+    // An unfamiliar prefix must not silently inherit the previous printer's controls.
+    if (!SERIAL_MODELS[serial.trim().slice(0, 3).toUpperCase()]) await this.verifyControlTarget(host, serial, token);
     const printer = dispatch ? undefined : await this.getPrinter(host, serial, token);
     try {
       if (dispatch) return await dispatch();
@@ -1796,7 +1781,6 @@ export class BambuImplementation {
   }
 
   async setPrintSpeed(host: string, serial: string, token: string, speedMode: string | number): Promise<any> {
-    const printer = await this.getPrinter(host, serial, token);
     const normalized =
       typeof speedMode === "number" ? String(Math.trunc(speedMode)) : speedMode.trim().toLowerCase();
     const mode =
@@ -1810,6 +1794,7 @@ export class BambuImplementation {
       throw new Error("Print speed mode must be one of: silent, standard, sport, ludicrous, 1, 2, 3, 4.");
     }
 
+    const printer = await this.controlPrinter(host, serial, token);
     await printer.publish({
       print: {
         command: "print_speed",
@@ -1828,12 +1813,12 @@ export class BambuImplementation {
   }
 
   async setAirductMode(host: string, serial: string, token: string, mode: string): Promise<any> {
-    const printer = await this.getPrinter(host, serial, token);
     const normalizedMode = mode.trim().toLowerCase();
     if (normalizedMode !== "cooling" && normalizedMode !== "heating") {
       throw new Error("Airduct mode must be one of: cooling, heating.");
     }
 
+    const printer = await this.controlPrinter(host, serial, token);
     await printer.publish({
       print: {
         command: "set_airduct",
@@ -1867,7 +1852,7 @@ export class BambuImplementation {
       throw new Error("slot_id must be an integer from 0 to 3.");
     }
 
-    const printer = await this.getPrinter(host, serial, token);
+    const printer = await this.controlPrinter(host, serial, token);
     await printer.publish({
       print: {
         command: "ams_get_rfid",
@@ -1954,7 +1939,6 @@ export class BambuImplementation {
     fan: string | number,
     speed: number
   ) {
-    const printer = await this.getPrinter(host, serial, token);
     const normalizedFan = typeof fan === "number" ? fan : fan.trim().toLowerCase();
     const fanId =
       normalizedFan === 1 || normalizedFan === "1" || normalizedFan === "part" || normalizedFan === "part_cooling"
@@ -1974,6 +1958,7 @@ export class BambuImplementation {
       throw new Error("Fan speed must be between 0 and 100 percent.");
     }
 
+    const printer = await this.controlPrinter(host, serial, token);
     await invokeWithoutAck(
       printer,
       new UpdateFanCommand({ fan: fanId as any, speed: targetSpeed as any })
@@ -1993,7 +1978,6 @@ export class BambuImplementation {
     light: string,
     mode: string
   ) {
-    const printer = await this.getPrinter(host, serial, token);
     const normalizedLight = light.trim();
     const normalizedMode = mode.trim().toLowerCase();
     const validModes = new Set(["on", "off", "flashing"]);
@@ -2005,6 +1989,7 @@ export class BambuImplementation {
       throw new Error("Light mode must be one of: on, off, flashing.");
     }
 
+    const printer = await this.controlPrinter(host, serial, token);
     await invokeWithoutAck(
       printer,
       new UpdateLightCommand({
@@ -2038,7 +2023,7 @@ export class BambuImplementation {
     }
 
     const param = normalizedAction === "start" ? "start_drying" : "stop_drying";
-    const printer = await this.getPrinter(host, serial, token);
+    const printer = await this.controlPrinter(host, serial, token);
     await printer.publish({
       print: {
         command: "ams_control",
@@ -2064,6 +2049,7 @@ export class BambuImplementation {
    * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed).
    */
   async setAmsSlot(host: string, serial: string, token: string, request: AmsSlotRequest, options: { readBackMs?: number; readBackIntervalMs?: number } = {}): Promise<any> {
+    assertSupportedTarget(serial);
     const readBackMs = options.readBackMs ?? AMS_SLOT_READBACK_MS;
     const intervalMs = options.readBackIntervalMs ?? AMS_SLOT_READBACK_INTERVAL_MS;
     return withPrinterOperation(host, serial, async assertActive => {
@@ -2139,7 +2125,6 @@ export class BambuImplementation {
     token: string,
     objectIds: number[]
   ) {
-    const printer = await this.getPrinter(host, serial, token);
     const normalizedObjectIds = objectIds
       .map((id) => Math.trunc(id))
       .filter((id) => Number.isInteger(id) && id >= 0);
@@ -2148,6 +2133,7 @@ export class BambuImplementation {
       throw new Error("At least one non-negative object id is required.");
     }
 
+    const printer = await this.controlPrinter(host, serial, token);
     await printer.publish({
       print: {
         sequence_id: "0",
@@ -2217,6 +2203,7 @@ export class BambuImplementation {
     upload?: (snapshot: string, destination: string, assertActive: () => void) => Promise<void>,
     signal?: AbortSignal
   ) {
+    assertSupportedTarget(serial, bambuModel);
     const remotePath = normalizedRemotePath(filename);
     if (!print) {
       const sourceExtension = path.extname(filePath).toLowerCase();
@@ -2250,11 +2237,15 @@ export class BambuImplementation {
           } else {
             inspections.push(await inspectPrintFile(snapshot, { model: model! }));
           }
-          const status = await this.getSafetyStatus(host, serial, token);
-          for (const inspection of inspections) {
-            validatePrinterState(status, { ...inspection, verifyMaterials: false, requireIdle: false });
-          }
         }
+        // Upload-only still writes to the printer, including files the slicer never sees.
+        signal?.throwIfAborted();
+        const status = await this.getSafetyStatus(host, serial, token);
+        assertNotStatusOnly(status.model);
+        for (const inspection of inspections) {
+          validatePrinterState(status, { ...inspection, verifyMaterials: false, requireIdle: false });
+        }
+        signal?.throwIfAborted();
         assertActive();
         // H2-series printers take files at the FTP root, where print_3mf lands its project, and
         // refuse a write under cache/ ("553 Could not create file." on an H2C). A bare filename
@@ -2793,6 +2784,8 @@ export class BambuImplementation {
       );
     }
 
+    assertSupportedTarget(serial, model);
+    await this.verifyControlTarget(host, serial, token);
     await this.ftpDelete(host, token, `/${remotePath}`);
 
     return {

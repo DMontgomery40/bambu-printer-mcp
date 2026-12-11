@@ -226,6 +226,7 @@ test("an X1C upload-only FTPS refusal with 553 suggests the opt-in native route"
   await fs.writeFile(file, "hello\n");
   for (const [model, hinted] of [["x1c", true], ["p1s", false]]) {
     const printer = new BambuImplementation(async () => true);
+    printer.getSafetyStatus = async () => ({ model });
     printer.ftpUpload = async () => { throw ftpRefusal(553, "Could not create file."); };
     const error = await printer.uploadFile("127.0.0.1", "TEST", "test", file, "notes.txt", false, model)
       .then(() => assert.fail("the upload should fail"), error => error);

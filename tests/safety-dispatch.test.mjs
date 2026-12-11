@@ -1645,3 +1645,33 @@ test("cancelling during FTPS never sends the print command", async t => {
   assert.equal(controller.signal.aborted, true);
   assert.deepEqual(events.filter(({ action }) => action === "publish"), []);
 });
+
+test("a non-printable upload also checks the reported model before transferring bytes", async t => {
+  const file = path.join(path.dirname(await fixture(t, {raw:true})), "notes.txt");
+  await fs.writeFile(file, "notes");
+  const {printer, events} = isolatedPrinter(h3cStatus());
+  await assert.rejects(printer.uploadFile(host, "ZZZTEST", token, file, "notes.txt", false, "p1s"), H3C_REFUSAL);
+  assert.deepEqual(events.map(event => event.action), ["status"]);
+  await assert.rejects(printer.uploadFile(host, "32XTEST", token, file, "notes.txt", false, "p1s"), /H3C.*status only/i);
+  await assert.rejects(printer.setAmsSlot(host, "331TEST", token, {}), /P3C.*status only/i);
+  assert.equal(events.length, 1);
+});
+
+test("an unfamiliar serial reporting N10 cannot change accessories, pause or delete files", async () => {
+  const { printer, events } = isolatedPrinter(h3cStatus());
+  const target = [host, "ZZZTEST", token];
+  printer.ftpDelete = async () => { events.push({action:"delete"}); };
+  const writes = [
+    () => printer.pauseJob(...target),
+    () => printer.setPrintSpeed(...target, "standard"),
+    () => printer.setAirductMode(...target, "cooling"),
+    () => printer.rereadAmsRfid(...target, 0, 0),
+    () => printer.setFanSpeed(...target, "part", 40),
+    () => printer.setLight(...target, "chamber_light", "on"),
+    () => printer.skipObjects(...target, [1]),
+    () => printer.setAmsDrying(...target, "start", 0),
+    () => printer.deleteFile(...target, "example.3mf", true, "p1s"),
+  ];
+  for (const write of writes) await assert.rejects(write(), H3C_REFUSAL);
+  assert.deepEqual(events.map(event => event.action), writes.map(() => "status"));
+});

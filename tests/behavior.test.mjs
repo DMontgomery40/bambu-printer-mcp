@@ -303,7 +303,7 @@ test("X2D public task and AMS tools dispatch through the native helper, includin
 
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: ["--import", `data:text/javascript,${encodeURIComponent(`import { BambuImplementation } from ${JSON.stringify(new URL("../dist/printers/bambu.js", import.meta.url).href)}; BambuImplementation.prototype.getStatus = async () => ({connected:true,status:"IDLE"});`)}`, SERVER_ENTRY],
+    args: ["--import", `data:text/javascript,${encodeURIComponent(`import { BambuImplementation } from ${JSON.stringify(new URL("../dist/printers/bambu.js", import.meta.url).href)}; BambuImplementation.prototype.getSafetyStatus = async () => ({model:"x2d"}); BambuImplementation.prototype.getStatus = async () => ({connected:true,status:"IDLE"});`)}`, SERVER_ENTRY],
     env: {
       ...process.env,
       MCP_TRANSPORT: "stdio",
@@ -452,7 +452,7 @@ test("native upload forwards helper progress before returning the final result",
   fs.writeFileSync(uploadPath, "upload fixture");
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [SERVER_ENTRY],
+    args: ["--import", `data:text/javascript,${encodeURIComponent(`import { BambuImplementation } from ${JSON.stringify(new URL("../dist/printers/bambu.js", import.meta.url).href)}; BambuImplementation.prototype.getSafetyStatus = async () => ({model:"x2d"});`)}`, SERVER_ENTRY],
     env: {
       ...process.env,
       MCP_TRANSPORT: "stdio",
@@ -2440,6 +2440,7 @@ test("delete_printer_file rejects directories outside cache/timelapse/logs", asy
 test("delete_printer_file with confirm:true normalizes bare names to cache/ and calls ftpDelete with absolute path", async () => {
   const bambu = new BambuImplementation(async () => true);
   let ftpArgs = null;
+  bambu.getSafetyStatus = async () => ({model:"p1s"});
   bambu.ftpDelete = async (host, token, remote) => {
     ftpArgs = { host, token, remote };
   };
@@ -2465,6 +2466,7 @@ test("delete_printer_file with confirm:true normalizes bare names to cache/ and 
 test("delete_printer_file deletes /<name> at the FTP root only on H2-series and A1-series printers", async () => {
   const bambu = new BambuImplementation(async () => true);
   const calls = [];
+  bambu.getSafetyStatus = async () => ({model:"p1s"});
   bambu.ftpDelete = async (_host, _token, remote) => {
     calls.push(remote);
   };
@@ -2496,6 +2498,7 @@ test("delete_printer_file deletes /<name> at the FTP root only on H2-series and 
 test("delete_printer_file accepts explicit timelapse/ and logs/ paths", async () => {
   const bambu = new BambuImplementation(async () => true);
   const calls = [];
+  bambu.getSafetyStatus = async () => ({model:"p1s"});
   bambu.ftpDelete = async (_host, _token, remote) => {
     calls.push(remote);
   };
@@ -2544,6 +2547,7 @@ test("set_ams_drying rejects invalid ams_id values", async () => {
 
 test("set_ams_drying sends correct MQTT command for start", async () => {
   const bambu = new BambuImplementation(async () => true);
+  bambu.getSafetyStatus = async () => ({model:"p1s"});
   let publishPayload = null;
   bambu.getPrinter = async () => ({
     publish: async (payload) => {
@@ -2569,6 +2573,7 @@ test("set_ams_drying sends correct MQTT command for start", async () => {
 
 test("set_ams_drying sends correct MQTT command for stop", async () => {
   const bambu = new BambuImplementation(async () => true);
+  bambu.getSafetyStatus = async () => ({model:"p1s"});
   let publishPayload = null;
   bambu.getPrinter = async () => ({
     publish: async (payload) => {
@@ -2839,6 +2844,16 @@ test("watchForStall reports an idle child, not a computing or finished one", { s
   assert.equal(await run('console.log("started"); setInterval(() => {}, 1 << 30)', 10_000), true, "idle after starting");
   assert.equal(await run('for (const end = Date.now() + 2500; Date.now() < end;) Math.sqrt(Math.random())', 10_000), false, "computing");
   assert.equal(await run('console.log("done")', 10_000), false, "finished");
+});
+
+test("short stall settings do not classify a time-shared slicer as idle", async () => {
+  const { slicerCpuActive } = await import("../dist/slicer/slicer-launch.js");
+  // One tick out of a quarter second and eight ticks out of two seconds are the same load.
+  assert.equal(slicerCpuActive(0.01, 250), true);
+  assert.equal(slicerCpuActive(0.08, 2000), true);
+  assert.equal(slicerCpuActive(0, 250), false);
+  assert.equal(slicerCpuActive(0.04, 2000), false);
+  assert.equal(slicerCpuActive(0.05, 2000), true);
 });
 
 test("slicer stall settings and CPU times parse as ps writes them", async () => {

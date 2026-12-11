@@ -23,6 +23,7 @@ export declare function prepareSlicerLaunch(slicerType: string, tempDir: string,
 export declare function slicerStallSeconds(raw?: string | undefined): number;
 /** "[[dd-]hh:]mm:ss[.cc]" from ps -o time= (macOS: m:ss.cc; Linux: [dd-]hh:mm:ss), in seconds. */
 export declare function parseCpuTime(text: string): number | undefined;
+export declare function slicerCpuActive(cpuSeconds: number, pollMs: number): boolean;
 /**
  * Calls onStall once when the child has used no CPU and written nothing to stdout or stderr for `seconds`, counted
  * in consecutive polls (so a Mac that sleeps meanwhile doesn't count the sleep). It starts counting only after the

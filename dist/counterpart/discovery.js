@@ -6,7 +6,7 @@
 import { createSocket } from "node:dgram";
 import { isIPv4 } from "node:net";
 import { networkInterfaces } from "node:os";
-import { statusOnlyModelFromSerial, statusOnlyModel, statusOnlyDisplayName } from "../safety/status-only-models.js";
+import { ANNOUNCED_MODEL_IDS, statusOnlyModelFromSerial, statusOnlyModel, statusOnlyDisplayName } from "../safety/status-only-models.js";
 import { normalizeModel } from "../safety/limits.js";
 import { MODEL_IDS, SERIAL_MODELS } from "../safety/printer-state.js";
 import { COUNTERPART_CONTRACT, PRINTER_KINDS } from "./schemas.js";
@@ -14,11 +14,6 @@ import { COUNTERPART_CONTRACT, PRINTER_KINDS } from "./schemas.js";
 export function modelFromSerial(serial) {
     return serial ? normalizeModel(SERIAL_MODELS[serial.trim().slice(0, 3).toUpperCase()] ?? "") : undefined;
 }
-/**
- * DevModel ids Bambu Studio's machine definitions (profiles/BBL/machine/*.json `model_id`) use that the safety identity
- * table doesn't list, for naming a found printer only. Never identity evidence for a print.
- */
-const ANNOUNCED_MODEL_IDS = { N1: "A1 Mini", N7: "P2S" };
 /** This server's model value for a DevModel id Bambu Studio's printer definitions use (C12 is the P1S). */
 export function modelFromDevModel(id) {
     const key = id?.trim().toUpperCase();

@@ -271,9 +271,29 @@ test("a status-only serial wins over a previous P1S setting before preparing any
   await client.connect(transport);
   const setup = await client.callTool({name:"counterpart_setup_fields", arguments:{serial:"32XTEST"}});
   assert.equal(setup.structuredContent.statusOnlyModel, "h3c");
+  const explicit = await client.callTool({name:"upload_gcode", arguments:{
+    host:"127.0.0.2", bambu_serial:"ZZZTEST", bambu_model:"h3c", print:false,
+  }});
+  assert.match(explicit.content[0].text, /H3C.*status only/i);
   for (const name of ["set_ams_slot","upload_gcode","pause_print","resume_print","start_print","print_3mf","delete_printer_file","reread_ams_rfid","print_3mf_bambu_network"]) {
     const reply = await client.callTool({name, arguments:{}});
     assert.equal(reply.isError, true, name);
     assert.match(reply.content[0].text, /H3C.*status only/i, name);
   }
+});
+
+test("a configured H3C does not remove print support from a separately addressed P1S", async t => {
+  const directory = trackedMkdtempSync(path.join(os.tmpdir(), "counterpart-second-"));
+  const client = new Client({name:"two-printers", version:"1"});
+  t.after(async () => { await client.close(); fs.rmSync(directory, {recursive:true, force:true}); });
+  const transport = new StdioClientTransport({command:process.execPath, args:[path.join(root,"dist/index.js")], cwd:directory,
+    env:{PATH:process.env.PATH ?? "", HOME:directory, MCP_TRANSPORT:"stdio", PRINTER_HOST:"127.0.0.1",
+      BAMBU_MODEL:"h3c", BAMBU_SERIAL:"32XTEST", BAMBU_TOKEN:""}, stderr:"pipe"});
+  transport.stderr?.on("data", () => {});
+  await client.connect(transport);
+  const other = await client.callTool({name:"counterpart_printer_info", arguments:{
+    configured_only:true, host:"127.0.0.2", bambu_serial:"01POTHER", bambu_token:"other-test-token",
+  }});
+  assert.equal(other.structuredContent?.printer.displayName, "Bambu Lab P1S", JSON.stringify(other));
+  assert.equal(other.structuredContent.capabilities.print3mf, true);
 });
