@@ -155,6 +155,7 @@ test("A1 mini configured by model lists and deletes SD root files even with an u
   ftp(t, { "/": [directory("cache"), file("part.3mf")], "/cache": [file("part.3mf")] });
   const printer = new BambuImplementation();
   const deletions = [];
+  printer.getSafetyStatus = async () => ({model:"a1mini"});
   printer.ftpDelete = async (_host, _token, name) => deletions.push(name);
   assert.deepEqual((await printer.getFiles(...credentials, "a1mini")).files, ["/part.3mf", "cache/part.3mf"]);
   assert.deepEqual((await printer.getFiles("mock", "01PTEST", "test", "a1mini")).files, ["cache/part.3mf"]);

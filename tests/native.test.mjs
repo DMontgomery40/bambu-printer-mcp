@@ -920,3 +920,12 @@ test('native helper failure after authorized print retains the exact unconfirmed
   assert.equal(saved.structuredContent.record.dispatch.outcome,'unconfirmed');
   assert.equal(saved.structuredContent.physical.status,'unknown');
 });
+
+test("a replacement monitor with a stale X2D setting keeps stop and heater-off on MQTT", async t => {
+  const s = await server(t, {platform:"darwin", env:{ BAMBU_PRINTER_SERIAL:"32XTEST", BAMBU_MODEL:"x2d" }});
+  for (const [name,args] of [["cancel_print", {}], ["set_temperature", {component:"bed", temperature:0}]]) {
+    const result = await s.client.callTool({name, arguments:{...args, connection_mode:"bambu_native"}});
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+  }
+  assert.deepEqual((await s.events()).map(event => event.kind), ["mqtt","mqtt"]);
+});

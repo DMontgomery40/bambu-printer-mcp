@@ -79,7 +79,7 @@ import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
 import { loadSafe3mfArchive } from "./safety/archive.js";
 import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, validatePrinterState } from "./safety/printer-state.js";
-import { isStatusOnlyModel, statusOnlyDisplayName, statusOnlyModelFromSerial, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
+import { assertSupportedTarget, isStatusOnlyModel, statusOnlyPrinterName, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
 import { isDualNozzleModel } from "./safety/limits.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safety/artifact.js";
 import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
@@ -171,6 +171,15 @@ const SERVER_INFO = {
   name: "bambu-printer-mcp",
   version: String(JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version),
 };
+// Reject known status-only targets before preparing a file, opening a transport
+// or choosing a native route. Stop and heater-off remain independent of identity.
+const BAMBU_WRITE_TOOLS = new Set([
+  "print_3mf", "upload_gcode", "start_print", "set_ams_slot", "pause_print", "resume_print",
+  "print_3mf_bambu_network", "print_collar_charm", "upload_file", "start_print_job", "delete_printer_file",
+  "clear_hms_errors", "set_print_speed", "set_airduct_mode", "reread_ams_rfid", "set_fan_speed",
+  "set_light", "skip_objects", "set_ams_drying", "x2d_native_control",
+]);
+
 /** Tools that declare an outputSchema: they always return structuredContent, and errors carry none. */
 const OUTPUT_SCHEMA_TOOLS = new Set([
   "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_examples",
@@ -1729,9 +1738,9 @@ class BambuPrinterMCPServer {
    * configured model, then the serial prefix. Never a safety decision and
    * never elicited; print routes use resolveBambuModel and fresh identity.
    */
-  private displayModel(args: Record<string, unknown> | undefined, serial: string): string | undefined {
+  private displayModel(args: Record<string, unknown> | undefined, serial: string, configured?: string): string | undefined {
     const requested = typeof args?.bambu_model === "string" ? args.bambu_model.trim() : "";
-    return requested || DEFAULT_BAMBU_MODEL || SERIAL_MODELS[serial.trim().toUpperCase().slice(0, 3)] || undefined;
+    return statusOnlyPrinterName(serial, configured) || requested || configured || SERIAL_MODELS[serial.trim().toUpperCase().slice(0, 3)] || undefined;
   }
 
   /**
@@ -2408,15 +2417,18 @@ class BambuPrinterMCPServer {
       let status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
       // A status-only printer's feeds (the H3C's tool rack and AMS-3H) aren't decoded, so the requested model's
       // external-spool and four-slot AMS rules must not count them (src/safety/status-only-models.ts).
-      const statusOnly = isStatusOnlyModel(status?.model) ? status.model : statusOnlyModelFromSerial(bambuSerial);
-      if (statusOnly) return unknown(`this printer is a Bambu Lab ${statusOnlyDisplayName(statusOnly)}, whose filament feeds this server doesn't read yet`);
-      let feed = feedFromBambuReport(status?.raw, status?.connected === true, dual);
+      const readFeed = () => {
+        const name = statusOnlyPrinterName(bambuSerial, status?.model);
+        return name ? unknown(`this printer is a Bambu Lab ${name}, whose filament feeds this server doesn't read yet`)
+          : feedFromBambuReport(status?.raw, status?.connected === true, dual);
+      };
+      let feed = readFeed();
       // An idle printer's first push can be sparse; its AMS block follows (as get_printer_filaments waits for). A
       // printer that isn't connected isn't asked twice.
-      if (status?.connected === true && (!feed.known || feed.ams_slots === 0)) {
+      if (status?.connected === true && !statusOnlyPrinterName(bambuSerial, status.model) && (!feed.known || feed.ams_slots === 0)) {
         await new Promise(resolve => setTimeout(resolve, 1500));
         status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
-        feed = feedFromBambuReport(status?.raw, status?.connected === true, dual);
+        feed = readFeed();
       }
       return feed;
     } catch {
@@ -2431,16 +2443,20 @@ class BambuPrinterMCPServer {
     bambuModel?: string,
     nozzleDiameter?: string
   ): Promise<PrinterFilamentInventory> {
-    const status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
-    let inventory = normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter);
+    const read = async () => {
+      const status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
+      const name = statusOnlyPrinterName(bambuSerial, status?.model);
+      if (name) throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
+      return {status, inventory: normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter)};
+    };
+    const {status, inventory} = await read();
     // The first MQTT push from an idle printer is sparse (model/modules
     // only). AMS data arrives on a second push a short while later. If
     // we have a live connection but no loaded trays, wait for the follow-
     // up push and retry.
     if (inventory.trays.length === 0 && status.connected) {
       await new Promise((r) => setTimeout(r, 1500));
-      const retryStatus = await this.bambu.getStatus(host, bambuSerial, bambuToken);
-      inventory = normalizePrinterFilamentInventory(retryStatus, bambuModel, nozzleDiameter);
+      return (await read()).inventory;
     }
     return inventory;
   }
@@ -4144,8 +4160,10 @@ class BambuPrinterMCPServer {
         defaultToken: DEFAULT_BAMBU_TOKEN,
       });
       const configuredModel = sameDefaultHost && bambuSerial === DEFAULT_BAMBU_SERIAL ? DEFAULT_BAMBU_MODEL : undefined;
-      const x2dTarget = bambuSerial.trim().toUpperCase().startsWith("20P") ||
-        (sameDefaultHost && DEFAULT_BAMBU_MODEL === "x2d" && bambuSerial === DEFAULT_BAMBU_SERIAL);
+      const prefix = bambuSerial.trim().toUpperCase().slice(0, 3);
+      // A saved X2D route must not intercept stop or heater-off on a replacement printer.
+      const x2dTarget = prefix === "20P" || (configuredModel === "x2d" &&
+        !SERIAL_MODELS[prefix] && !statusOnlyPrinterName(bambuSerial, args?.bambu_model));
       // Resolved lazily: the Linux availability check reads files, and most
       // tools (status, slicing, STL) never need it.
       // One resolution per request; null means native X2D controls are usable.
@@ -4153,6 +4171,11 @@ class BambuPrinterMCPServer {
       const nativeUnavailableReason = () =>
         (nativeUnavailable ??= x2dTarget ? bambuNativeUnavailableReason() ?? null : "The selected printer is not an X2D.");
       const nativeControls = () => nativeUnavailableReason() === null;
+      const sendNativeAccessory = async (options: Parameters<typeof sendNativeCommand>[0]) => {
+        await this.bambu.verifyControlTarget(host, bambuSerial, bambuToken);
+        extra.signal.throwIfAborted();
+        return sendNativeCommand(options);
+      };
       // Linux sent X2D stop and heater-off over MQTT before the native route
       // existed. Send them over both routes there: a stuck helper must not
       // delay an emergency control, and a repeated stop or heater-off is
@@ -4227,6 +4250,9 @@ class BambuPrinterMCPServer {
       try {
         let result;
 
+        if (BAMBU_WRITE_TOOLS.has(name) || (name === "set_temperature" && args?.temperature !== 0)) {
+          assertSupportedTarget(bambuSerial, configuredModel, args?.bambu_model);
+        }
         switch (name) {
           case "inspect_print_file": {
             const allowed = new Set(["file_path", "bambu_model", "plate_index", "nozzle_diameters", "bed_type", "include_preview"]);
@@ -4401,7 +4427,7 @@ class BambuPrinterMCPServer {
 
           case "camera_stream_start":
             result = this.bambu.cameraStreamStart(host, bambuSerial, bambuToken, {
-              bambuModel: (args?.bambu_model as string | undefined) ?? process.env.BAMBU_MODEL ?? process.env.BAMBU_PRINTER_MODEL,
+              bambuModel: this.displayModel(args, bambuSerial, configuredModel),
               fps: args?.fps as number | undefined, idleTimeoutMs: args?.idle_timeout_ms as number | undefined,
               ffmpegPath: this.runtimeConfig.ffmpegPath,
             });
@@ -4418,7 +4444,7 @@ class BambuPrinterMCPServer {
             break;
 
           case "camera_snapshot": {
-            const snapshotModel = (args?.bambu_model as string | undefined) ?? process.env.BAMBU_MODEL ?? process.env.BAMBU_PRINTER_MODEL;
+            const snapshotModel = this.displayModel(args, bambuSerial, configuredModel);
             result = await this.bambu.cameraSnapshot(host, bambuSerial, bambuToken, {
               savePath: args?.save_path ? String(args.save_path) : undefined,
               timeoutMs: args?.timeout_ms !== undefined ? Number(args.timeout_ms) : undefined,
@@ -4519,7 +4545,7 @@ class BambuPrinterMCPServer {
                 nativeUnavailableReason());
             }
             const messageJson = validateBambuNativeMetadata(String(args.message_json));
-            result = await sendNativeCommand({
+            result = await sendNativeAccessory({
               host,
               serial: bambuSerial,
               token: bambuToken,
@@ -4552,7 +4578,7 @@ class BambuPrinterMCPServer {
               if (!Number.isInteger(mode) || mode < 1 || mode > 4) {
                 throw new Error("Print speed mode must be one of: silent, standard, sport, ludicrous, 1, 2, 3, 4.");
               }
-              result = await sendNativeCommand({
+              result = await sendNativeAccessory({
                 host,
                 serial: bambuSerial,
                 token: bambuToken,
@@ -4574,7 +4600,7 @@ class BambuPrinterMCPServer {
               if (mode !== "cooling" && mode !== "heating") {
                 throw new Error("Airduct mode must be one of: cooling, heating.");
               }
-              result = await sendNativeCommand({
+              result = await sendNativeAccessory({
                 host,
                 serial: bambuSerial,
                 token: bambuToken,
@@ -4605,7 +4631,7 @@ class BambuPrinterMCPServer {
               if (!Number.isInteger(slotId) || slotId < 0 || slotId > 3 || (amsId === 128 && slotId !== 0)) {
                 throw new Error("slot_id must be an integer from 0 to 3; AMS-HT supports only slot 0.");
               }
-              result = await sendNativeCommand({
+              result = await sendNativeAccessory({
                 host,
                 serial: bambuSerial,
                 token: bambuToken,
@@ -4637,7 +4663,7 @@ class BambuPrinterMCPServer {
               throw new Error("Temperature must be a finite, non-negative number in °C.");
             }
             const heaterModel = args.temperature === 0
-              ? String(args.bambu_model || DEFAULT_BAMBU_MODEL).trim().toLowerCase()
+              ? String(args.bambu_model || configuredModel || "").trim().toLowerCase()
               : await this.resolveBambuModel(args.bambu_model as string | undefined);
             result = await this.bambu.setTemperature(
               host, bambuSerial, bambuToken,
@@ -4670,7 +4696,7 @@ class BambuPrinterMCPServer {
               }
               const fanCommand = buildBambuNativeFanCommand(String(args.fan), Number(args.speed));
               result = {
-                ...await sendNativeCommand({
+                ...await sendNativeAccessory({
                   host,
                   serial: bambuSerial,
                   token: bambuToken,
@@ -4705,7 +4731,7 @@ class BambuPrinterMCPServer {
               if (!["on", "off", "flashing"].includes(mode)) {
                 throw new Error("Light mode must be one of: on, off, flashing.");
               }
-              result = await sendNativeCommand({
+              result = await sendNativeAccessory({
                 host,
                 serial: bambuSerial,
                 token: bambuToken,
@@ -4742,7 +4768,7 @@ class BambuPrinterMCPServer {
               if (objectIds.length === 0 || objectIds.some((id: number) => !Number.isInteger(id) || id < 0)) {
                 throw new Error("object_ids must contain one or more non-negative integers.");
               }
-              result = await sendNativeCommand({
+              result = await sendNativeAccessory({
                 host,
                 serial: bambuSerial,
                 token: bambuToken,
@@ -4774,7 +4800,7 @@ class BambuPrinterMCPServer {
               if ((!Number.isInteger(amsId) || (amsId < 0 || amsId > 3)) && amsId !== 128) {
                 throw new Error("X2D ams_id must be 0 to 3, or 128 for AMS-HT.");
               }
-              result = await sendNativeCommand({
+              result = await sendNativeAccessory({
                 host,
                 serial: bambuSerial,
                 token: bambuToken,
@@ -5492,14 +5518,14 @@ class BambuPrinterMCPServer {
             break;
 
           case "counterpart_printer_info":
-            result = bambuPrinterInfo({ server: SERVER_INFO, host, serial: bambuSerial, model: this.displayModel(args, bambuSerial), slicerType: normalizeSlicerType(DEFAULT_SLICER_TYPE) });
+            result = bambuPrinterInfo({ server: SERVER_INFO, host, serial: bambuSerial, model: this.displayModel(args, bambuSerial, configuredModel), slicerType: normalizeSlicerType(DEFAULT_SLICER_TYPE) });
             break;
 
           case "counterpart_print_route": {
             let savedTo: string | null = null;
             // FULU's bridge is set up, so the routes through it can be used.
             const bridgeConfigured = Boolean(this.bambuNetwork.resolveBridgeCommand());
-            const routeModel = this.displayModel(args, bambuSerial);
+            const routeModel = this.displayModel(args, bambuSerial, configuredModel);
             // The printer's own local route (X2D native by default, or a configured native/Bambu Connect mode),
             // resolved from the start-up configuration so it survives choosing another route.
             const ownLocal = ownLocalOf({ mode: CONFIGURED_CONNECTION.mode || (routeModel === "x2d" ? "bambu_native" : ""), type: CONFIGURED_CONNECTION.type || "lan" });
@@ -5533,9 +5559,9 @@ class BambuPrinterMCPServer {
 
           case "counterpart_print_progress": {
             const report = await this.bambu.readProgressReport(host, bambuSerial, bambuToken);
-            if (report) void this.bambu.flightRecords.sample(flightKey(host,bambuSerial), after => this.bambu.cameraSnapshot(host,bambuSerial,bambuToken,{bambuModel:this.displayModel(args,bambuSerial),timeoutMs:8000,capturedAfter:after})).catch(() => undefined);
+            if (report) void this.bambu.flightRecords.sample(flightKey(host,bambuSerial), after => this.bambu.cameraSnapshot(host,bambuSerial,bambuToken,{bambuModel:this.displayModel(args,bambuSerial,configuredModel),timeoutMs:8000,capturedAfter:after})).catch(() => undefined);
             result = report
-              ? bambuProgress(report.raw, { receivedAt: report.receivedAt, serial: bambuSerial, model: this.displayModel(args, bambuSerial) })
+              ? bambuProgress(report.raw, { receivedAt: report.receivedAt, serial: bambuSerial, model: this.displayModel(args, bambuSerial, configuredModel) })
               : offlineProgress(Date.now());
             const physical=this.bambu.flightRecords.physicalForReport(flightKey(host,bambuSerial),report?.raw);
             result = {...result, physical,problems:[...physicalProblems(physical, result.state === "finished"),...result.problems]};

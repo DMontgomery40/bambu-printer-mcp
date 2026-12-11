@@ -653,3 +653,17 @@ test("counterpart_diagnostics returns this server's redacted bundle within max_b
   const tooBig = await client.callTool({ name: "counterpart_diagnostics", arguments: { max_bytes: 8_388_609 } });
   assert.equal(tooBig.isError, true);
 });
+
+test("status-only identities cannot inherit the previous printer's capabilities (#892)", () => {
+  for (const [serial, model, name] of [["32XTEST", "p1s", "H3C"], ["331TEST", "h2c", "P3C"], ["", "N10", "H3C"], ["", "Bambu Lab P3C", "P3C"]]) {
+    const info = bambuPrinterInfo({server: {name: "test", version: "1"}, host: "127.0.0.1", serial, model, slicerType: "bambustudio"});
+    validate(PRINTER_INFO_OUTPUT_SCHEMA, info);
+    assert.equal(info.capabilities.camera, "none");
+    const {printer, capabilities: c} = info;
+    assert.equal(printer.displayName, "Bambu Lab " + name);
+    assert.equal(printer.model, name);
+    assert.deepEqual([c.print3mf, c.gcode, c.resume, c.pause, c.filaments], [false, false, false, false, "none"]);
+    assert.deepEqual([c.cancel, c.progress, c.layers], [true, true, true]);
+    assert.deepEqual(c.slicing, {supports: false, copies: false, orient: false});
+  }
+});

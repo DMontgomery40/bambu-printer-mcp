@@ -3,6 +3,7 @@
  * environment variable names it reads (`env`, and older `aliases` it reads first). A client renders these fields, writes the values
  * to this server's .env and never needs its own printer or model tables. Pure: no printer traffic, no secrets returned.
  */
+import { statusOnlyChoices, statusOnlyModelFromSerial } from "../safety/status-only-models.js";
 import { normalizeModel } from "../safety/limits.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
 import { COUNTERPART_CONTRACT, PRINTER_KINDS } from "./schemas.js";
@@ -45,22 +46,23 @@ export function modelChoices(valid) {
 }
 export function bambuSetupFields(options) {
     const fromSerial = { prefixLength: 3, models: serialModelValues(options.models) };
+    const statusOnlyModel = statusOnlyModelFromSerial(options.serial);
     const model = options.serial ? fromSerial.models[options.serial.trim().slice(0, 3).toUpperCase()] : undefined;
     return {
         contract: COUNTERPART_CONTRACT,
         server: options.server,
         kinds: [{
                 kind: "bambu", label: "Bambu Lab", env: { MCP_TRANSPORT: "stdio" },
-                // Every offered model has a built-in camera; the model field chooses its transport (camera-models.ts).
+                // Printable choices use the model-specific transport. A status-only connection has no camera promise.
                 cameraSnapshot: true,
                 fields: [
                     { name: "host", env: "PRINTER_HOST", aliases: ["BAMBU_PRINTER_HOST"], label: "Address", hint: "The printer's IP address: on the printer, Settings → WLAN", required: true },
                     { name: "serial", env: "BAMBU_SERIAL", aliases: ["BAMBU_PRINTER_SERIAL"], label: "Serial number", hint: "On the printer: Settings → Device", required: true, transform: "uppercase" },
-                    { name: "model", env: "BAMBU_MODEL", aliases: ["BAMBU_PRINTER_MODEL"], label: "Model", required: true, choices: modelChoices(options.models), fromSerial },
+                    { name: "model", env: "BAMBU_MODEL", aliases: ["BAMBU_PRINTER_MODEL"], label: "Model", required: true, statusOnly: statusOnlyChoices(), choices: modelChoices(options.models), fromSerial },
                     { name: "secret", env: "BAMBU_TOKEN", aliases: ["BAMBU_PRINTER_ACCESS_TOKEN"], label: "Access code", hint: "On the printer: Settings → WLAN → Access Code", required: true },
                 ],
             }],
-        ...(model ? { model } : {}),
+        ...(statusOnlyModel ? { statusOnlyModel } : model ? { model } : {}),
         ...(options.slicer ? { slicer: options.slicer } : {}),
     };
 }
@@ -70,6 +72,9 @@ const field = {
         name: { type: "string", enum: [...SETUP_FIELD_NAMES] }, env: { type: "string" }, aliases: { type: "array", items: { type: "string" }, description: "Older names this server reads before env: a client writing env removes these, or the old value wins." },
         label: { type: "string" }, hint: { type: "string" }, required: { type: "boolean" }, input: { type: "string", enum: ["path"] }, transform: { type: "string", enum: ["uppercase"] },
         choices: { type: "array", items: { type: "object", properties: { value: { type: "string" }, label: { type: "string" } }, required: ["value", "label"] } },
+        statusOnly: { type: "array", items: { type: "object", properties: {
+                    value: { type: "string" }, label: { type: "string" }, prefixes: { type: "array", items: { type: "string" } },
+                }, required: ["value", "label", "prefixes"] } },
         fromSerial: { type: "object", properties: { prefixLength: { type: "integer" }, models: { type: "object", additionalProperties: { type: "string" } } }, required: ["prefixLength", "models"] },
     },
     required: ["name", "env", "label", "required"],
@@ -85,7 +90,7 @@ export const SETUP_FIELDS_OUTPUT_SCHEMA = {
                     cameraSnapshot: { type: "boolean", description: "Whether camera_snapshot reads this kind's camera with only the settings these fields write, so a setup check can ask for a picture too." },
                     fields: { type: "array", items: field },
                 }, required: ["kind", "label", "env", "cameraSnapshot", "fields"] } },
-        model: { type: "string" },
+        model: { type: "string" }, statusOnlyModel: { type: "string" },
         slicer: { type: "object", properties: {
                 type: { type: "string" }, path: { type: "string" }, found: { type: "boolean" }, profilesRoot: { type: "string" }, profilesFound: { type: "boolean" },
                 fields: { type: "array", items: field },

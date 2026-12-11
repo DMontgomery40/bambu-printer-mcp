@@ -75,7 +75,7 @@ for (const [name, data, expected] of [
 
 // Synthetic reports: the H3C's model id N10 and serial prefix 32X come from Bambu Studio's resources/printers/N10.json.
 test("printer status names an H3C by its reported model id, as a display name only", async () => {
-  for (const [reportData, serial] of [[{ gcode_state: "IDLE", model_id: "N10" }, "32XTEST"], [{ gcode_state: "IDLE", model: "H3C" }, "32XTEST"]]) {
+  for (const [reportData, serial] of [[{ gcode_state: "IDLE" }, "32XTEST"], [{ gcode_state: "IDLE", model_id: "N10" }, "ZZZTEST"], [{ gcode_state: "IDLE", model: "H3C" }, "32XTEST"]]) {
     const bambu = new BambuImplementation();
     bambu.printerStore.waitForInitialReport = async () => reportData;
     bambu.getPrinter = async () => ({ data: reportData, publish: async () => {} });
@@ -86,7 +86,7 @@ test("printer status names an H3C by its reported model id, as a display name on
 
 // Synthetic reports: the P3C's model id N11 and serial prefix 331 come from Bambu Studio's resources/printers/N11.json.
 test("printer status names an P3C by its reported model id, as a display name only", async () => {
-  for (const [reportData, serial] of [[{ gcode_state: "IDLE", model_id: "N11" }, "331TEST"], [{ gcode_state: "IDLE", model: "P3C" }, "331TEST"]]) {
+  for (const [reportData, serial] of [[{ gcode_state: "IDLE" }, "331TEST"], [{ gcode_state: "IDLE", model_id: "N11" }, "ZZZTEST"], [{ gcode_state: "IDLE", model: "P3C" }, "331TEST"]]) {
     const bambu = new BambuImplementation();
     bambu.printerStore.waitForInitialReport = async () => reportData;
     bambu.getPrinter = async () => ({ data: reportData, publish: async () => {} });
@@ -347,5 +347,32 @@ test("a report merge restarts the progress only when a different job starts with
   const running = { gcode_state: "RUNNING", subtask_name: "a", gcode_file: "/sdcard/a.gcode", task_id: "0", total_layer_num: 0, layer_num: 7 };
   for (const update of [{ total_layer_num: 150 }, { gcode_file: "" }, { task_id: "123" }, { subtask_name: " " }]) {
     assert.equal(mergeBambuReport(running, update).layer_num, 7, JSON.stringify(update));
+  }
+});
+
+test("a returned P1S model id takes precedence over a stale status-only serial for display", async () => {
+  const printer = new BambuImplementation();
+  printer.getPrinter = async () => ({data: {gcode_state:"IDLE", model_id:"C12", model:"H3C", device:{holder:{stat:9}}}, publish:async()=>{}});
+  const status = await printer.getStatus("127.0.0.1", "32XTEST", "TEST_TOKEN");
+  assert.equal(status.model, "P1S");
+  assert.equal(status.toolRack, undefined);
+});
+
+test("a stale P1S camera setting never opens a camera on a status-only target", async () => {
+  const printer = new BambuImplementation();
+  const options = {bambuModel:"p1s", timeoutMs:50};
+  for (const serial of ["32XTEST","331TEST"]) {
+    assert.throws(() => printer.cameraStreamStart("127.0.0.1", serial, "TEST_TOKEN", options), /status only/i);
+    await assert.rejects(printer.cameraSnapshot("127.0.0.1", serial, "TEST_TOKEN", options), /status only/i);
+  }
+});
+
+test("a returned device model and P2S id also take precedence over a stale monitoring serial for display", async () => {
+  for (const [data, name] of [[{device:{devModel:"C12"}}, "P1S"], [{model_id:"N7"}, "P2S"], [{device:{dev_model:"N11"}}, "P3C"]]) {
+    const printer = new BambuImplementation();
+    printer.getPrinter = async () => ({data: {gcode_state:"IDLE", ...data}, publish:async()=>{}});
+    const status = await printer.getStatus("127.0.0.1", "32XTEST", "TEST_TOKEN");
+    assert.equal(status.model, name);
+    assert.equal(status.toolRack, undefined);
   }
 });

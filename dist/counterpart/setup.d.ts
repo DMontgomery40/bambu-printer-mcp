@@ -1,3 +1,9 @@
+/**
+ * counterpart_setup_fields (counterpart/1): the printers this server drives and the settings it reads for each, by the
+ * environment variable names it reads (`env`, and older `aliases` it reads first). A client renders these fields, writes the values
+ * to this server's .env and never needs its own printer or model tables. Pure: no printer traffic, no secrets returned.
+ */
+import { statusOnlyChoices } from "../safety/status-only-models.js";
 import { COUNTERPART_CONTRACT, PRINTER_KINDS } from "./schemas.js";
 export declare const SETUP_FIELD_NAMES: readonly ["host", "port", "serial", "model", "secret", "slicer", "slicer-path", "profiles"];
 export type SetupField = {
@@ -18,6 +24,8 @@ export type SetupField = {
         value: string;
         label: string;
     }>;
+    /** Separate from printable models so older clients cannot select them for slicing. */
+    statusOnly?: ReturnType<typeof statusOnlyChoices>;
     /** A model field: the model a serial number names, by its first `prefixLength` characters. */
     fromSerial?: {
         prefixLength: number;
@@ -56,6 +64,7 @@ export type SetupFields = {
     };
     kinds: SetupKind[];
     model?: string;
+    statusOnlyModel?: string;
     slicer?: SlicerSetup;
 };
 /**
@@ -180,6 +189,27 @@ export declare const SETUP_FIELDS_OUTPUT_SCHEMA: {
                                         required: string[];
                                     };
                                 };
+                                statusOnly: {
+                                    type: string;
+                                    items: {
+                                        type: string;
+                                        properties: {
+                                            value: {
+                                                type: string;
+                                            };
+                                            label: {
+                                                type: string;
+                                            };
+                                            prefixes: {
+                                                type: string;
+                                                items: {
+                                                    type: string;
+                                                };
+                                            };
+                                        };
+                                        required: string[];
+                                    };
+                                };
                                 fromSerial: {
                                     type: string;
                                     properties: {
@@ -204,6 +234,9 @@ export declare const SETUP_FIELDS_OUTPUT_SCHEMA: {
             };
         };
         model: {
+            type: string;
+        };
+        statusOnlyModel: {
             type: string;
         };
         slicer: {
@@ -270,6 +303,27 @@ export declare const SETUP_FIELDS_OUTPUT_SCHEMA: {
                                         };
                                         label: {
                                             type: string;
+                                        };
+                                    };
+                                    required: string[];
+                                };
+                            };
+                            statusOnly: {
+                                type: string;
+                                items: {
+                                    type: string;
+                                    properties: {
+                                        value: {
+                                            type: string;
+                                        };
+                                        label: {
+                                            type: string;
+                                        };
+                                        prefixes: {
+                                            type: string;
+                                            items: {
+                                                type: string;
+                                            };
                                         };
                                     };
                                     required: string[];
