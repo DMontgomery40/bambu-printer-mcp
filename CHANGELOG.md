@@ -6,6 +6,8 @@
 - Recognize an A1 or A1 mini by its configured model when a serial prefix is unknown on the configured printer. Keep explicit `/<file>` SD-root paths distinct from bare cache filenames. Thanks to [@kolyan94](https://github.com/kolyan94) for the A1 mini firmware report and root-path verification in [#209](https://github.com/DMontgomery40/bambu-printer-mcp/issues/209).
 - Check a fresh report for the same job after a confirmed `clear_hms_errors` request. Report remaining codes or an unconfirmed result when the printer cannot verify the change. Keep the physical inspection and print checks in place. [@kolyan94](https://github.com/kolyan94) reported the persistent A1 mini nozzle alert in [#196](https://github.com/DMontgomery40/bambu-printer-mcp/issues/196).
 - Forward cancellation through template and automatic slicing and stop before dispatch if preparation was cancelled. Accept `configured_only` on `counterpart_printer_info`, which already answers without contacting a printer.
+- Stop a cancelled CAD runtime re-check before starting its verification process, interrupt a busy wait at the call deadline and remove temporary verification files on success or failure.
+- Forward interrupted test runs to their child processes and wait for test servers to exit before checking temporary files.
 - Validation uses simulated reports, local MQTT over TLS, and local slicer processes. No physical alarm clearance or print was tested.
 
 ## [1.1.115] – 2026-12-10

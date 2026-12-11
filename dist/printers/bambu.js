@@ -1,4 +1,4 @@
-import { BambuConnections, getPrinterKey, isStatusUpdate, requestStatusUpdate, subscribePrinterReports } from "./bambu-connections.js";
+import { BambuConnections, CONNECT_TIMEOUT_MS, getPrinterKey, isStatusUpdate, requestStatusUpdate, subscribePrinterReports } from "./bambu-connections.js";
 import { snapshotFrame } from "../counterpart/fresh-frame.js";
 import { FlightRecords, flightKey } from "../counterpart/flight-record.js";
 import { geometryFromGcode, geometryFromFile } from "../counterpart/print-geometry.js";
@@ -576,20 +576,21 @@ class BambuClientStore extends BambuConnections {
     async waitForInitialReport(host, serial, token, timeoutMs = 4000) {
         const key = getPrinterKey(host, serial, token);
         const deadline = Date.now() + timeoutMs + 500;
+        const held = this.printers.get(key);
+        const current = () => !held || this.printers.get(key) === held;
         const existing = this.reportSnapshots.get(key);
         if (!existing || Object.keys(existing).length === 0) {
             // No MQTT data yet — wait for the first push.
             const reportPromise = this.ensureInitialReportPromise(key);
+            let timeout;
             try {
                 await Promise.race([
                     reportPromise,
-                    sleep(timeoutMs).then(() => {
-                        throw new Error(`Timed out waiting for initial printer report after ${timeoutMs}ms.`);
-                    }),
+                    new Promise(resolve => { timeout = setTimeout(resolve, timeoutMs); }),
                 ]);
             }
-            catch (error) {
-                console.warn(`No initial printer report received for ${serial}:`, error);
+            finally {
+                clearTimeout(timeout);
             }
         }
         // Short settle: the first MQTT push from the printer is a sparse "hello"
@@ -600,16 +601,17 @@ class BambuClientStore extends BambuConnections {
         // the promise race above, so the merge has time to complete. A busy host
         // can take longer, which returned the sparse report as status UNKNOWN,
         // so keep waiting for the full status within the same bound.
-        await sleep(500);
-        while (typeof this.reportSnapshots.get(key)?.gcode_state !== "string" && Date.now() < deadline)
+        const settle = Date.now() + 500;
+        while (current() && Date.now() < deadline &&
+            (Date.now() < settle || typeof this.reportSnapshots.get(key)?.gcode_state !== "string"))
             await sleep(50);
-        return this.reportSnapshots.get(key) || null;
+        return current() ? this.reportSnapshots.get(key) ?? null : null;
     }
     async getPrinter(host, serial, token) {
         assertBambuToken(token);
         const key = getPrinterKey(host, serial, token);
         return this.connectOnce(key, () => new TolerantBambuClient({
-            host, serialNumber: serial, accessToken: token, reconnectInterval: 0,
+            host, serialNumber: serial, accessToken: token, reconnectInterval: 0, connectTimeout: CONNECT_TIMEOUT_MS,
         }), (printer, current) => {
             this.ensureInitialReportPromise(key);
             this.watchReports(printer, host, serial, key, current);
@@ -997,7 +999,9 @@ export class BambuImplementation {
             }
             catch { /* the printer pushes on its own too */ }
         }
+        this.printerStore.assertCurrent(printer);
         await this.printerStore.waitForInitialReport(host, serial, token, 4000);
+        this.printerStore.assertCurrent(printer);
         // A connected printer whose report still lacks gcode_state is busy, not offline.
         return this.printerStore.getCachedReportWithTime(host, serial, token);
     }

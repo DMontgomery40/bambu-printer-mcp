@@ -1,6 +1,7 @@
 import { type BambuClient } from "bambu-node";
 /** A changed LAN code must authenticate separately. Never put the code in a log or a connection error. */
 export declare function getPrinterKey(host: string, serial: string, token: string): string;
+export declare const CONNECT_TIMEOUT_MS = 8000;
 /** Version replies and command acknowledgements are not telemetry. */
 export declare function isStatusUpdate(change: Record<string, unknown>): boolean;
 /** A queued publish can outlive a lost socket. Bound only this read, never retry a printer command. */

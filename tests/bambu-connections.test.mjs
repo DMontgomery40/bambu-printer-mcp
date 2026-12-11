@@ -77,18 +77,23 @@ test("a socket close alone retires the session even when MQTT never sends a disc
 
 test("a stuck handshake has a deadline and cannot keep the next request waiting", async t => {
   const { connect, closed } = fixture(t);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const starting = Promise.withResolvers();
+  let expire, began;
+  const starting = new Promise(resolve => { began = resolve; });
+  const setTimer = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    if (!expire && ms === 8_000) { expire = callback; return undefined; }
+    return setTimer(callback, ms, ...args);
+  });
   let count = 0;
   t.mock.method(Client.prototype, "connect", async function () {
     if (count++ === 0) {
-      starting.resolve();
+      began();
       await new Promise(() => {});
     }
   });
   const opened = connect();
-  await starting.promise;
-  t.mock.timers.tick(12_000);
+  await starting;
+  expire();
   await assert.rejects(opened, /timed out/);
   assert.equal(closed.length, 1);
   assert.ok(await connect());
@@ -107,10 +112,11 @@ test("a command reply or firmware info never makes an older print report look fr
   const { impl, connect } = fixture(t);
   const printer = await connect();
   const received = Date.parse("2026-11-13T12:00:00Z");
-  t.mock.timers.enable({ apis: ["Date"], now: received });
+  let now = received;
+  t.mock.method(Date, "now", () => now);
   const send = print => printer.emit("rawMessage", "device/01PTEST/report", Buffer.from(JSON.stringify({print})));
   send({ command: "push_status", gcode_state: "RUNNING", mc_percent: 12 });
-  t.mock.timers.tick(25_000);
+  now += 25_000;
   send({ command: "project_file", result: "success", subtask_name: "not-a-report" });
   printer.emit("printer:dataUpdate", printer.data, { modules: [] });
   const cached = await impl.readProgressReport("127.0.0.1", "01PTEST", "test");
@@ -134,16 +140,17 @@ test("an interrupted status request cannot return a retired client's cached job 
 async function subscribeFixture(t) {
   const { EventEmitter } = await import("node:events");
   const { impl, connect, closed } = fixture(t);
-  const waiting = Promise.withResolvers();
+  let subscribed;
+  const waiting = new Promise(resolve => { subscribed = resolve; });
   t.mock.method(Client.prototype, "connect", async function () {
     this.mqttClient = Object.assign(new EventEmitter(), {
-      subscribe: (topic, ack) => waiting.resolve({ client: this, topic, ack }),
+      subscribe: (topic, ack) => subscribed({ client: this, topic, ack }),
     });
     this.publish = async () => {};
     await this.onConnect();
   });
   const opening = connect();
-  const { client, topic, ack } = await waiting.promise;
+  const { client, topic, ack } = await waiting;
   return { impl, opening, client, topic, ack, closed };
 }
 
@@ -170,4 +177,19 @@ test("one accepted subscription delivers each report once and isolates malformed
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(client.data.mc_percent, 22);
   assert.deepEqual(seen, [22]);
+});
+
+test("a silent socket close fails an in-flight fresh status read and releases its listeners", async t => {
+  const { EventEmitter } = await import("node:events");
+  const { readFreshPrinterStatus } = await import("../dist/safety/printer-state.js");
+  const { connect } = fixture(t);
+  t.mock.method(Client.prototype, "connect", async function () { this.mqttClient = new EventEmitter(); });
+  const printer = await connect();
+  t.mock.method(printer, "publish", async () => {});
+  const before = printer.listenerCount("rawMessage");
+  const result = readFreshPrinterStatus(printer, "01PTEST", 300);
+  printer.mqttClient.emit("close");
+  await assert.rejects(result, /disconnected/i);
+  assert.equal(printer.listenerCount("rawMessage"), before);
+  assert.notEqual(await connect(), printer);
 });
