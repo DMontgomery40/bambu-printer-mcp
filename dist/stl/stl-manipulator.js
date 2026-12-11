@@ -1386,6 +1386,8 @@ export class STLManipulator extends EventEmitter {
      * error_string and plate warnings.
      */
     async sliceSTLWithResult(stlFilePath, slicerType, slicerPath, slicerProfile, progressCallback, printerPreset, bambuOptions) {
+        if (bambuOptions?.signal?.aborted)
+            throw new Error("Slicing operation cancelled");
         const once = (options) => this.sliceSTLOnce(stlFilePath, slicerType, slicerPath, slicerProfile, progressCallback, printerPreset, options);
         const layers = bambuOptions?.pauseAtLayers?.length ? bambuOptions.pauseAtLayers : undefined;
         const cli = slicerType === 'bambustudio' || slicerType === 'orcaslicer' || slicerType === 'orcaslicer-bambulab';
@@ -1406,6 +1408,8 @@ export class STLManipulator extends EventEmitter {
             throw new Error('Pausing at a layer works on one plate at a time. Choose the plate with slice_plate.');
         }
         // The map replaces the project's own entries for this plate, so they are merged in.
+        if (bambuOptions?.signal?.aborted)
+            throw new Error("Slicing operation cancelled");
         const project = threeMf ? await readProjectCustomGcodes(stlFilePath, plate) : undefined;
         const customGcodesFile = path.join(this.tempDir, `custom-gcodes-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
         try {
@@ -1413,12 +1417,18 @@ export class STLManipulator extends EventEmitter {
             if (progressCallback)
                 progressCallback(10, `Finding layer heights for the pause before layer ${layers.join(", ")}`);
             const plain = await once({ ...bambuOptions, pauseAtLayers: undefined, customGcodesFile: undefined });
+            if (bambuOptions?.signal?.aborted)
+                throw new Error("Slicing operation cancelled");
             const plainGcode = await readPlateGcode(plain.path, plate);
             if (!plainGcode)
                 throw new Error('The slicer wrote no plate G-code, so the pause layers cannot be placed.');
             const tops = layerTops(plainGcode);
             await fs.promises.writeFile(customGcodesFile, JSON.stringify(customGcodesWithPauses(tops, layers, project)));
+            if (bambuOptions?.signal?.aborted)
+                throw new Error("Slicing operation cancelled");
             const result = await once({ ...bambuOptions, customGcodesFile });
+            if (bambuOptions?.signal?.aborted)
+                throw new Error("Slicing operation cancelled");
             const gcode = await readPlateGcode(result.path, plate);
             const placed = gcode ? pausedLayers(gcode, machinePauseGcode(gcode)) : [];
             const missing = layers.filter(layer => !placed.includes(layer));
@@ -1433,15 +1443,16 @@ export class STLManipulator extends EventEmitter {
     }
     async sliceSTLOnce(stlFilePath, slicerType, slicerPath, slicerProfile, progressCallback, printerPreset, bambuOptions) {
         const operationId = this.generateOperationId();
-        this.activeOperations.set(operationId, true);
         // A cancelled request stops its slice: the slicer is killed (below) instead of finishing a slice nobody reads.
         const signal = bambuOptions?.signal;
         const cancel = () => { if (this.activeOperations.has(operationId))
             this.activeOperations.set(operationId, false); };
-        if (signal?.aborted) {
-            this.activeOperations.delete(operationId);
+        if (signal?.aborted)
             throw new Error("Slicing operation cancelled");
-        }
+        const checkActive = () => {
+            if (!this.activeOperations.get(operationId))
+                throw new Error("Slicing operation cancelled");
+        };
         if (slicerType !== 'orca-slicer-api' && isPathLikeExecutable(slicerPath) && !fs.existsSync(slicerPath)) {
             throw new Error(`Slicer executable not found at: ${slicerPath}`);
         }
@@ -1461,6 +1472,7 @@ export class STLManipulator extends EventEmitter {
         // This slice's own folder (local Bambu-compatible CLI): removed if the slice fails or is cancelled.
         let sliceDir;
         try {
+            this.activeOperations.set(operationId, true);
             signal?.addEventListener('abort', cancel, { once: true });
             if (progressCallback)
                 progressCallback(0, `Starting slicing with ${slicerType}...`);
@@ -1578,6 +1590,7 @@ export class STLManipulator extends EventEmitter {
                             const [machinePath, processPath] = cliBundle.settingsArg?.split(';') ?? [];
                             if (!machinePath || !processPath)
                                 throw new Error('Remote slicing requires complete prepared machine and process profiles.');
+                            checkActive();
                             outputFilePath = await sliceWithOrcaApi({
                                 inputPath: stlFilePath, machinePath, processPath,
                                 filamentPaths: cliBundle.filamentPaths, outputPath: bambuOutputPath,
@@ -1685,6 +1698,7 @@ export class STLManipulator extends EventEmitter {
             const cacheRun = cliResult && slicerType !== 'orca-slicer-api'
                 ? { command: slicerPath, args, outputs: [outputFilePath, cliResult.resultPath], locations: [path.dirname(cliResult.resultPath)] } : undefined;
             const cacheKey = cacheRun ? await sliceCacheKey(cacheRun) : undefined;
+            checkActive();
             const restored = !!cacheKey && await restoreSlice(cacheKey, cacheRun);
             if (restored) {
                 if (progressCallback)
@@ -1704,6 +1718,7 @@ export class STLManipulator extends EventEmitter {
                 // Execute the slicer
                 try {
                     await new Promise((resolve, reject) => {
+                        checkActive();
                         // POSIX: the slicer leads its own process group, so stopping it also stops the helpers it starts.
                         const group = globalThis.process.platform !== 'win32';
                         const process = execSlicer(slicerPath, args, launch.env, group, (error, stdout, stderr) => {
@@ -1745,26 +1760,25 @@ export class STLManipulator extends EventEmitter {
                                     console.error(`Could not send ${signal} to the slicer:`, killError);
                             }
                         };
-                        // Check for cancellation periodically: the slicer is stopped, and the call settles when it has gone.
                         let forceKill;
                         let abandon;
+                        // A helper outside the slicer's process group may keep stdout open after SIGKILL.
+                        // Bound that wait for both a cancellation and a detected dialog stall.
+                        const killAndDrain = () => {
+                            stop('SIGKILL');
+                            abandon = setTimeout(() => {
+                                process.stdout?.destroy();
+                                process.stderr?.destroy();
+                                reject(cancelled ? new Error("Slicing operation cancelled") : stalledSlicerError(slicerType, stallSeconds));
+                            }, 1000);
+                        };
                         const checkCancel = setInterval(() => {
-                            if (!this.activeOperations.get(operationId)) {
-                                clearInterval(checkCancel);
-                                cancelled = true;
-                                stop('SIGTERM');
-                                // A slicer or helper that ignores SIGTERM is killed outright rather than waited on. A helper outside the
-                                // group (daemonized, or any helper on Windows) can still hold the output pipes, so 'close' never comes:
-                                // a second later the pipes are let go and the cancel settles.
-                                forceKill = setTimeout(() => {
-                                    stop('SIGKILL');
-                                    abandon = setTimeout(() => {
-                                        process.stdout?.destroy();
-                                        process.stderr?.destroy();
-                                        reject(new Error("Slicing operation cancelled"));
-                                    }, 1000);
-                                }, 5000);
-                            }
+                            if (this.activeOperations.get(operationId))
+                                return;
+                            clearInterval(checkCancel);
+                            cancelled = true;
+                            stop('SIGTERM');
+                            forceKill = setTimeout(killAndDrain, 5000);
                         }, 500);
                         process.on('exit', () => {
                             // Exit can precede a client cancel while a helper retains output pipes; polling runs until close.
@@ -1776,9 +1790,12 @@ export class STLManipulator extends EventEmitter {
                         process.on('close', () => { clearInterval(checkCancel); clearTimeout(forceKill); clearTimeout(abandon); });
                         process.on('error', () => { clearInterval(checkCancel); clearTimeout(forceKill); clearTimeout(abandon); });
                         watchForStall(process, stallSeconds, () => {
+                            if (cancelled)
+                                return;
+                            clearInterval(checkCancel);
                             stalled = true;
                             console.error(`${slicerType} used no CPU and wrote nothing for ${stallSeconds} s; stopping it as waiting on a dialog.`);
-                            stop('SIGKILL');
+                            killAndDrain();
                         });
                     });
                 }
@@ -1786,10 +1803,7 @@ export class STLManipulator extends EventEmitter {
                     await launch.cleanup();
                 }
             }
-            if (!this.activeOperations.get(operationId)) {
-                // This check might be redundant if the promise rejected on kill, but good safety
-                throw new Error("Slicing operation cancelled after process finished");
-            }
+            checkActive();
             const slicerResult = cliResult ? readCliResult(cliResult) : undefined;
             if (cliResult && !slicerResult) {
                 // Older or Linux CLIs may write result.json only for handled errors.
@@ -1805,6 +1819,7 @@ export class STLManipulator extends EventEmitter {
                 await normalize3mfMetadata(outputFilePath);
             if (cacheKey && !restored)
                 await keepSlice(cacheKey, cacheRun);
+            checkActive();
             if (progressCallback)
                 progressCallback(100, "Slicing completed successfully");
             this.emit('operationComplete', {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Client as FTPClient } from "basic-ftp";
 import { Client as MCPClient } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { fileURLToPath } from "node:url";
 import { BambuImplementation } from "../dist/printers/bambu.js";
 
@@ -149,4 +149,17 @@ test("file listing matches uppercase FAT/exFAT directory names without marking t
     directories: { cache: ["cube.3mf"], timelapse: [], logs: [] },
   });
   assert.deepEqual(calls.slice(1), [["list", "/"], ["list", "/CACHE"], ["list", "/timelapse"], ["list", "/logs"], ["close"]]);
+});
+
+test("A1 mini configured by model lists and deletes SD root files even with an unknown serial prefix", async t => {
+  ftp(t, { "/": [directory("cache"), file("part.3mf")], "/cache": [file("part.3mf")] });
+  const printer = new BambuImplementation();
+  const deletions = [];
+  printer.ftpDelete = async (_host, _token, name) => deletions.push(name);
+  assert.deepEqual((await printer.getFiles(...credentials, "a1mini")).files, ["/part.3mf", "cache/part.3mf"]);
+  assert.deepEqual((await printer.getFiles("mock", "01PTEST", "test", "a1mini")).files, ["cache/part.3mf"]);
+  await printer.deleteFile(...credentials, "/part.3mf", true, "a1mini");
+  await printer.deleteFile(...credentials, "part.3mf", true, "a1mini");
+  await printer.deleteFile(...credentials, "part.3mf", false, "a1mini");
+  assert.deepEqual(deletions, ["/part.3mf", "/cache/part.3mf"]);
 });

@@ -23,6 +23,7 @@ export declare function assertDirectPrintSupported(model: string | undefined, se
 interface BambuPrintOptionsInternal {
     /** Bytes sent to the printer so far over FTPS, and the file's size (LAN route). */
     onUploadProgress?: (sent: number, total: number) => void;
+    signal?: AbortSignal;
     projectName: string;
     filePath: string;
     bambuModel?: string;
@@ -245,12 +246,12 @@ export declare class BambuImplementation {
         message: string;
         object_ids: number[];
     }>;
-    getFiles(host: string, serial: string, token: string): Promise<{
+    getFiles(host: string, serial: string, token: string, model?: string): Promise<{
         missingDirectories?: string[] | undefined;
         files: string[];
         directories: Record<string, string[]>;
     }>;
-    uploadFile(host: string, serial: string, token: string, filePath: string, filename: string, print: boolean, bambuModel?: string, upload?: (snapshot: string, destination: string, assertActive: () => void) => Promise<void>): Promise<{
+    uploadFile(host: string, serial: string, token: string, filePath: string, filename: string, print: boolean, bambuModel?: string, upload?: (snapshot: string, destination: string, assertActive: () => void) => Promise<void>, signal?: AbortSignal): Promise<{
         status: string;
         uploaded: boolean;
         remotePath: string;
@@ -273,7 +274,7 @@ export declare class BambuImplementation {
      * command; PREPARE/SLICING/RUNNING means it started. Attach before publishing.
      */
     private watchDispatch;
-    startJob(host: string, serial: string, token: string, filename: string, bambuModel?: string): Promise<{
+    startJob(host: string, serial: string, token: string, filename: string, bambuModel?: string, signal?: AbortSignal): Promise<{
         status: string;
         uploaded: boolean;
         printRequested: boolean;
@@ -400,7 +401,7 @@ export declare class BambuImplementation {
      * filesystem than expected. On printers that store files at the FTP root,
      * "/<name>" (as list_printer_files reports it) names a file there.
      */
-    deleteFile(host: string, serial: string, token: string, filename: string, confirm: unknown): Promise<{
+    deleteFile(host: string, serial: string, token: string, filename: string, confirm: unknown, model?: string): Promise<{
         status: string;
         deleted: boolean;
         remotePath: string;

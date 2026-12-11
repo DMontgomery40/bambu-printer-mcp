@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import JSZip from "jszip";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { bambuProgress, bambuState, formatHmsCode, hmsUrl, offlineProgress, stageWords, TASK_CANCELLED } from "../dist/counterpart/progress.js";
 import { bambuPrinterInfo } from "../dist/counterpart/info.js";
@@ -335,6 +335,9 @@ test("counterpart tools declare outputSchemas and return structuredContent with 
   const info = await client.callTool({ name: "counterpart_printer_info", arguments: {} });
   assert.equal(info.isError, undefined);
   assert.deepEqual(JSON.parse(info.content[0].text), info.structuredContent);
+  assert.equal(tools.find(tool => tool.name === "counterpart_printer_info").inputSchema.properties.configured_only.type, "boolean");
+  const installed = await client.callTool({ name: "counterpart_printer_info", arguments: { configured_only: true } });
+  assert.deepEqual(installed.structuredContent, info.structuredContent);
   assert.equal(info.structuredContent.printer.model, "P1S");
   assert.equal(info.structuredContent.printer.displayName, "Bambu Lab P1S");
   assert.equal(info.structuredContent.printer.serial, "01PTESTSERIAL");

@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 import JSZip from "jszip";
 import { BambuImplementation } from "../dist/printers/bambu.js";
 import { BambuNetworkBridge } from "../dist/bambu-network-bridge.js";
@@ -1393,14 +1393,17 @@ test("hardware errors cannot be cleared without human confirmation", async () =>
 test("cleared hardware codes are returned and acknowledged again before printing", async (t) => {
   const file = await fixture(t);
   const { printer, events } = isolatedPrinter(safetyStatus({ print_error: 123, hms: [] }));
+  printer.getSafetyStatus = async () => events.some(event => event.action === "publish")
+    ? safetyStatus() : safetyStatus({ print_error: 123 });
   const cleared = await printer.clearHmsErrors(host, serial, token);
+  assert.equal(cleared.status, "success");
   assert.deepEqual(cleared.cleared_codes, ["print_error:123"]);
   events.length = 0;
   printer.getSafetyStatus = async () => safetyStatus();
   const prompts = [];
   printer.confirm = async message => { prompts.push(message); return false; };
   await assert.rejects(printer.print3mf(host, serial, token, { projectName: "confirm", filePath: file, bambuModel: "p1s", useAMS: false }), /confirmation.*declined/i);
-  assert.match(prompts[0], /Previously cleared hardware codes: print_error:123/);
+  assert.match(prompts[0], /Hardware codes submitted for clearing: print_error:123/);
   assertNoDispatch(events);
 });
 
@@ -1453,10 +1456,13 @@ test("clearing never records a hidden notice, and clear prompts show Bambu's HMS
   const prompts = [];
   const printer = new BambuImplementation(async message => { prompts.push(message); return true; });
   printer.getSafetyStatus = async () => x2d({ hms: [{ attr: 83887616, code: 131184 }, { attr: 1, code: 0x20001 }] });
-  printer.getPrinter = async () => ({ publish: async () => {} });
+  printer.getPrinter = async () => ({ publish: async () => {
+    printer.getSafetyStatus = async () => x2d({ hms: [{ attr: 83887616, code: 131184 }] });
+  } });
   const cleared = await printer.clearHmsErrors(host, "20PTEST", token);
-  assert.deepEqual(cleared.cleared_codes, ["hms:1:131073", "print_error:0"], "the hidden camera entry is not an error to clear");
-  assert.match(prompts[0], /HMS 0000-0001-0002-0001, print_error:0\?/);
+  assert.equal(cleared.status, "success");
+  assert.deepEqual(cleared.cleared_codes, ["hms:1:131073"], "the hidden camera entry is not an error to clear");
+  assert.match(prompts[0], /HMS 0000-0001-0002-0001\?/);
   assert.doesNotMatch(prompts[0], /0500-0600-0002-0070|83887616/);
 });
 
@@ -1488,7 +1494,7 @@ for (const failure of ["confirmation recheck", "upload", "dispatch recheck", "pu
     printer.ftpUpload = upload; printer.getPrinter = getPrinter;
     await printer.print3mf(host, serial, token, options);
     assert.equal(prompts.length, 2, "retry must require a new physical acknowledgment even in headless mode");
-    assert.ok(prompts.every(message => message.includes("Previously cleared hardware codes: print_error:123")));
+    assert.ok(prompts.every(message => message.includes("Hardware codes submitted for clearing: print_error:123")));
     await printer.print3mf(host, serial, token, options);
     assert.equal(prompts.length, 2, "a successful checked dispatch consumes the acknowledged codes");
   });
@@ -1628,4 +1634,14 @@ test("counterpart dispatch truth brackets the raw G-code transport", async (t) =
     if (phase === "preflight") assertNoDispatch(events);
     else assert.equal(events.filter(event => event.action === "upload").length, 1);
   }
+});
+
+test("cancelling during FTPS never sends the print command", async t => {
+  const file = await fixture(t);
+  const { printer, events } = isolatedPrinter();
+  const controller = new AbortController();
+  printer.ftpUpload = async () => { controller.abort(); };
+  await assert.rejects(printer.print3mf(host, serial, token, { projectName: "cancel", filePath: file, bambuModel: "p1s", useAMS: false, signal: controller.signal }), { name: "AbortError" });
+  assert.equal(controller.signal.aborted, true);
+  assert.deepEqual(events.filter(({ action }) => action === "publish"), []);
 });

@@ -9,7 +9,7 @@ import test from "node:test";
 import JSZip from "jszip";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StdioClientTransport } from "./support/stdio.mjs";
 
 // Mocked printers never report a started job; tests that cover it opt back in.
 process.env.BAMBU_DISPATCH_CHECK_MS = "0";
@@ -57,6 +57,7 @@ Server.prototype.elicitInput = function (params, options) {
   return elicitInput.call(this, params, options);
 };
 ${realSlice ? '' : `STLManipulator.prototype.sliceSTL = async function (file, _type, _path, _profile, _progress, _preset, options) {
+  if (!(options?.signal instanceof AbortSignal)) throw new Error("automatic slicing lost the request signal");
   log({ action: 'slice', file, ...(options?.nozzleType ? { nozzleType: options.nozzleType } : {}), ...(options?.pauseAtLayers ? { pauseAtLayers: options.pauseAtLayers, slicePlate: options.slicePlate } : {}) });
   ${sliceSucceeds ? `return ${JSON.stringify(slicedOutput)};` : sliceStalls ? `throw new SlicerStalled('Bambu Studio stopped slicing; nothing was sent to the printer.');` : `throw new Error(${JSON.stringify(failure)});`}
 };`}

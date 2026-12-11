@@ -246,8 +246,8 @@ int main() { std::cout << defaultPluginPath() << "\\n" << defaultConfigDir() << 
   const xdg = path.join(directory, "xdg");
   assert.deepEqual(run({ HOME: home, XDG_CONFIG_HOME: xdg }), expected(nativeHomeDir({ HOME: home, XDG_CONFIG_HOME: xdg })));
   assert.deepEqual(run({ HOME: home, BAMBU_NATIVE_HOME: "", XDG_CONFIG_HOME: "" }), expected(nativeHomeDir({ HOME: home })));
-  // Without HOME, the helper uses the same passwd home as Node's os.homedir().
-  assert.deepEqual(run({}), expected(nativeHomeDir({ HOME: os.homedir() })));
+  // The child has no HOME. Only the passwd entry applies, even when the parent uses an isolated HOME.
+  assert.deepEqual(run({}), expected(nativeHomeDir({ HOME: os.userInfo().homedir })));
   assert.deepEqual(run({ HOME: home, BAMBU_NATIVE_CONFIG_DIR: "/explicit/config", BAMBU_NATIVE_CERT_DIR: "/explicit/cert" }).slice(1), ["/explicit/config", "/explicit/cert"]);
 });
 

@@ -1,3 +1,4 @@
+import { getPrinterKey } from "../dist/printers/bambu-connections.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BambuClient } from "bambu-node";
@@ -63,7 +64,7 @@ for (const [name, data, expected] of [
   test(`printer status reads ${name}`, async () => {
     const reportData = { gcode_state: "IDLE", model: "P2S", ...data };
     const bambu = new BambuImplementation();
-    bambu.printerStore = { waitForInitialReport: async () => reportData };
+    bambu.printerStore.waitForInitialReport = async () => reportData;
     bambu.getPrinter = async () => ({ data: reportData, publish: async () => {} });
 
     const status = await bambu.getStatus("127.0.0.1", "TEST_SERIAL", "TEST_TOKEN");
@@ -76,7 +77,7 @@ for (const [name, data, expected] of [
 test("printer status names an H3C by its reported model id, as a display name only", async () => {
   for (const [reportData, serial] of [[{ gcode_state: "IDLE", model_id: "N10" }, "32XTEST"], [{ gcode_state: "IDLE", model: "H3C" }, "32XTEST"]]) {
     const bambu = new BambuImplementation();
-    bambu.printerStore = { waitForInitialReport: async () => reportData };
+    bambu.printerStore.waitForInitialReport = async () => reportData;
     bambu.getPrinter = async () => ({ data: reportData, publish: async () => {} });
     const status = await bambu.getStatus("127.0.0.1", serial, "TEST_TOKEN");
     assert.equal(status.model, "H3C");
@@ -87,7 +88,7 @@ test("printer status names an H3C by its reported model id, as a display name on
 test("printer status names an P3C by its reported model id, as a display name only", async () => {
   for (const [reportData, serial] of [[{ gcode_state: "IDLE", model_id: "N11" }, "331TEST"], [{ gcode_state: "IDLE", model: "P3C" }, "331TEST"]]) {
     const bambu = new BambuImplementation();
-    bambu.printerStore = { waitForInitialReport: async () => reportData };
+    bambu.printerStore.waitForInitialReport = async () => reportData;
     bambu.getPrinter = async () => ({ data: reportData, publish: async () => {} });
     const status = await bambu.getStatus("127.0.0.1", serial, "TEST_TOKEN");
     assert.equal(status.model, "P3C");
@@ -114,7 +115,7 @@ const H3C_RACK_REPORT = {
 
 test("printer status decodes an H3C's tool rack, nozzles and AMS-3H as Bambu Studio reads them", async () => {
   const bambu = new BambuImplementation();
-  bambu.printerStore = { waitForInitialReport: async () => H3C_RACK_REPORT };
+  bambu.printerStore.waitForInitialReport = async () => H3C_RACK_REPORT;
   bambu.getPrinter = async () => ({ data: H3C_RACK_REPORT, publish: async () => {} });
   const { model, toolRack } = await bambu.getStatus("127.0.0.1", "32XTEST", "TEST_TOKEN");
   assert.equal(model, "H3C");
@@ -155,7 +156,7 @@ test("tool-rack decoding keeps unknown values unknown and reads an AB rack's pos
 test("printer status leaves other printers' reports without a toolRack, even with a rack", async () => {
   for (const reportData of [{ ...H3C_RACK_REPORT, model_id: "O1C2" }, { ...H3C_RACK_REPORT, model_id: "C12" }]) {
     const bambu = new BambuImplementation();
-    bambu.printerStore = { waitForInitialReport: async () => reportData };
+    bambu.printerStore.waitForInitialReport = async () => reportData;
     bambu.getPrinter = async () => ({ data: reportData, publish: async () => {} });
     const status = await bambu.getStatus("127.0.0.1", "01PTEST", "TEST_TOKEN");
     assert.equal(Object.hasOwn(status, "toolRack"), false, reportData.model_id);
@@ -167,7 +168,7 @@ test("printer status leaves other printers' reports without a toolRack, even wit
 test("printer status waits for the full report that follows a sparse first push", async () => {
   const bambu = new BambuImplementation();
   const store = bambu.printerStore;
-  const key = "127.0.0.1-01PTEST-test";
+  const key = getPrinterKey("127.0.0.1", "01PTEST", "test");
   setTimeout(() => store.updateReportSnapshot(key, { model: "P1S", modules: [] }), 10);
   setTimeout(() => store.updateReportSnapshot(key, { gcode_state: "IDLE", nozzle_temper: 27 }), 800);
   const started = Date.now();
@@ -195,7 +196,7 @@ function heldSession(bambu, key, report, ageMs = 0) {
 
 test("progress reads a held session's cached report without connecting or sending a command", async () => {
   const bambu = new BambuImplementation();
-  const { published } = heldSession(bambu, "127.0.0.1-01PTEST-test", { gcode_state: "RUNNING", mc_percent: 12 });
+  const { published } = heldSession(bambu, getPrinterKey("127.0.0.1", "01PTEST", "test"), { gcode_state: "RUNNING", mc_percent: 12 });
   bambu.getPrinter = async () => { throw new Error("must not connect"); };
   const before = Date.now();
   const report = await bambu.readProgressReport("127.0.0.1", "01PTEST", "test");
@@ -206,12 +207,14 @@ test("progress reads a held session's cached report without connecting or sendin
 
 test("a quiet printer's stale report is refreshed with PushAll at most once per interval", async () => {
   const bambu = new BambuImplementation();
-  const key = "127.0.0.1-01PTEST-test";
+  const key = getPrinterKey("127.0.0.1", "01PTEST", "test");
   const { store, printer, published } = heldSession(bambu, key, { gcode_state: "IDLE" }, 600_000);
   bambu.getPrinter = async () => printer;
   setTimeout(() => store.updateReportSnapshot(key, { gcode_state: "IDLE", nozzle_temper: 26 }), 350);
-  const refreshed = await bambu.readProgressReport("127.0.0.1", "01PTEST", "test");
+  const read = () => bambu.readProgressReport("127.0.0.1", "01PTEST", "test");
+  const [refreshed, concurrent] = await Promise.all([read(), read()]);
   assert.equal(refreshed.raw.nozzle_temper, 26);
+  assert.equal(concurrent.raw.nozzle_temper, 26);
   assert.equal(published.length, 1, "one pushall");
   store.reportTimes.set(key, Date.now() - 600_000);
   const again = await bambu.readProgressReport("127.0.0.1", "01PTEST", "test");
@@ -230,7 +233,7 @@ test("progress returns no report within its bound when the printer never answers
 
 test("a cold progress read connects, asks once, and returns the first full report", async () => {
   const bambu = new BambuImplementation();
-  const key = "127.0.0.1-01PTEST-test";
+  const key = getPrinterKey("127.0.0.1", "01PTEST", "test");
   const store = bambu.printerStore;
   const published = [];
   const printer = { publish: async (message) => { published.push(message); } };
@@ -246,7 +249,7 @@ test("a cold progress read connects, asks once, and returns the first full repor
 
 test("a stale refresh whose publish never completes still returns the cached report within the bound", async () => {
   const bambu = new BambuImplementation();
-  const key = "127.0.0.1-01PTEST-test";
+  const key = getPrinterKey("127.0.0.1", "01PTEST", "test");
   const { printer } = heldSession(bambu, key, { gcode_state: "RUNNING", mc_percent: 40 }, 600_000);
   // MQTT disconnected after connecting: the queued publish never settles.
   printer.publish = () => new Promise(() => {});
@@ -259,7 +262,7 @@ test("a stale refresh whose publish never completes still returns the cached rep
 
 test("progress polls of an unreachable printer share one read and send one PushAll when it returns", async () => {
   const bambu = new BambuImplementation();
-  const key = "127.0.0.1-01PTEST-test";
+  const key = getPrinterKey("127.0.0.1", "01PTEST", "test");
   const store = bambu.printerStore;
   const published = [];
   const printer = { publish: async (message) => { published.push(message); } };
@@ -296,7 +299,7 @@ test("a new job's first reports show no layer until it reports one, not the prev
   const bambu = new BambuImplementation();
   const store = bambu.printerStore;
   const printer = client("01PTEST");
-  const key = "127.0.0.1-01PTEST-test";
+  const key = getPrinterKey("127.0.0.1", "01PTEST", "test");
   store.watchReports(printer, "127.0.0.1", "01PTEST", key);
   // As over MQTT: the raw message first, then bambu-node's own merge and its dataUpdate.
   const push = async (print) => {

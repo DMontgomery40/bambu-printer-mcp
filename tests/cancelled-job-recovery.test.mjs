@@ -198,7 +198,9 @@ for (const model of ['p1s', 'x2d']) for (const change of ['job', 'errors', 'unch
     } else if (change === 'errors') report.print_error = 456;
     connected.resolve();
     if (change === 'unchanged') {
-      assert.equal((await clearing).status, 'success');
+      const result = await clearing;
+      assert.equal(result.status, 'still_present', 'the simulated printer kept the code after dispatch');
+      assert.deepEqual(result.remaining_codes, ['print_error:123']);
       assert.deepEqual(sent, [{ print: { command: 'clean_print_error', sequence_id: '0' } }]);
     } else {
       await assert.rejects(clearing, change === 'job' ? /job changed/ : /errors changed/);

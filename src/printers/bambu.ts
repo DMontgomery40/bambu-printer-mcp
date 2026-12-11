@@ -1,3 +1,4 @@
+import { BambuConnections, CONNECT_TIMEOUT_MS, getPrinterKey, isStatusUpdate, requestStatusUpdate, subscribePrinterReports } from "./bambu-connections.js";
 import {snapshotFrame} from "../counterpart/fresh-frame.js";
 import {FlightRecords,flightKey,type PrintGeometry} from "../counterpart/flight-record.js";
 import {geometryFromGcode,geometryFromFile} from "../counterpart/print-geometry.js";
@@ -9,7 +10,7 @@ import {cameraNumber} from "./camera-tools.js";
 import {cameraFrameParser, cameraAuth} from "./camera-wire.js";
 import { createHash } from "node:crypto";
 import { controlReply, refusedControlMessage, type ControlReply } from "../control-reply.js";
-import { isFinishedIdleJob, isCancelledJob, readFreshPrinterStatus } from "../safety/printer-state.js";
+import { SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, readFreshPrinterStatus } from "../safety/printer-state.js";
 import { assertNotStatusOnly, isStatusOnlyModel, statusOnlyModel, statusOnlyDisplayName, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
@@ -22,7 +23,7 @@ import { readSafe3mfArchive } from "../safety/archive.js";
 import { inspectPrintFile, type PrintFileInspection } from "../safety/print-file.js";
 import { isDualNozzleModel, normalizeModel, validateTemperature } from "../safety/limits.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, studioAmsMapping } from "../ams-mapping.js";
-import { describeHmsKey, hiddenHmsKeys, hiddenHmsNotices, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements, type PrinterStateRequirements } from "../safety/printer-state.js";
+import { describeHmsKey, finiteNumber, hmsCode, hiddenHmsKeys, hiddenHmsNotices, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements, type PrinterStateRequirements } from "../safety/printer-state.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRemotePath, cancelPendingPrinterOperations } from "../safety/artifact.js";
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
 import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "../studio-print-options.js";
@@ -35,7 +36,6 @@ import {
   GCodeFileCommand,
   GCodeLineCommand,
   PrinterModel,
-  PushAllCommand,
   UpdateFanCommand,
   UpdateLightCommand,
 } from "bambu-node";
@@ -68,42 +68,21 @@ const AMS_SLOT_READBACK_INTERVAL_MS = 1_000;
 /** How long a stop waits for the printer's MQTT PUBACK before its client is closed (BAMBU_STOP_ACK_MS for tests). */
 const stopAckMs = () => { const value = Number(process.env.BAMBU_STOP_ACK_MS); return Number.isInteger(value) && value > 0 ? value : 10_000; };
 
-const KNOWN_BAMBU_NODE_INTERNAL_ERRORS = new Set([
-  "Printer model not supported!",
-  "OTA module version data not found, unable to determine printer model!",
-  "Edge case detected while updating printer status!",
-]);
-
-let unpatchedGuardInstalled = false;
+let unpatchedWarningShown = false;
 
 function isBambuNodePatched(): boolean {
   return (PrinterModel as Record<string, unknown> | undefined)?.P2S === "P2S";
 }
 
-function ensureUnpatchedBambuNodeGuard(): void {
-  if (unpatchedGuardInstalled || isBambuNodePatched()) return;
-  unpatchedGuardInstalled = true;
+function warnIfUnpatched(): void {
+  if (unpatchedWarningShown || isBambuNodePatched()) return;
+  unpatchedWarningShown = true;
   console.error(
     "[bambu-printer-mcp] Detected unpatched bambu-node (dependency postinstall script did not run). " +
-    "Applying runtime string sequence_id normalization and internal status-error guard. " +
+    "Applying runtime string sequence_id normalization and per-connection report handling. " +
     "If you installed with Bun, run `bun pm trust bambu-printer-mcp` (or add \"bambu-printer-mcp\" to trustedDependencies); " +
     "if you installed with pnpm 10+, run `pnpm approve-builds`."
   );
-  process.on("unhandledRejection", (reason) => {
-    if (
-      reason instanceof Error &&
-      KNOWN_BAMBU_NODE_INTERNAL_ERRORS.has(reason.message) &&
-      typeof reason.stack === "string" &&
-      /[\\/]bambu-node[\\/]/.test(reason.stack)
-    ) {
-      console.error(
-        `[bambu-node] Ignored internal status-tracking error: ${reason.message} ` +
-        "Safety checks use fresh raw MQTT reports instead."
-      );
-      return;
-    }
-    throw reason;
-  });
 }
 
 function normalizeSequenceIdsObject(value: unknown, seen = new WeakSet<object>()): unknown {
@@ -350,7 +329,10 @@ function isA1Series(model: unknown, serial: string): boolean {
 
 /** Printers that place print_3mf or upload files at the FTP root, so listing, delete and explicit /<name> lookups see them. */
 function usesRootFileAddressing(model: unknown, serial: string): boolean {
-  return storesAtFtpRoot(model, serial) || isA1Series(model, serial);
+  // A configured model fills in unknown prefixes only. A stale setting must
+  // never redirect a known printer's file operations to a different folder.
+  const identified = SERIAL_MODELS[serial.trim().toUpperCase().slice(0, 3)] ?? model;
+  return storesAtFtpRoot(identified, serial) || isA1Series(identified, serial);
 }
 
 /**
@@ -366,6 +348,7 @@ function printerFilePath(filename: string, model: unknown, serial: string): stri
 interface BambuPrintOptionsInternal {
   /** Bytes sent to the printer so far over FTPS, and the file's size (LAN route). */
   onUploadProgress?: (sent: number, total: number) => void;
+  signal?: AbortSignal;
   projectName: string;
   filePath: string;
   bambuModel?: string;
@@ -432,10 +415,6 @@ async function invokeWithoutAck(printer: BambuClient, command: { invoke(client: 
   await sleep(COMMAND_SETTLE_MS);
 }
 
-function getPrinterKey(host: string, serial: string, token: string): string {
-  return `${host}-${serial}-${token}`;
-}
-
 export class TolerantBambuClient extends BambuClient {
   override publish(message: string | object): Promise<void> {
     return super.publish(normalizeMqttSequenceIds(message));
@@ -447,8 +426,7 @@ export class TolerantBambuClient extends BambuClient {
    * that missing ACK as a failed connection.
    */
   protected override async onConnect(): Promise<void> {
-    const subscribe = (this as any).subscribe.bind(this);
-    await subscribe(`device/${this.config.serialNumber}/report`);
+    await subscribePrinterReports(this);
   }
 
   /**
@@ -482,7 +460,7 @@ export class TolerantBambuClient extends BambuClient {
    * plus `cert`/`key` when creds are available.
    */
   override async connect(): Promise<[void]> {
-    ensureUnpatchedBambuNodeGuard();
+    warnIfUnpatched();
     await new Promise<void>((resolve, reject) => {
       const self: any = this;
       if (self.mqttClient) {
@@ -567,12 +545,10 @@ function ftpsSecureOptions(host: string): Record<string, unknown> {
   return opts;
 }
 
-class BambuClientStore {
+class BambuClientStore extends BambuConnections {
   /** Sees every merged report, so a resume record notices a job ending even when nobody polls. */
-  constructor(private readonly onReport?: (host: string, serial: string, report: Record<string, any>) => void) {}
+  constructor(private readonly onReport?: (host: string, serial: string, report: Record<string, any>) => void) { super(); }
 
-  private printers: Map<string, BambuClient> = new Map();
-  private initialConnectionPromises: Map<string, Promise<void>> = new Map();
   private reportSnapshots: Map<string, Record<string, any>> = new Map();
   /** When the last MQTT report for each printer arrived (ms since epoch). */
   private reportTimes: Map<string, number> = new Map();
@@ -610,17 +586,18 @@ class BambuClientStore {
     }
 
     this.reportSnapshots.set(key, mergeBambuReport(this.reportSnapshots.get(key), update));
-    this.reportTimes.set(key, Date.now());
+    if (isStatusUpdate(update)) this.reportTimes.set(key, Date.now());
     this.resolveInitialReport(key);
   }
 
   /** Merges the printer's reports into its snapshot as they arrive (tests feed a client without a connection). */
-  private watchReports(printer: BambuClient, host: string, serial: string, key: string): void {
-    printer.on("rawMessage", (_topic, payload) => {
+  private watchReports(printer: BambuClient, host: string, serial: string, key: string, current = () => true): void {
+    printer.on("rawMessage", (topic, payload) => {
+      if (!current() || topic !== `device/${serial}/report`) return;
       try {
         const parsed = JSON.parse(payload.toString());
         const printMessage = parsed?.print;
-        if (printMessage && typeof printMessage === "object") {
+        if (printMessage && typeof printMessage === "object" && isStatusUpdate(printMessage)) {
           this.updateReportSnapshot(key, printMessage);
           this.reportObserved(host, serial, key);
         }
@@ -629,12 +606,12 @@ class BambuClientStore {
       }
     });
 
-    // bambu-node passes its whole merged report and then what changed. Only the change is merged here, so a field the
-    // printer has not sent again (the previous job's layer) is not copied back over this merge's own reset.
+    // Raw print messages above already supplied this frame. Keep only supplemental
+    // changes from the library, such as inferred model and version data.
     printer.on("printer:dataUpdate", (_data, changed) => {
-      if (!changed || typeof changed !== "object") return;
+      if (!current() || !changed || typeof changed !== "object" || changed.command !== undefined) return;
       this.updateReportSnapshot(key, changed);
-      this.reportObserved(host, serial, key);
+      if (isStatusUpdate(changed)) this.reportObserved(host, serial, key);
     });
   }
 
@@ -644,9 +621,8 @@ class BambuClientStore {
     try { this.onReport(host, serial, report); } catch { /* an observer never breaks report handling */ }
   }
 
-  private clearPrinterState(key: string): void {
-    this.printers.delete(key);
-    this.initialConnectionPromises.delete(key);
+  protected clearReports(key: string): void {
+    this.resolveInitialReport(key);
     this.reportSnapshots.delete(key);
     this.reportTimes.delete(key);
     this.refreshTimes.delete(key);
@@ -683,20 +659,21 @@ class BambuClientStore {
   ): Promise<Record<string, any> | null> {
     const key = getPrinterKey(host, serial, token);
     const deadline = Date.now() + timeoutMs + 500;
+    const held = this.printers.get(key);
+    const current = () => !held || this.printers.get(key) === held;
     const existing = this.reportSnapshots.get(key);
 
     if (!existing || Object.keys(existing).length === 0) {
       // No MQTT data yet — wait for the first push.
       const reportPromise = this.ensureInitialReportPromise(key);
+      let timeout: NodeJS.Timeout | undefined;
       try {
         await Promise.race([
           reportPromise,
-          sleep(timeoutMs).then(() => {
-            throw new Error(`Timed out waiting for initial printer report after ${timeoutMs}ms.`);
-          }),
+          new Promise<void>(resolve => { timeout = setTimeout(resolve, timeoutMs); }),
         ]);
-      } catch (error) {
-        console.warn(`No initial printer report received for ${serial}:`, error);
+      } finally {
+        clearTimeout(timeout);
       }
     }
 
@@ -708,90 +685,21 @@ class BambuClientStore {
     // the promise race above, so the merge has time to complete. A busy host
     // can take longer, which returned the sparse report as status UNKNOWN,
     // so keep waiting for the full status within the same bound.
-    await sleep(500);
-    while (typeof this.reportSnapshots.get(key)?.gcode_state !== "string" && Date.now() < deadline) await sleep(50);
-    return this.reportSnapshots.get(key) || null;
+    const settle = Date.now() + 500;
+    while (current() && Date.now() < deadline &&
+      (Date.now() < settle || typeof this.reportSnapshots.get(key)?.gcode_state !== "string")) await sleep(50);
+    return current() ? this.reportSnapshots.get(key) ?? null : null;
   }
 
   async getPrinter(host: string, serial: string, token: string): Promise<BambuClient> {
     assertBambuToken(token);
     const key = getPrinterKey(host, serial, token);
-
-    if (this.printers.has(key)) {
-      return this.printers.get(key)!;
-    }
-
-    if (this.initialConnectionPromises.has(key)) {
-      await this.initialConnectionPromises.get(key);
-      if (this.printers.has(key)) {
-        return this.printers.get(key)!;
-      }
-      throw new Error(`Existing Bambu client connection for ${key} failed.`);
-    }
-
-    const printer = new TolerantBambuClient({
-      host,
-      serialNumber: serial,
-      accessToken: token,
+    return this.connectOnce(key, () => new TolerantBambuClient({
+      host, serialNumber: serial, accessToken: token, reconnectInterval: 0, connectTimeout: CONNECT_TIMEOUT_MS,
+    }), (printer, current) => {
+      this.ensureInitialReportPromise(key);
+      this.watchReports(printer, host, serial, key, current);
     });
-    this.ensureInitialReportPromise(key);
-
-    this.watchReports(printer, host, serial, key);
-
-    printer.on("client:connect", () => {
-      this.printers.set(key, printer);
-      this.initialConnectionPromises.delete(key);
-    });
-
-    printer.on("client:error", () => {
-      this.clearPrinterState(key);
-    });
-
-    printer.on("client:disconnect", () => {
-      this.clearPrinterState(key);
-    });
-
-    const connectPromise = printer.connect().then(() => {});
-    this.initialConnectionPromises.set(key, connectPromise);
-
-    try {
-      await connectPromise;
-      return printer;
-    } catch (error) {
-      this.clearPrinterState(key);
-      throw error;
-    }
-  }
-
-  forgetPrinter(printer: BambuClient): void {
-    for (const [key, cached] of this.printers) {
-      if (cached === printer) this.clearPrinterState(key);
-    }
-  }
-
-  async disconnectAll(): Promise<void> {
-    const disconnectPromises: Promise<void>[] = [];
-
-    for (const printer of this.printers.values()) {
-      disconnectPromises.push(
-        (async () => {
-          try {
-            await printer.disconnect();
-          } catch (error) {
-            console.error("Failed to disconnect Bambu client", error);
-          }
-        })()
-      );
-    }
-
-    await Promise.allSettled(disconnectPromises);
-    this.printers.clear();
-    this.initialConnectionPromises.clear();
-    this.reportSnapshots.clear();
-    this.reportTimes.clear();
-    this.refreshTimes.clear();
-    this.initialReportPromises.clear();
-    this.initialReportResolvers.clear();
   }
 }
 
@@ -1027,7 +935,7 @@ export class BambuImplementation {
       `Materials: ${inspection.materials.join(", ")}. Peak targets: nozzle ${inspection.maxNozzleTemperature}°C, bed ${inspection.maxBedTemperature}°C, chamber ${inspection.maxChamberTemperature}°C. ` +
       `File SHA-256: ${inspection.sha256}. Confirm the physical spool labels.` +
       (status.raw.gcode_state === "FAILED" && finishedJob !== undefined ? " The previous job reports FAILED; the current printer report meets the checked idle and error requirements. No error-reset command is sent." : "") +
-      (cleared ? ` Previously cleared hardware codes: ${cleared.map(describeHmsKey).join(", ")}. Confirm their physical causes have been resolved.` : "") +
+      (cleared ? ` Hardware codes submitted for clearing: ${cleared.map(describeHmsKey).join(", ")}. Confirm their physical causes have been resolved.` : "") +
       (notices.length ? ` The printer also reports ${notices.join(", ")}, which Bambu lists for this model without text and never shows as a fault; ` +
         `${notices.length === 1 ? "it does" : "they do"} not block printing.` : "") +
       (unchipped.length ? ` Printer ${unchipped.length === 1 ? `nozzle ${unchipped[0]} reports` : `nozzles ${unchipped.join(" and ")} report`} no identity chip, ` +
@@ -1194,18 +1102,19 @@ export class BambuImplementation {
   async readProgressReport(host: string, serial: string, token: string, timeoutMs = 8_000): Promise<ProgressReport | null> {
     const cached = this.printerStore.getCachedReportWithTime(host, serial, token);
     const warm = cached !== null && typeof cached.raw.gcode_state === "string";
-    if (warm && (Date.now() - cached.receivedAt <= STALE_REPORT_MS || !this.printerStore.claimRefresh(host, serial, token, STALE_REPORT_MS))) return cached;
+    if (warm && Date.now() - cached.receivedAt <= STALE_REPORT_MS) return cached;
     // One first read or refresh per printer at a time. Callers that gave up share
     // it, so a printer that comes back gets one PushAll, not one per expired poll.
     const key = getPrinterKey(host, serial, token);
     let read = this.progressReads.get(key);
     if (!read) {
+      if (warm && !this.printerStore.claimRefresh(host, serial, token, STALE_REPORT_MS)) return cached;
       const started = warm ? this.refreshProgressReport(host, serial, token, cached) : this.firstProgressReport(host, serial, token);
       read = started.finally(() => { if (this.progressReads.get(key) === read) this.progressReads.delete(key); });
       read.catch(() => {});
       this.progressReads.set(key, read);
     }
-    const latest = () => warm ? this.printerStore.getCachedReportWithTime(host, serial, token) ?? cached : null;
+    const latest = () => warm ? this.printerStore.getCachedReportWithTime(host, serial, token) : null;
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs); });
     try {
@@ -1221,18 +1130,22 @@ export class BambuImplementation {
     const printer = await this.getPrinter(host, serial, token);
     // The printer may already have pushed its full status while connecting.
     if (typeof this.printerStore.getCachedReportWithTime(host, serial, token)?.raw.gcode_state !== "string") {
-      try { await invokeWithoutAck(printer, new PushAllCommand()); } catch { /* the printer pushes on its own too */ }
+      try { await requestStatusUpdate(printer); await sleep(COMMAND_SETTLE_MS); } catch { /* the printer pushes on its own too */ }
     }
+    this.printerStore.assertCurrent(printer);
     await this.printerStore.waitForInitialReport(host, serial, token, 4_000);
+    this.printerStore.assertCurrent(printer);
     // A connected printer whose report still lacks gcode_state is busy, not offline.
     return this.printerStore.getCachedReportWithTime(host, serial, token);
   }
 
-  private async refreshProgressReport(host: string, serial: string, token: string, cached: ProgressReport): Promise<ProgressReport> {
+  private async refreshProgressReport(host: string, serial: string, token: string, cached: ProgressReport): Promise<ProgressReport | null> {
     try {
-      await invokeWithoutAck(await this.getPrinter(host, serial, token), new PushAllCommand());
+      const printer = await this.getPrinter(host, serial, token);
+      await requestStatusUpdate(printer);
       const deadline = Date.now() + 2_000;
       while (Date.now() < deadline) {
+        this.printerStore.assertCurrent(printer);
         const latest = this.printerStore.getCachedReportWithTime(host, serial, token);
         if (latest && latest.receivedAt > cached.receivedAt) return latest;
         await sleep(50);
@@ -1240,7 +1153,7 @@ export class BambuImplementation {
     } catch {
       // A failed refresh leaves the cached report, which still carries its own time.
     }
-    return this.printerStore.getCachedReportWithTime(host, serial, token) ?? cached;
+    return this.printerStore.getCachedReportWithTime(host, serial, token);
   }
 
   async getStatus(host: string, serial: string, token: string): Promise<any> {
@@ -1248,12 +1161,14 @@ export class BambuImplementation {
       const printer = await this.getPrinter(host, serial, token);
 
       try {
-        await invokeWithoutAck(printer, new PushAllCommand());
+        await requestStatusUpdate(printer); await sleep(COMMAND_SETTLE_MS);
       } catch (error) {
         console.warn("PushAllCommand failed, continuing with cached status", error);
       }
 
+      this.printerStore.assertCurrent(printer);
       const cachedData = await this.printerStore.waitForInitialReport(host, serial, token);
+      this.printerStore.assertCurrent(printer);
       const data: Record<string, any> =
         cachedData && Object.keys(cachedData).length > 0
           ? cachedData
@@ -1484,15 +1399,18 @@ export class BambuImplementation {
       }
     }
     let requirements: PrinterStateRequirements = { ...inspection, amsMapping: baseMapping, useAMS: options.useAMS !== false };
+    options.signal?.throwIfAborted();
     const initialStatus = await this.getSafetyStatus(host, serial, token);
     if (legacyContainer) requirements = this.validateLoadedGcodeState(initialStatus, inspection);
     else validatePrinterState(initialStatus, requirements);
+    options.signal?.throwIfAborted();
     const preflight = await this.confirmPrintPreflight(serial, initialStatus, inspection);
     const confirmedStatus = await this.getSafetyStatus(host, serial, token);
     if (legacyContainer) requirements = this.validateLoadedGcodeState(confirmedStatus, inspection);
     else validatePrinterState(confirmedStatus, requirements);
     this.assertPrintPreflight(confirmedStatus, preflight);
     assertActive();
+    options.signal?.throwIfAborted();
     try {
       await this.ftpUpload(host, token, options.filePath, remoteUploadPath, options.onUploadProgress);
     } catch (error) {
@@ -1500,12 +1418,14 @@ export class BambuImplementation {
       throw new PrinterRefusal("printer-upload-failed", `The print file did not reach the printer (${error instanceof Error ? error.message : String(error)}). No print was started.${ftpsRefusalHint(error, model)}`);
     }
     // Uploads can be long. Recheck current state before the command is dispatched.
+    options.signal?.throwIfAborted();
     const dispatchStatus = await this.getSafetyStatus(host, serial, token);
     if (legacyContainer) requirements = this.validateLoadedGcodeState(dispatchStatus, inspection);
     else validatePrinterState(dispatchStatus, requirements);
     this.assertPrintPreflight(dispatchStatus, preflight);
     const printer = await this.getPrinter(host, serial, token);
     assertActive();
+    options.signal?.throwIfAborted();
     if (legacyContainer) {
       const watcher = this.watchDispatch(printer, host, serial, token, dispatchStatus, assertActive);
       this.recordFlightDispatch(host,serial,remoteProjectPath,requirements,resumeFile);
@@ -1808,25 +1728,30 @@ export class BambuImplementation {
     return withPrinterOperation(host, serial, async assertActive => {
       const codesFor = (status: any): string[] => {
         assertNotStatusOnly(status.model);
-        if (!Array.isArray(status.raw?.hms) || status.raw?.print_error === undefined) throw new Error("Fresh error codes are required before clearing hardware errors.");
-        // Hidden notices never block and survive clean_print_error, so they are not errors to clear or re-acknowledge.
+        const printError = finiteNumber(status.raw?.print_error);
+        if (printError === undefined || !Number.isInteger(printError) || printError < 0 || printError > 0xffffffff ||
+            !Array.isArray(status.raw?.hms) || status.raw.hms.some((entry: unknown) => !hmsCode(entry))) {
+          throw new Error("Fresh error codes are required before clearing hardware errors.");
+        }
+        // Pinned hidden notices survive clean_print_error. Zero is the absence of a print error.
         const hidden = new Set(hiddenHmsKeys(status.raw, serial, String(status.model ?? "")));
-        return [`print_error:${status.raw.print_error}`, ...status.raw.hms.map(reportedHmsKey).filter((key: string) => !hidden.has(key))].sort();
+        const codes: string[] = status.raw.hms.map(reportedHmsKey).filter((key: string) => !hidden.has(key));
+        if (printError !== 0) codes.push(`print_error:${printError}`);
+        return codes.sort();
       };
       const initialStatus = await this.getSafetyStatus(host, serial, token);
       const codes = codesFor(initialStatus);
       // Bind the physical inspection to the job observed before asking the
       // person. Identical error codes alone cannot identify a different job.
-      const jobIdentity = (raw: Record<string, any>) => JSON.stringify([
-        raw.gcode_file, raw.subtask_name, raw.task_id, raw.subtask_id, raw.job_id,
-      ]);
-      const confirmedJob = jobIdentity(initialStatus.raw);
+      const confirmedJob = printJobIdentity(initialStatus.raw);
+      const sameJob = (status: any) => status.model === initialStatus.model && status.observedSerial === initialStatus.observedSerial &&
+        printJobIdentity(status.raw) === confirmedJob;
       const jobName = initialStatus.raw.subtask_name || initialStatus.raw.gcode_file;
-      await this.confirmHardwareAction(`Clear reported hardware errors on ${serial}: ${codes.map(describeHmsKey).join(", ")}?${jobName ? ` Current job: ${String(jobName)}.` : ""} Inspect the printer and resolve the physical cause first. Confirm only after correcting the fault.`, true);
+      await this.confirmHardwareAction(`Clear reported hardware errors on ${serial}: ${codes.map(describeHmsKey).join(", ") || "no active codes"}?${jobName ? ` Current job: ${String(jobName)}.` : ""} Inspect the printer and resolve the physical cause first. Confirm only after correcting the fault.`, true);
       const beforeDispatch = async () => {
         assertActive();
         const currentStatus = await this.getSafetyStatus(host, serial, token);
-        if (jobIdentity(currentStatus.raw) !== confirmedJob) throw new Error("Printer job changed before clearing hardware errors. Inspect the current job and confirm again; nothing further sent.");
+        if (!sameJob(currentStatus)) throw new Error("Printer job changed before clearing hardware errors. Inspect the current job and confirm again; nothing further sent.");
         const current = codesFor(currentStatus);
         if (JSON.stringify(current) !== JSON.stringify(codes)) throw new Error("Hardware errors changed before clearing. Inspect the new report before retrying.");
         assertActive();
@@ -1839,9 +1764,32 @@ export class BambuImplementation {
         await beforeDispatch();
         await printer!.publish({ print: { command: "clean_print_error", sequence_id: "0" } });
       }
-      this.clearedErrors.set(serial, codes);
+      // A command acknowledgement is not a cleared alarm (#196). Keep every
+      // confirmed code for the next physical check even if the read back fails.
+      const pending = new Set([...(this.clearedErrors.get(serial) ?? []), ...codes]);
+      if (pending.size) this.clearedErrors.set(serial, [...pending]);
       await sleep(COMMAND_SETTLE_MS);
-      return { status: "success", message: "Confirmed HMS clear command sent. The next print requires acknowledgment of these cleared codes.", cleared_codes: codes };
+      let remaining: string[];
+      try {
+        assertActive();
+        const after = await this.getSafetyStatus(host, serial, token);
+        assertActive();
+        if (!sameJob(after)) throw new Error("Printer job changed.");
+        remaining = codesFor(after);
+      } catch {
+        return {
+          status: "unconfirmed", requested_codes: codes, cleared_codes: [],
+          message: "Sent the clear request once. Could not verify a fresh report for the same job. Check the printer and its current errors before continuing.",
+        };
+      }
+      const cleared = codes.filter(code => !remaining.includes(code));
+      return {
+        status: remaining.length ? "still_present" : "success",
+        requested_codes: codes, cleared_codes: cleared, remaining_codes: remaining,
+        message: remaining.length
+          ? `The printer still reports ${remaining.map(describeHmsKey).join(", ")}. Inspect the printer before continuing. No further clear was sent.`
+          : "The printer reports no remaining error codes. Check the physical cause before printing.",
+      };
     });
   }
 
@@ -2214,7 +2162,7 @@ export class BambuImplementation {
     };
   }
 
-  async getFiles(host: string, serial: string, token: string) {
+  async getFiles(host: string, serial: string, token: string, model?: string) {
     assertBambuToken(token);
     const client = new FTPClient(15_000);
     const directories = ["cache", "timelapse", "logs"];
@@ -2236,7 +2184,7 @@ export class BambuImplementation {
       const root = await client.list("/");
       // H2-series and A1-series printers keep print files at the root, beside these directories.
       // `files` names them with a leading slash, the form delete_printer_file and start_print_job accept.
-      if (usesRootFileAddressing(undefined, serial)) filesByDirectory["/"] = root.filter(entry => !entry.isDirectory && !entry.isSymbolicLink).map(entry => entry.name);
+      if (usesRootFileAddressing(model, serial)) filesByDirectory["/"] = root.filter(entry => !entry.isDirectory && !entry.isSymbolicLink).map(entry => entry.name);
       for (const directory of directories) {
         const match = root.find(entry => entry.name.toLowerCase() === directory && (entry.isDirectory || entry.isSymbolicLink));
         if (match) {
@@ -2264,7 +2212,8 @@ export class BambuImplementation {
   async uploadFile(
     host: string, serial: string, token: string, filePath: string,
     filename: string, print: boolean, bambuModel?: string,
-    upload?: (snapshot: string, destination: string, assertActive: () => void) => Promise<void>
+    upload?: (snapshot: string, destination: string, assertActive: () => void) => Promise<void>,
+    signal?: AbortSignal
   ) {
     const remotePath = normalizedRemotePath(filename);
     if (!print) {
@@ -2333,23 +2282,26 @@ export class BambuImplementation {
       throw new Error("Automatic print after upload requires .gcode. Use print_3mf for inspected .3mf project prints.");
     }
     return withPrinterOperation(host, serial, assertActive => withPrintSnapshot(filePath, snapshot =>
-      this.printRawPrepared(host, serial, token, snapshot, remotePath, bambuModel, assertActive)
+      this.printRawPrepared(host, serial, token, snapshot, remotePath, bambuModel, assertActive, signal)
     ));
   }
 
-  private async printRawPrepared(host: string, serial: string, token: string, filePath: string, filename: string, bambuModel: string | undefined, assertActive: () => void) {
+  private async printRawPrepared(host: string, serial: string, token: string, filePath: string, filename: string, bambuModel: string | undefined, assertActive: () => void, signal?: AbortSignal) {
     const model = normalizeModel(bambuModel);
     if (!model) throw new Error("A supported bambuModel is required before printing.");
     const inspection = await inspectPrintFile(filePath, { model });
     if (inspection.selectsAms) throw new Error("Raw G-code with AMS selection requires a .3mf project export with verified physical slot mappings.");
     const resumeFile = await checkedFile(inspection, filePath);
+    signal?.throwIfAborted();
     const initialStatus = await this.getSafetyStatus(host, serial, token);
     let requirements = this.validateLoadedGcodeState(initialStatus, inspection);
+    signal?.throwIfAborted();
     const preflight = await this.confirmPrintPreflight(serial, initialStatus, inspection);
     const confirmedStatus = await this.getSafetyStatus(host, serial, token);
     requirements = this.validateLoadedGcodeState(confirmedStatus, inspection);
     this.assertPrintPreflight(confirmedStatus, preflight);
     assertActive();
+    signal?.throwIfAborted();
     const remotePath = path.posix.join(path.posix.dirname(filename), uniquePrintName(filename));
     try {
       await this.ftpUpload(host, token, filePath, `/${remotePath}`);
@@ -2361,11 +2313,13 @@ export class BambuImplementation {
       }
       throw error;
     }
+    signal?.throwIfAborted();
     const dispatchStatus = await this.getSafetyStatus(host, serial, token);
     requirements = this.validateLoadedGcodeState(dispatchStatus, inspection);
     this.assertPrintPreflight(dispatchStatus, preflight);
     const printer = await this.getPrinter(host, serial, token);
     assertActive();
+    signal?.throwIfAborted();
     const watcher = this.watchDispatch(printer, host, serial, token, dispatchStatus, assertActive);
     this.recordFlightDispatch(host,serial,remotePath,requirements,resumeFile);
     markPrintCommandSent();
@@ -2442,7 +2396,7 @@ export class BambuImplementation {
     };
   }
 
-  async startJob(host: string, serial: string, token: string, filename: string, bambuModel?: string) {
+  async startJob(host: string, serial: string, token: string, filename: string, bambuModel?: string, signal?: AbortSignal) {
     assertDirectPrintSupported(bambuModel, serial);
     if (!normalizeModel(bambuModel)) throw new Error("A supported bambuModel is required before printing.");
     const remotePath = printerFilePath(filename, bambuModel, serial);
@@ -2456,7 +2410,7 @@ export class BambuImplementation {
         await this.ftpDownload(host, token, remotePath, localPath);
         // Send a unique copy of the downloaded, inspected bytes. Starting the
         // original remote name would allow it to change after inspection.
-        return await withPrintSnapshot(localPath, snapshot => this.printRawPrepared(host, serial, token, snapshot, remotePath, bambuModel, assertActive));
+        return await withPrintSnapshot(localPath, snapshot => this.printRawPrepared(host, serial, token, snapshot, remotePath, bambuModel, assertActive, signal));
       } finally { await fs.rm(directory, { recursive: true, force: true }); }
     });
   }
@@ -2798,7 +2752,8 @@ export class BambuImplementation {
     serial: string,
     token: string,
     filename: string,
-    confirm: unknown
+    confirm: unknown,
+    model?: string
   ): Promise<{ status: string; deleted: boolean; remotePath: string; message?: string }> {
     if (confirm !== true) {
       return {
@@ -2822,7 +2777,7 @@ export class BambuImplementation {
       );
     }
 
-    const atRoot = /^\/[^/]+$/.test(filename) && usesRootFileAddressing(undefined, serial);
+    const atRoot = /^\/[^/]+$/.test(filename) && usesRootFileAddressing(model, serial);
     const remotePath = atRoot || normalizedFileName.includes("/")
       ? normalizedFileName
       : `cache/${normalizedFileName}`;
