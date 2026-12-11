@@ -329,7 +329,7 @@ export declare class BambuImplementation {
     cameraStreamStop(host: string, serial: string): {
         status: string;
     };
-    cameraSnapshot(host: string, _serial: string, token: string, options?: {
+    cameraSnapshot(host: string, serial: string, token: string, options?: {
         savePath?: string;
         capturedAfter?: string;
         timeoutMs?: number;

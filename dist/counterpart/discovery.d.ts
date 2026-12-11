@@ -13,6 +13,7 @@ export type FoundPrinter = {
     port?: number;
     serial?: string;
     model?: string;
+    statusOnlyModel?: string;
     firmware?: string;
 };
 export type Discovery = {
@@ -71,6 +72,9 @@ export declare const DISCOVER_OUTPUT_SCHEMA: {
                         type: string;
                     };
                     model: {
+                        type: string;
+                    };
+                    statusOnlyModel: {
                         type: string;
                     };
                     firmware: {

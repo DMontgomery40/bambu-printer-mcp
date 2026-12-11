@@ -3,7 +3,7 @@
  * environment variable names it reads (`env`, and older `aliases` it reads first). A client renders these fields, writes the values
  * to this server's .env and never needs its own printer or model tables. Pure: no printer traffic, no secrets returned.
  */
-import { statusOnlyChoices } from "../safety/status-only-models.js";
+import { statusOnlyChoices, statusOnlyModelFromSerial } from "../safety/status-only-models.js";
 import { normalizeModel } from "../safety/limits.js";
 import { SERIAL_MODELS } from "../safety/printer-state.js";
 import { COUNTERPART_CONTRACT, PRINTER_KINDS } from "./schemas.js";
@@ -46,6 +46,7 @@ export function modelChoices(valid) {
 }
 export function bambuSetupFields(options) {
     const fromSerial = { prefixLength: 3, models: serialModelValues(options.models) };
+    const statusOnlyModel = statusOnlyModelFromSerial(options.serial);
     const model = options.serial ? fromSerial.models[options.serial.trim().slice(0, 3).toUpperCase()] : undefined;
     return {
         contract: COUNTERPART_CONTRACT,
@@ -61,7 +62,7 @@ export function bambuSetupFields(options) {
                     { name: "secret", env: "BAMBU_TOKEN", aliases: ["BAMBU_PRINTER_ACCESS_TOKEN"], label: "Access code", hint: "On the printer: Settings → WLAN → Access Code", required: true },
                 ],
             }],
-        ...(model ? { model } : {}),
+        ...(statusOnlyModel ? { statusOnlyModel } : model ? { model } : {}),
         ...(options.slicer ? { slicer: options.slicer } : {}),
     };
 }
@@ -89,7 +90,7 @@ export const SETUP_FIELDS_OUTPUT_SCHEMA = {
                     cameraSnapshot: { type: "boolean", description: "Whether camera_snapshot reads this kind's camera with only the settings these fields write, so a setup check can ask for a picture too." },
                     fields: { type: "array", items: field },
                 }, required: ["kind", "label", "env", "cameraSnapshot", "fields"] } },
-        model: { type: "string" },
+        model: { type: "string" }, statusOnlyModel: { type: "string" },
         slicer: { type: "object", properties: {
                 type: { type: "string" }, path: { type: "string" }, found: { type: "boolean" }, profilesRoot: { type: "string" }, profilesFound: { type: "boolean" },
                 fields: { type: "array", items: field },

@@ -11,7 +11,7 @@ import { cameraFrameParser, cameraAuth } from "./camera-wire.js";
 import { createHash } from "node:crypto";
 import { controlReply, refusedControlMessage } from "../control-reply.js";
 import { SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, readFreshPrinterStatus } from "../safety/printer-state.js";
-import { assertNotStatusOnly, reportedStatusOnlyName, statusOnlyModel, statusOnlyDisplayName, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
+import { assertNotStatusOnly, assertSupportedTarget, reportedStatusOnlyName, statusOnlyModel, statusOnlyDisplayName, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot } from "../ams-slot.js";
@@ -1046,7 +1046,9 @@ export class BambuImplementation {
             const chamberTemperature = typeof ctcTemperature === "number" && Number.isInteger(ctcTemperature) && ctcTemperature >= 0 && ctcTemperature <= 0xffffffff
                 ? ctcTemperature & 0xffff
                 : data.chamber_temper || data.frame_temper || 0;
-            const model = reportedStatusOnlyName(data, serial) ?? resolveModelName(data);
+            const id = String(data.model_id ?? "").trim().toUpperCase();
+            const model = (Object.prototype.hasOwnProperty.call(MODEL_ID_TO_NAME, id) ? MODEL_ID_TO_NAME[id] : undefined)
+                ?? reportedStatusOnlyName(data, serial) ?? resolveModelName(data);
             // A status-only printer (the H3C) gets its tool rack, nozzles and rack AMS units decoded as Bambu Studio reads
             // them (src/printers/tool-rack.ts). Display only: never safety evidence. Other printers' status is unchanged.
             const toolRack = statusOnlyModel(model) === "h3c" ? decodeToolRack(data) : undefined;
@@ -2291,6 +2293,7 @@ export class BambuImplementation {
      * Read-only; no confirm gate. Default 8s timeout for cold-start latency.
      */
     cameraStreamStart(host, serial, token, options = {}) {
+        assertSupportedTarget(serial, options.bambuModel);
         const fps = cameraNumber(options.fps, 1, 0.2, 2, "fps");
         const idleTimeoutMs = cameraNumber(options.idleTimeoutMs, 30000, 5000, 120000, "idle_timeout_ms", true);
         const model = normalizeModel(options.bambuModel) ?? "";
@@ -2313,9 +2316,10 @@ export class BambuImplementation {
         return this.cameraStreams.get(JSON.stringify([host, serial]))?.frame({ ...options, sinceSeq, waitMs, minChange, maxWidth, maxBytes }) ?? { status: "stopped", seq: 0 };
     }
     cameraStreamStop(host, serial) { this.cameraStreams.stop(JSON.stringify([host, serial])); return { status: "stopped" }; }
-    async cameraSnapshot(host, _serial, token, options = {}) {
+    async cameraSnapshot(host, serial, token, options = {}) {
         const timeoutMs = options.timeoutMs ?? 8000;
-        const stream = this.cameraStreams.get(JSON.stringify([host, _serial]));
+        assertSupportedTarget(serial, options.bambuModel);
+        const stream = this.cameraStreams.get(JSON.stringify([host, serial]));
         if (stream && !stream.stopped) {
             const frame = await snapshotFrame(stream, timeoutMs, options.capturedAfter);
             if (frame.status !== "frame" || !frame.base64)

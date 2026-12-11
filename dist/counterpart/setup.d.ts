@@ -64,6 +64,7 @@ export type SetupFields = {
     };
     kinds: SetupKind[];
     model?: string;
+    statusOnlyModel?: string;
     slicer?: SlicerSetup;
 };
 /**
@@ -233,6 +234,9 @@ export declare const SETUP_FIELDS_OUTPUT_SCHEMA: {
             };
         };
         model: {
+            type: string;
+        };
+        statusOnlyModel: {
             type: string;
         };
         slicer: {

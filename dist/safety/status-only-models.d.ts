@@ -14,6 +14,8 @@ export declare function statusOnlyDisplayName(value: unknown): string | undefine
 export declare function statusOnlyDisplayNameFromSerial(serial: unknown): string | undefined;
 /** Use only to restrict actions and describe a configured printer. Never evidence for starting a job. */
 export declare function statusOnlyPrinterName(serial: unknown, model: unknown): string | undefined;
+/** A saved model or serial can restrict an operation, never authorize one. */
+export declare function assertSupportedTarget(serial: unknown, model?: unknown): void;
 /** The printer may send a model id, a name, or just a serial in a sparse report. */
 export declare function reportedStatusOnlyName(data: Record<string, any>, serial?: string): string | undefined;
 /** Whether a model id ("N10"), model name ("Bambu Lab H3C") or model value ("h3c") names a status-only printer. */

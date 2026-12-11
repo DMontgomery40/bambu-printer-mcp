@@ -349,3 +349,20 @@ test("a report merge restarts the progress only when a different job starts with
     assert.equal(mergeBambuReport(running, update).layer_num, 7, JSON.stringify(update));
   }
 });
+
+test("a returned P1S model id takes precedence over a stale status-only serial for display", async () => {
+  const printer = new BambuImplementation();
+  printer.getPrinter = async () => ({data: {gcode_state:"IDLE", model_id:"C12", model:"H3C", device:{holder:{stat:9}}}, publish:async()=>{}});
+  const status = await printer.getStatus("127.0.0.1", "32XTEST", "TEST_TOKEN");
+  assert.equal(status.model, "P1S");
+  assert.equal(status.toolRack, undefined);
+});
+
+test("a stale P1S camera setting never opens a camera on a status-only target", async () => {
+  const printer = new BambuImplementation();
+  const options = {bambuModel:"p1s", timeoutMs:50};
+  for (const serial of ["32XTEST","331TEST"]) {
+    assert.throws(() => printer.cameraStreamStart("127.0.0.1", serial, "TEST_TOKEN", options), /status only/i);
+    await assert.rejects(printer.cameraSnapshot("127.0.0.1", serial, "TEST_TOKEN", options), /status only/i);
+  }
+});

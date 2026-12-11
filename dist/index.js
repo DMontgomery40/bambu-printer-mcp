@@ -48,7 +48,7 @@ import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
 import { loadSafe3mfArchive } from "./safety/archive.js";
 import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, validatePrinterState } from "./safety/printer-state.js";
-import { isStatusOnlyModel, statusOnlyPrinterName, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
+import { assertSupportedTarget, isStatusOnlyModel, statusOnlyPrinterName, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
 import { isDualNozzleModel } from "./safety/limits.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safety/artifact.js";
 import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
@@ -135,6 +135,14 @@ const SERVER_INFO = {
     name: "bambu-printer-mcp",
     version: String(JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version),
 };
+// Reject known status-only targets before preparing a file, opening a transport
+// or choosing a native route. Stop and heater-off remain independent of identity.
+const BAMBU_WRITE_TOOLS = new Set([
+    "print_3mf", "upload_gcode", "start_print", "set_ams_slot", "pause_print", "resume_print",
+    "print_3mf_bambu_network", "print_collar_charm", "upload_file", "start_print_job", "delete_printer_file",
+    "clear_hms_errors", "set_print_speed", "set_airduct_mode", "reread_ams_rfid", "set_fan_speed",
+    "set_light", "skip_objects", "set_ams_drying", "x2d_native_control",
+]);
 /** Tools that declare an outputSchema: they always return structuredContent, and errors carry none. */
 const OUTPUT_SCHEMA_TOOLS = new Set([
     "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_examples",
@@ -3708,6 +3716,9 @@ class BambuPrinterMCPServer {
             const explicitTemplatePath = String(args?.template_3mf_path || DEFAULT_TEMPLATE_3MF_PATH);
             try {
                 let result;
+                if (BAMBU_WRITE_TOOLS.has(name) || (name === "set_temperature" && args?.temperature !== 0)) {
+                    assertSupportedTarget(bambuSerial, configuredModel);
+                }
                 switch (name) {
                     case "inspect_print_file": {
                         const allowed = new Set(["file_path", "bambu_model", "plate_index", "nozzle_diameters", "bed_type", "include_preview"]);
