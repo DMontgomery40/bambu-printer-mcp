@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Show the model label when a Bambu network announcement omits the printer’s name or repeats a firmware code such as C12. Keep distinct names like Workshop P1S.
+
 ## [1.1.118] – 2026-12-11
 
 - Fix Linux CAD setup when the data folder is under `/tmp`. The sandbox now prevents writes beside a job on either temporary filesystem. Python can still create temporary files inside the job.
