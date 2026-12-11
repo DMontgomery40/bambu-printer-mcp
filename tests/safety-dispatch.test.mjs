@@ -1635,3 +1635,13 @@ test("counterpart dispatch truth brackets the raw G-code transport", async (t) =
     else assert.equal(events.filter(event => event.action === "upload").length, 1);
   }
 });
+
+test("cancelling during FTPS never sends the print command", async t => {
+  const file = await fixture(t);
+  const { printer, events } = isolatedPrinter();
+  const controller = new AbortController();
+  printer.ftpUpload = async () => { controller.abort(); };
+  await assert.rejects(printer.print3mf(host, serial, token, { projectName: "cancel", filePath: file, bambuModel: "p1s", useAMS: false, signal: controller.signal }), { name: "AbortError" });
+  assert.equal(controller.signal.aborted, true);
+  assert.deepEqual(events.filter(({ action }) => action === "publish"), []);
+});

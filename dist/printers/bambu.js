@@ -1007,9 +1007,11 @@ export class BambuImplementation {
     }
     async refreshProgressReport(host, serial, token, cached) {
         try {
-            await requestStatusUpdate(await this.getPrinter(host, serial, token));
+            const printer = await this.getPrinter(host, serial, token);
+            await requestStatusUpdate(printer);
             const deadline = Date.now() + 2000;
             while (Date.now() < deadline) {
+                this.printerStore.assertCurrent(printer);
                 const latest = this.printerStore.getCachedReportWithTime(host, serial, token);
                 if (latest && latest.receivedAt > cached.receivedAt)
                     return latest;
@@ -1229,11 +1231,13 @@ export class BambuImplementation {
             }
         }
         let requirements = { ...inspection, amsMapping: baseMapping, useAMS: options.useAMS !== false };
+        options.signal?.throwIfAborted();
         const initialStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
             requirements = this.validateLoadedGcodeState(initialStatus, inspection);
         else
             validatePrinterState(initialStatus, requirements);
+        options.signal?.throwIfAborted();
         const preflight = await this.confirmPrintPreflight(serial, initialStatus, inspection);
         const confirmedStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
@@ -1242,6 +1246,7 @@ export class BambuImplementation {
             validatePrinterState(confirmedStatus, requirements);
         this.assertPrintPreflight(confirmedStatus, preflight);
         assertActive();
+        options.signal?.throwIfAborted();
         try {
             await this.ftpUpload(host, token, options.filePath, remoteUploadPath, options.onUploadProgress);
         }
@@ -1250,6 +1255,7 @@ export class BambuImplementation {
             throw new PrinterRefusal("printer-upload-failed", `The print file did not reach the printer (${error instanceof Error ? error.message : String(error)}). No print was started.${ftpsRefusalHint(error, model)}`);
         }
         // Uploads can be long. Recheck current state before the command is dispatched.
+        options.signal?.throwIfAborted();
         const dispatchStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
             requirements = this.validateLoadedGcodeState(dispatchStatus, inspection);
@@ -1258,6 +1264,7 @@ export class BambuImplementation {
         this.assertPrintPreflight(dispatchStatus, preflight);
         const printer = await this.getPrinter(host, serial, token);
         assertActive();
+        options.signal?.throwIfAborted();
         if (legacyContainer) {
             const watcher = this.watchDispatch(printer, host, serial, token, dispatchStatus, assertActive);
             this.recordFlightDispatch(host, serial, remoteProjectPath, requirements, resumeFile);
@@ -1601,7 +1608,7 @@ export class BambuImplementation {
             // Bind the physical inspection to the job observed before asking the
             // person. Identical error codes alone cannot identify a different job.
             const confirmedJob = printJobIdentity(initialStatus.raw);
-            const sameJob = (status) => status.model === initialStatus.model && status.serial === initialStatus.serial &&
+            const sameJob = (status) => status.model === initialStatus.model && status.observedSerial === initialStatus.observedSerial &&
                 printJobIdentity(status.raw) === confirmedJob;
             const jobName = initialStatus.raw.subtask_name || initialStatus.raw.gcode_file;
             await this.confirmHardwareAction(`Clear reported hardware errors on ${serial}: ${codes.map(describeHmsKey).join(", ") || "no active codes"}?${jobName ? ` Current job: ${String(jobName)}.` : ""} Inspect the printer and resolve the physical cause first. Confirm only after correcting the fault.`, true);
@@ -1998,7 +2005,7 @@ export class BambuImplementation {
             ...(missingDirectories.length > 0 ? { missingDirectories } : {}),
         };
     }
-    async uploadFile(host, serial, token, filePath, filename, print, bambuModel, upload) {
+    async uploadFile(host, serial, token, filePath, filename, print, bambuModel, upload, signal) {
         const remotePath = normalizedRemotePath(filename);
         if (!print) {
             const sourceExtension = path.extname(filePath).toLowerCase();
@@ -2072,9 +2079,9 @@ export class BambuImplementation {
         if (!remotePath.toLowerCase().endsWith(".gcode") || !filePath.toLowerCase().endsWith(".gcode")) {
             throw new Error("Automatic print after upload requires .gcode. Use print_3mf for inspected .3mf project prints.");
         }
-        return withPrinterOperation(host, serial, assertActive => withPrintSnapshot(filePath, snapshot => this.printRawPrepared(host, serial, token, snapshot, remotePath, bambuModel, assertActive)));
+        return withPrinterOperation(host, serial, assertActive => withPrintSnapshot(filePath, snapshot => this.printRawPrepared(host, serial, token, snapshot, remotePath, bambuModel, assertActive, signal)));
     }
-    async printRawPrepared(host, serial, token, filePath, filename, bambuModel, assertActive) {
+    async printRawPrepared(host, serial, token, filePath, filename, bambuModel, assertActive, signal) {
         const model = normalizeModel(bambuModel);
         if (!model)
             throw new Error("A supported bambuModel is required before printing.");
@@ -2082,13 +2089,16 @@ export class BambuImplementation {
         if (inspection.selectsAms)
             throw new Error("Raw G-code with AMS selection requires a .3mf project export with verified physical slot mappings.");
         const resumeFile = await checkedFile(inspection, filePath);
+        signal?.throwIfAborted();
         const initialStatus = await this.getSafetyStatus(host, serial, token);
         let requirements = this.validateLoadedGcodeState(initialStatus, inspection);
+        signal?.throwIfAborted();
         const preflight = await this.confirmPrintPreflight(serial, initialStatus, inspection);
         const confirmedStatus = await this.getSafetyStatus(host, serial, token);
         requirements = this.validateLoadedGcodeState(confirmedStatus, inspection);
         this.assertPrintPreflight(confirmedStatus, preflight);
         assertActive();
+        signal?.throwIfAborted();
         const remotePath = path.posix.join(path.posix.dirname(filename), uniquePrintName(filename));
         try {
             await this.ftpUpload(host, token, filePath, `/${remotePath}`);
@@ -2103,11 +2113,13 @@ export class BambuImplementation {
             }
             throw error;
         }
+        signal?.throwIfAborted();
         const dispatchStatus = await this.getSafetyStatus(host, serial, token);
         requirements = this.validateLoadedGcodeState(dispatchStatus, inspection);
         this.assertPrintPreflight(dispatchStatus, preflight);
         const printer = await this.getPrinter(host, serial, token);
         assertActive();
+        signal?.throwIfAborted();
         const watcher = this.watchDispatch(printer, host, serial, token, dispatchStatus, assertActive);
         this.recordFlightDispatch(host, serial, remotePath, requirements, resumeFile);
         markPrintCommandSent();
@@ -2212,7 +2224,7 @@ export class BambuImplementation {
             },
         };
     }
-    async startJob(host, serial, token, filename, bambuModel) {
+    async startJob(host, serial, token, filename, bambuModel, signal) {
         assertDirectPrintSupported(bambuModel, serial);
         if (!normalizeModel(bambuModel))
             throw new Error("A supported bambuModel is required before printing.");
@@ -2227,7 +2239,7 @@ export class BambuImplementation {
                 await this.ftpDownload(host, token, remotePath, localPath);
                 // Send a unique copy of the downloaded, inspected bytes. Starting the
                 // original remote name would allow it to change after inspection.
-                return await withPrintSnapshot(localPath, snapshot => this.printRawPrepared(host, serial, token, snapshot, remotePath, bambuModel, assertActive));
+                return await withPrintSnapshot(localPath, snapshot => this.printRawPrepared(host, serial, token, snapshot, remotePath, bambuModel, assertActive, signal));
             }
             finally {
                 await fs.rm(directory, { recursive: true, force: true });

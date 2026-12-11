@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
 import { BambuImplementation, TolerantBambuClient as Client } from "../dist/printers/bambu.js";
 
@@ -66,7 +67,6 @@ test("shutdown releases in-flight callers and a late handshake cannot revive the
 });
 
 test("a socket close alone retires the session even when MQTT never sends a disconnect packet", async t => {
-  const { EventEmitter } = await import("node:events");
   const { connect, closed } = fixture(t);
   t.mock.method(Client.prototype, "connect", async function () { this.mqttClient = new EventEmitter(); });
   const first = await connect();
@@ -87,6 +87,7 @@ test("a stuck handshake has a deadline and cannot keep the next request waiting"
   let count = 0;
   t.mock.method(Client.prototype, "connect", async function () {
     if (count++ === 0) {
+      this.mqttClient = new EventEmitter();
       began();
       await new Promise(() => {});
     }
@@ -138,7 +139,6 @@ test("an interrupted status request cannot return a retired client's cached job 
 
 // Use the dependency's actual report parser, faking only the MQTT transport.
 async function subscribeFixture(t) {
-  const { EventEmitter } = await import("node:events");
   const { impl, connect, closed } = fixture(t);
   let subscribed;
   const waiting = new Promise(resolve => { subscribed = resolve; });
@@ -180,7 +180,6 @@ test("one accepted subscription delivers each report once and isolates malformed
 });
 
 test("a silent socket close fails an in-flight fresh status read and releases its listeners", async t => {
-  const { EventEmitter } = await import("node:events");
   const { readFreshPrinterStatus } = await import("../dist/safety/printer-state.js");
   const { connect } = fixture(t);
   t.mock.method(Client.prototype, "connect", async function () { this.mqttClient = new EventEmitter(); });
@@ -192,4 +191,16 @@ test("a silent socket close fails an in-flight fresh status read and releases it
   await assert.rejects(result, /disconnected/i);
   assert.equal(printer.listenerCount("rawMessage"), before);
   assert.notEqual(await connect(), printer);
+});
+
+test("shutdown does not call disconnect on a handshake that never allocated a socket", async t => {
+  const { connect, impl, closed } = fixture(t);
+  let started;
+  const entering = new Promise(resolve => { started = resolve; });
+  t.mock.method(Client.prototype, "connect", () => { started(); return new Promise(() => {}); });
+  const opening = assert.rejects(connect(), /closed/);
+  await entering;
+  await impl.disconnectAll();
+  await opening;
+  assert.deepEqual(closed, []);
 });

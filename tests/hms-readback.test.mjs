@@ -9,14 +9,14 @@ const clump = { attr: 0x03001a00, code: 0x00020001 };
 const hmsKey = "hms:" + clump.attr + ":" + clump.code;
 const printKey = "print_error:" + 0x03008014;
 
-async function clear(after, native = false) {
+async function clear(after, native = false, readSerial = serial) {
   const printer = new BambuImplementation(async () => true);
   let sent = 0;
   printer.getSafetyStatus = async () => {
     if (sent && after instanceof Error) throw after;
     const raw = { gcode_state: "FAILED", print_type: "idle", task_id: "1", subtask_name: "bracket",
       print_error: 0x03008014, hms: [clump], ...(sent ? after : {}) };
-    return { connected: true, serial, model: "a1mini", raw };
+    return { connected: true, serial, observedSerial: sent ? readSerial : serial, model: "a1mini", raw };
   };
   printer.getPrinter = async () => ({ publish: async message => {
     assert.equal(message.print.command, "clean_print_error");
@@ -55,4 +55,10 @@ for (const [label, after] of [
   assert.equal(result.status, "unconfirmed");
   assert.deepEqual(result.cleared_codes, []);
   assert.equal(result.remaining_codes, undefined);
+});
+
+test("a readback which lost the observed printer identity cannot confirm a clear", async () => {
+  const result = await clear({ print_error: 0, hms: [] }, false, null);
+  assert.equal(result.status, "unconfirmed");
+  assert.deepEqual(result.cleared_codes, []);
 });

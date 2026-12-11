@@ -3296,7 +3296,7 @@ class BambuPrinterMCPServer {
           },
           {
             name: "delete_printer_file",
-            description: "Delete a file from the Bambu Lab printer's SD card via FTPS. Destructive: requires confirm:true. Restricted to cache/, timelapse/, and logs/ directories, plus top-level files on H2, A1 and A1 mini. Path traversal segments (..) are rejected.",
+            description: "Delete a file from the Bambu Lab printer's SD card via FTPS. Destructive: requires confirm:true. Restricted to cache/, timelapse/, and logs/ directories, plus top-level files on H2 (except X2D), A1 and A1 mini. Path traversal segments (..) are rejected.",
             inputSchema: {
               type: "object",
               properties: {
@@ -4481,7 +4481,7 @@ class BambuPrinterMCPServer {
               result = await this.bambu.uploadFile(
                 host, bambuSerial, bambuToken,
                 String(args.file_path), String(args.filename),
-                print, uploadModel
+                print, uploadModel, undefined, extra.signal
               );
             }
             break;
@@ -4494,7 +4494,7 @@ class BambuPrinterMCPServer {
             }
             const startModel = await this.resolveBambuModel(args?.bambu_model as string | undefined);
             assertDirectPrintSupported(startModel, bambuSerial);
-            result = await this.bambu.startJob(host, bambuSerial, bambuToken, String(args.filename), startModel);
+            result = await this.bambu.startJob(host, bambuSerial, bambuToken, String(args.filename), startModel, extra.signal);
             break;
           }
 
@@ -5181,6 +5181,7 @@ class BambuPrinterMCPServer {
                 ...(pauseLayers ? { pauseAtLayers: pauseLayers, slicePlate: plateIndex + 1 } : {}),
               };
               if (!explicitSlicerProfile) {
+                extra.signal.throwIfAborted();
                 try {
                   const liveFilaments = await this.getResolvedPrinterFilamentInventory(
                     host,
@@ -5307,6 +5308,7 @@ class BambuPrinterMCPServer {
               bedType: printBedType,
               ...callerPrintOptions(args),
               timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : undefined,
+              signal: extra.signal,
               onUploadProgress: reportUpload,
             });
             // Report what the printer did, not merely that a command was published.
@@ -5375,6 +5377,7 @@ class BambuPrinterMCPServer {
               bedType: printBedType,
               ...callerPrintOptions(args),
               timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : false,
+              signal: extra.signal,
               onUploadProgress: reportUpload,
             });
 

@@ -23,6 +23,7 @@ export declare function assertDirectPrintSupported(model: string | undefined, se
 interface BambuPrintOptionsInternal {
     /** Bytes sent to the printer so far over FTPS, and the file's size (LAN route). */
     onUploadProgress?: (sent: number, total: number) => void;
+    signal?: AbortSignal;
     projectName: string;
     filePath: string;
     bambuModel?: string;
@@ -250,7 +251,7 @@ export declare class BambuImplementation {
         files: string[];
         directories: Record<string, string[]>;
     }>;
-    uploadFile(host: string, serial: string, token: string, filePath: string, filename: string, print: boolean, bambuModel?: string, upload?: (snapshot: string, destination: string, assertActive: () => void) => Promise<void>): Promise<{
+    uploadFile(host: string, serial: string, token: string, filePath: string, filename: string, print: boolean, bambuModel?: string, upload?: (snapshot: string, destination: string, assertActive: () => void) => Promise<void>, signal?: AbortSignal): Promise<{
         status: string;
         uploaded: boolean;
         remotePath: string;
@@ -273,7 +274,7 @@ export declare class BambuImplementation {
      * command; PREPARE/SLICING/RUNNING means it started. Attach before publishing.
      */
     private watchDispatch;
-    startJob(host: string, serial: string, token: string, filename: string, bambuModel?: string): Promise<{
+    startJob(host: string, serial: string, token: string, filename: string, bambuModel?: string, signal?: AbortSignal): Promise<{
         status: string;
         uploaded: boolean;
         printRequested: boolean;
