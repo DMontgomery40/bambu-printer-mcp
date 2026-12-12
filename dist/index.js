@@ -638,16 +638,18 @@ function resolveFilamentProfileCandidates(trayInfoIdx, bambuModel, nozzleDiamete
         candidateNames.push(`${bareName} @BBL ${modelCode}`);
     }
     candidateNames.push(bareName, baseName);
-    let hasInstantiableMatch = false;
+    // A filename may fill missing compatibility metadata. It cannot override an
+    // explicit model/nozzle list, an unrelated filament ID or an abstract base.
+    const byId = index.entriesByFilamentId.get(normalizedId) ?? [];
     for (const [candidateIndex, candidateName] of candidateNames.entries()) {
         const candidateEntry = index.byName.get(candidateName);
         if (!candidateEntry || resolvedPaths.includes(candidateEntry.filePath))
             continue;
-        if (!candidateEntry.instantiable && hasInstantiableMatch)
+        if (!candidateEntry.instantiable || !byId.includes(candidateEntry))
+            continue;
+        if (normalizedModel && candidateEntry.compatiblePrinters.length)
             continue;
         resolvedPaths.push(candidateEntry.filePath);
-        if (candidateEntry.instantiable)
-            hasInstantiableMatch = true;
         if (resolution === "unresolved") {
             if (candidateIndex === 0 && modelCode && normalizedNozzle) {
                 resolution = "exact-model-nozzle";
@@ -925,6 +927,16 @@ function parseFilamentColours(value) {
     if (colours.length === 0)
         throw new Error("filament_colours must list at least one colour.");
     return colours;
+}
+/** Never let a saved model follow a different printer or treat an inferred monitor as bad input. */
+function optionalBambuModelHint(value, serial, configured) {
+    if (value !== undefined && typeof value !== "string")
+        throw new Error("bambu_model must be a string.");
+    const name = statusOnlyPrinterName(serial, configured);
+    if (name)
+        throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
+    const requested = (value?.trim() || configured || "").trim().toLowerCase();
+    return requested ? validateBambuModel(requested) : undefined;
 }
 function validateBambuModel(model) {
     const normalized = model.trim().toLowerCase();
@@ -2042,19 +2054,20 @@ class BambuPrinterMCPServer {
                 throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
             const model = freshSpools ? checkedSpoolModel(status, bambuModel) : bambuModel;
             const inventory = normalizePrinterFilamentInventory(status, model, nozzleDiameter);
-            if (freshSpools)
-                inventory.trays.push(...externalSpools(status, model, nozzleDiameter));
-            return { status, inventory };
+            return { status, inventory, model };
         };
-        const { status, inventory } = await read();
+        let { status, inventory, model } = await read();
         // The first MQTT push from an idle printer is sparse (model/modules
         // only). AMS data arrives on a second push a short while later. If
         // we have a live connection but no loaded trays, wait for the follow-
         // up push and retry.
         if (inventory.trays.length === 0 && status.connected) {
             await new Promise((r) => setTimeout(r, 1500));
-            return (await read()).inventory;
+            ({ status, inventory, model } = await read());
         }
+        // Even an empty external slot can precede the AMS report.
+        if (freshSpools)
+            inventory.trays.push(...externalSpools(status, model, nozzleDiameter));
         return inventory;
     }
     /**
@@ -3806,8 +3819,7 @@ class BambuPrinterMCPServer {
                         result = await this.bambu.getStatus(host, bambuSerial, bambuToken);
                         break;
                     case "get_printer_filaments": {
-                        const requestedModel = (String(args?.bambu_model ?? configuredModel ?? "")).trim().toLowerCase();
-                        const normalizedModel = requestedModel ? validateBambuModel(requestedModel) : undefined;
+                        const normalizedModel = optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel);
                         const nozzleDiam = String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER);
                         result = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, normalizedModel, nozzleDiam);
                         break;
@@ -3816,8 +3828,7 @@ class BambuPrinterMCPServer {
                         if (!args?.three_mf_path) {
                             throw new Error("Missing required parameter: three_mf_path");
                         }
-                        const requestedModel = (String(args?.bambu_model ?? configuredModel ?? "")).trim().toLowerCase();
-                        const normalizedModel = requestedModel ? validateBambuModel(requestedModel) : undefined;
+                        const normalizedModel = optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel);
                         const nozzleDiam = String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER);
                         const requirements = await analyze3MFAmsRequirements(String(args.three_mf_path), args?.plate_index !== undefined ? Number(args.plate_index) : 0);
                         const inventory = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, normalizedModel, nozzleDiam);
@@ -4795,8 +4806,7 @@ class BambuPrinterMCPServer {
                     case "counterpart_propose_filaments": {
                         if (args?.single !== undefined)
                             readSingleSpoolRequest(args);
-                        const requestedModel = (String(args?.bambu_model ?? configuredModel ?? "")).trim().toLowerCase();
-                        const normalizedModel = requestedModel ? validateBambuModel(requestedModel) : undefined;
+                        const normalizedModel = optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel);
                         const inventory = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, normalizedModel, String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER), args?.single !== undefined);
                         const trays = inventory.trays.flatMap(tray => {
                             const colour = normalizeRgbColor(tray.tray_color);
@@ -4808,7 +4818,7 @@ class BambuPrinterMCPServer {
                                     material: tray.tray_type, filamentId: tray.tray_info_idx ?? "", feed: slot >= 254 ? "external" : "ams", sliceable: Boolean(tray.resolved_profile_path),
                                     ...(tray.resolved_profile_path ? { profile: tray.resolved_profile_path } : {}) }];
                         });
-                        result = proposeFilaments({ trays, single: args?.single, currentSlot: inventory.current_slot ?? undefined, filaments: Array.isArray(args?.filaments) ? args.filaments : [],
+                        result = proposeFilaments({ trays, single: args?.single, currentSlot: inventory.current_source === "external" ? 254 : inventory.current_slot ?? undefined, filaments: Array.isArray(args?.filaments) ? args.filaments : [],
                             ...(Array.isArray(args?.painted) ? { painted: args.painted } : {}), ...(Array.isArray(args?.chosen) ? { chosen: args.chosen } : {}),
                             sliced: args?.sliced === true, names: colourNames() });
                         break;

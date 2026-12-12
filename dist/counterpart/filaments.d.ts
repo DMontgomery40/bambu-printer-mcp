@@ -1,4 +1,4 @@
-import { type SingleDecision } from "./single-spool.js";
+import { type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
 /** One loaded spool as a client shows it. `feed` groups the spools that can feed one print together. */
 export type ProposalTray = {
@@ -94,13 +94,7 @@ export declare function loadColourNames(filamentProfileDir: string | undefined):
 export declare function bambuTrayLabel(amsId: number, trayId: number): string;
 /** A spool's name: its colour name (when Bambu names it) and product ("Sunflower Yellow PLA Basic"), else the product. */
 export declare function spoolName(product: string, colourName: string | undefined): string;
-export declare function proposeFilaments(input: {
-    single?: unknown;
-    currentSlot?: number;
-    fixedFeed?: {
-        material?: string;
-        profile?: string;
-    };
+export declare function proposeFilaments(input: SingleSpoolContext & {
     trays: ProposalTray[];
     filaments: ProposalFilament[];
     painted?: PaintedFilament[];

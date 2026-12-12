@@ -72,6 +72,7 @@ export declare const FDM_SLICING_PROMPT: {
 /** Names for a design pass, even when the printer is offline. Attach the core
  * prompts once. Workers can fetch the longer, task-specific topics as needed. */
 export declare function designPrompts(cad: boolean): {
+    onDemandTool: string;
     onDemand: {
         name: string;
         when: string;
@@ -95,6 +96,10 @@ export declare const DESIGN_PROMPTS_SCHEMA: {
             readonly type: "string";
             readonly minLength: 1;
         };
+        readonly onDemandTool: {
+            readonly type: "string";
+            readonly minLength: 1;
+        };
         readonly onDemand: {
             readonly type: "array";
             readonly items: {
@@ -113,6 +118,6 @@ export declare const DESIGN_PROMPTS_SCHEMA: {
             };
         };
     };
-    readonly required: readonly ["design", "slicing", "onDemand"];
+    readonly required: readonly ["design", "slicing", "onDemandTool", "onDemand"];
 };
 export declare const SERVER_INSTRUCTIONS: string;

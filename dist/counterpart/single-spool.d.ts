@@ -99,19 +99,22 @@ export declare const SINGLE_OUTPUT: {
     };
     readonly required: readonly ["reason", "note", "needsChoice"];
 };
-type SingleInput = {
+export type SingleSpoolContext = {
     single?: unknown;
-    trays: ProposalTray[];
     currentSlot?: number;
+    /** Fixed feeds have no selectable tray. They can still report a profile and colour. */
+    fixedFeeds?: {
+        material?: string;
+        profile?: string;
+        color?: string;
+    }[];
+};
+type SingleInput = SingleSpoolContext & {
+    trays: ProposalTray[];
     filaments: ProposalFilament[];
     painted?: PaintedFilament[];
     chosen?: ChosenSpool[];
     sliced?: boolean;
-    /** A printer with one fixed feed may report a material but no colour. */
-    fixedFeeds?: {
-        material?: string;
-        profile?: string;
-    }[];
 };
 /** The low-level MCP transport does not enforce JSON Schema. Check the raw fields
  * before normalizing legacy arguments or looking up a printer. */

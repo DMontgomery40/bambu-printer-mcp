@@ -43,7 +43,7 @@ const material = (value) => value?.trim().toUpperCase();
 const rgb = (value) => value.slice(0, 7).toUpperCase();
 export function proposeSingleSpool(input, contract) {
     const { preferredMaterial, material: required, slot, feed } = readSingleSpoolRequest(input);
-    const trays = input.trays.filter(t => t.sliceable && t.profile);
+    const trays = input.fixedFeeds ? [] : input.trays.filter(t => t.sliceable && t.profile);
     const chosen = input.chosen?.[0];
     const eligible = (tray) => (!feed || feed === tray.feed) && (!required || material(tray.material) === material(required));
     const available = trays.filter(eligible);
@@ -62,15 +62,18 @@ export function proposeSingleSpool(input, contract) {
         if (chosen || slot !== undefined || feed === "ams")
             return stop("spool-changed", "This printer has a single fixed feed. Check the loaded material.");
         const actual = fixed?.material?.trim();
+        if (required && !actual)
+            return stop("material-unverified", "The printer cannot verify the requested material. Check the loaded spool.");
         if (required && actual && material(required) !== material(actual))
             return stop("material-not-loaded", `The printer reports ${actual}. Check the loaded spool before choosing ${required}.`);
         if (actual && fixed?.profile)
             return { ...base, problems: [], single: {
                     reason: "current", note: `The printer reports ${actual}.`, needsChoice: false, selection: { material: actual }, profile: fixed.profile,
+                    ...(fixed.color ? { colour: fixed.color } : {}),
                 } };
-        if (preferredMaterial && material(required ?? actual ?? preferredMaterial) === material(preferredMaterial))
+        if (!actual && preferredMaterial)
             return { ...base, problems: [], single: { reason: "configured", note: "Using the configured material. The loaded spool could not be verified.",
-                    needsChoice: false, selection: { material: preferredMaterial } } };
+                    needsChoice: false, selection: { material: preferredMaterial.trim() }, ...(fixed?.profile ? { profile: fixed.profile } : {}) } };
         return stop("no-profile", "No matching slicing profile is available for this material. Check the configured material.");
     }
     if (new Set(input.trays.map(t => t.slot)).size !== input.trays.length)

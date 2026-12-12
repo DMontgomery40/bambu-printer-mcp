@@ -118,6 +118,10 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
                     readonly type: "string";
                     readonly minLength: 1;
                 };
+                readonly onDemandTool: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
                 readonly onDemand: {
                     readonly type: "array";
                     readonly items: {
@@ -136,7 +140,7 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
                     };
                 };
             };
-            readonly required: readonly ["design", "slicing", "onDemand"];
+            readonly required: readonly ["design", "slicing", "onDemandTool", "onDemand"];
         };
         server: {
             type: string;
