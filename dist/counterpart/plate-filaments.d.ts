@@ -8,10 +8,10 @@
  *   3dmodel.model build is skipped, PartPlate.cpp:1321):
  *   - each volume's ModelVolume::get_extruders (src/libslic3r/Model.cpp:3357-3412): negative parts, support blockers
  *     and enforcers print nothing; the volume's painted states (mmu_segmentation, `paint_color`); the volume's own
- *     extruder (ModelVolume::extruder_id, Model.cpp:3295-3306: the part's, else the object's, else 1) unless paint
- *     covers every facet of a model part; and the volume's wall/solid/sparse infill filaments, else the object's;
+ *     extruder after import (bbs_3mf.cpp:2363-2387 discards a lone volume's extruder), unless paint covers
+ *     every facet of a model part or all three features use other filaments;
  *   - the object's layer-range extruders (Metadata/layer_config_ranges.xml, by 1-based model object index);
- *   - the object's feature filaments when separate_filaments_for_features is on;
+ *   - the slicer resolves wall, solid and sparse infill individually, even with separate_filaments_for_features off;
  *   - the support and support-interface filaments when the object (or the project) prints support or a raft;
  *   - the plate's tool changes (Metadata/custom_gcode_per_layer.xml, CustomGCode::ToolChange = 2,
  *     PartPlate.cpp:1263-1274).
@@ -94,6 +94,10 @@ export interface PlateLayout {
     /** The file has no plate metadata: this one plate holds every build item. */
     allItems?: boolean;
 }
+export declare function studioSettings(zip: JSZip, model: string): Promise<{
+    config: Record<string, unknown>;
+    studioProject: boolean;
+}>;
 /**
  * The filaments each plate prints with, keyed by plate number. `settings` is model_settings.config, `model` the root
  * 3D/3dmodel.model text.
