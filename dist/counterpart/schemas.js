@@ -1,3 +1,4 @@
+import { DESIGN_PROMPTS_SCHEMA } from "../design-guidance.js";
 import { PHYSICAL_EVIDENCE_SCHEMA } from "./physical-evidence.js";
 /**
  * The Counterpart tool contract (counterpart/1): output schemas shared by the
@@ -18,6 +19,7 @@ export const PRINTER_INFO_OUTPUT_SCHEMA = {
     type: "object",
     properties: {
         contract: { type: "string", const: COUNTERPART_CONTRACT },
+        designPrompts: DESIGN_PROMPTS_SCHEMA,
         server: {
             type: "object",
             properties: { name: { type: "string" }, version: { type: "string" } },

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.119] – 2026-12-11
+
+- Tell the design worker which prompts to load, including when to ask for guidance on fits and flexible parts. This works offline.
+- Show which spool is proposed and which one was selected for a single-colour model. The printer service checks a saved choice against a new report, including the slot, colour, material and filament ID. A changed spool requires a new choice.
+- Wait for the AMS when an empty external slot arrives first. Treat a single external spool as slot 254 even when X1C reports it as 255. Keep the two slots separate on dual-nozzle printers. Exclude abstract or incompatible profiles from the choices.
+- Show the model label when a Bambu network announcement omits the printer’s name or repeats a firmware code such as C12. Keep distinct names like Workshop P1S.
+- Validation uses simulated printer reports and local Bambu Studio slices of black PLA and teal PETG through both MCPs. No print was sent.
+
 ## [1.1.118] – 2026-12-11
 
 - Fix Linux CAD setup when the data folder is under `/tmp`. The sandbox now prevents writes beside a job on either temporary filesystem. Python can still create temporary files inside the job.

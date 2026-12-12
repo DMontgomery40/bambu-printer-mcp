@@ -5,6 +5,7 @@
  * renders the result instead of re-deriving it. Pure: the server supplies the live trays.
  */
 import fs from "node:fs";
+import { proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT } from "./single-spool.js";
 import path from "node:path";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
 /** A colour this close (OKLab) to the asked-for one is the same colour to a person. */
@@ -129,6 +130,8 @@ export function spoolName(product, colourName) {
 }
 const partName = (filament) => filament.name?.trim() || `Part ${filament.index}`;
 export function proposeFilaments(input) {
+    if (input.single !== undefined)
+        return proposeSingleSpool(input, COUNTERPART_CONTRACT);
     const names = input.names ?? NO_COLOUR_NAMES;
     const sliced = !!input.sliced;
     const live = input.trays;
@@ -237,6 +240,7 @@ export function proposeFilaments(input) {
 }
 const colour = { type: "string", pattern: "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$" };
 export const PROPOSE_FILAMENTS_INPUT_PROPERTIES = {
+    single: SINGLE_INPUT,
     filaments: {
         type: "array", maxItems: 64,
         description: "The model's filaments a person sees, in project order: 1-based index, part name, the colour it belongs in and its material when known.",
@@ -258,6 +262,7 @@ export const PROPOSE_FILAMENTS_OUTPUT_SCHEMA = {
     type: "object",
     properties: {
         contract: { type: "string", const: COUNTERPART_CONTRACT },
+        single: SINGLE_OUTPUT,
         trays: { type: "array", items: { type: "object", properties: {
                     slot: { type: "integer" }, label: { type: "string" }, name: { type: "string" }, colour: { type: "string" }, material: { type: "string" },
                     filamentId: { type: "string" }, feed: { type: "string" }, sliceable: { type: "boolean" }, profile: { type: "string" },

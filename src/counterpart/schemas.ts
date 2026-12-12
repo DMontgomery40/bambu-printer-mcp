@@ -1,3 +1,4 @@
+import { DESIGN_PROMPTS_SCHEMA, type designPrompts } from "../design-guidance.js";
 import {PHYSICAL_EVIDENCE_SCHEMA,type PhysicalEvidence} from "./physical-evidence.js";
 /**
  * The Counterpart tool contract (counterpart/1): output schemas shared by the
@@ -28,6 +29,7 @@ export type PrintProgress = {
 export type PrinterInfo = {
   contract: typeof COUNTERPART_CONTRACT;
   server: { name: string; version: string };
+  designPrompts: ReturnType<typeof designPrompts>;
   /** displayName: the model with its maker ("Bambu Lab P1S"), shown as given; absent when the model is unknown. */
   printer: { kind: typeof PRINTER_KINDS[number]; model?: string; displayName?: string; serial?: string; host: string; name?: string };
   capabilities: {
@@ -56,6 +58,7 @@ export const PRINTER_INFO_OUTPUT_SCHEMA = {
   type: "object" as const,
   properties: {
     contract: { type: "string", const: COUNTERPART_CONTRACT },
+    designPrompts: DESIGN_PROMPTS_SCHEMA,
     server: {
       type: "object",
       properties: { name: { type: "string" }, version: { type: "string" } },

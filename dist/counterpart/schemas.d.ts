@@ -1,3 +1,4 @@
+import { type designPrompts } from "../design-guidance.js";
 import { type PhysicalEvidence } from "./physical-evidence.js";
 /**
  * The Counterpart tool contract (counterpart/1): output schemas shared by the
@@ -54,6 +55,7 @@ export type PrinterInfo = {
         name: string;
         version: string;
     };
+    designPrompts: ReturnType<typeof designPrompts>;
     /** displayName: the model with its maker ("Bambu Lab P1S"), shown as given; absent when the model is unknown. */
     printer: {
         kind: typeof PRINTER_KINDS[number];
@@ -100,6 +102,45 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
         contract: {
             type: string;
             const: string;
+        };
+        designPrompts: {
+            readonly type: "object";
+            readonly properties: {
+                readonly design: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly slicing: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly cad: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly onDemandTool: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
+                readonly onDemand: {
+                    readonly type: "array";
+                    readonly items: {
+                        readonly type: "object";
+                        readonly properties: {
+                            readonly name: {
+                                readonly type: "string";
+                                readonly minLength: 1;
+                            };
+                            readonly when: {
+                                readonly type: "string";
+                                readonly minLength: 1;
+                            };
+                        };
+                        readonly required: readonly ["name", "when"];
+                    };
+                };
+            };
+            readonly required: readonly ["design", "slicing", "onDemandTool", "onDemand"];
         };
         server: {
             type: string;

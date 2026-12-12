@@ -1,3 +1,4 @@
+import { designPrompts } from "../design-guidance.js";
 import {CAD_CAPABILITY,cadEnabled} from "../cad/contracts.js";
 /** counterpart_printer_info for Bambu printers (PRD §8.4). Pure: no printer traffic. */
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "../printers/camera-models.js";
@@ -33,6 +34,7 @@ export function bambuPrinterInfo(options: { server: { name: string; version: str
   return {
     contract: COUNTERPART_CONTRACT,
     server: options.server,
+    designPrompts: designPrompts(cadEnabled()),
     printer: {
       kind: "bambu",
       ...(named || model ? { model: named ?? model?.toUpperCase() } : {}),
