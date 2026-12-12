@@ -50,7 +50,7 @@ import { loadSafe3mfArchive } from "./safety/archive.js";
 import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, validatePrinterState } from "./safety/printer-state.js";
 import { checkedSpoolModel, readSingleSpoolRequest } from "./counterpart/single-spool.js";
 import { assertSupportedTarget, isStatusOnlyModel, statusOnlyPrinterName, statusOnlyModelValueMessage } from "./safety/status-only-models.js";
-import { isDualNozzleModel } from "./safety/limits.js";
+import { isDualNozzleModel, normalizeModel } from "./safety/limits.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safety/artifact.js";
 import { detectProfilesRoot, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
 import { materializeOrcaProfilesRoot } from "./slicer/orca-profile-cache.js";
@@ -712,20 +712,23 @@ function trayEntry(tray, ids, bambuModel, nozzleDiameter) {
     };
 }
 /**
- * The external spool(s) the printer reports: vir_slot entries 254/255 on
- * dual-nozzle printers, else vt_tray as 254. A spool is loaded once the printer
+ * Dual nozzles have distinct external slots 254 and 255. A single nozzle uses
+ * mapping 254 for either report format. A spool is loaded once the printer
  * knows its type (tray_type), as Bambu Studio shows it.
  */
 function externalSpools(status, bambuModel, nozzleDiameter) {
     const raw = status?.raw ?? status ?? {};
     const virtual = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
+    const dual = isDualNozzleModel(normalizeModel(status?.model) ?? bambuModel);
+    // X1C 01.12 can label its only virtual spool 255 even though tray_now and
+    // print_3mf both use 254. Never borrow a legacy tray for a missing nozzle.
+    if (!dual && virtual.length > 1)
+        return [];
     const spools = virtual
         .filter((slot) => [254, 255].includes(Number(slot?.id)))
-        .map((slot) => ({ slot: Number(slot.id), tray: slot }));
-    if (!spools.length && raw?.vt_tray && typeof raw.vt_tray === "object")
+        .map((slot) => ({ slot: dual ? Number(slot.id) : 254, tray: slot }));
+    if (!dual && !virtual.length && raw?.vt_tray && typeof raw.vt_tray === "object")
         spools.push({ slot: 254, tray: raw.vt_tray });
-    // vir_slot is the dual-nozzle report; a single-nozzle printer reports vt_tray.
-    const dual = virtual.length > 0;
     return spools.map(({ slot, tray }) => {
         const known = typeof tray?.tray_type === "string" && tray.tray_type.trim() !== "";
         // Dual-nozzle printers: 255 feeds the right (main) nozzle and 254 the left.

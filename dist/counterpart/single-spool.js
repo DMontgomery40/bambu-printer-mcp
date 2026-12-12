@@ -1,6 +1,6 @@
 /** One unsliced model with one material. The full identity of a choice travels back in
  * chosen[0]. A slot by itself is useful for a new request, never proof of a prior spool. */
-import { normalizeModel } from "../safety/limits.js";
+import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 const reasons = ["current", "preferred-material", "first-loaded", "requested-material", "chosen", "external", "configured", "choose"];
 export const SINGLE_INPUT = {
     type: "object", additionalProperties: false,
@@ -71,9 +71,9 @@ export function proposeSingleSpool(input, contract) {
                     reason: "current", note: `The printer reports ${actual}.`, needsChoice: false, selection: { material: actual }, profile: fixed.profile,
                     ...(fixed.color ? { colour: fixed.color } : {}),
                 } };
-        if (!actual && preferredMaterial)
-            return { ...base, problems: [], single: { reason: "configured", note: "Using the configured material. The loaded spool could not be verified.",
-                    needsChoice: false, selection: { material: preferredMaterial.trim() }, ...(fixed?.profile ? { profile: fixed.profile } : {}) } };
+        if (!actual && preferredMaterial && input.preferredProfile)
+            return { ...base, problems: [], single: { reason: "configured", note: "Using the preferred material’s profile. The loaded spool could not be verified.",
+                    needsChoice: false, selection: { material: preferredMaterial.trim() }, profile: input.preferredProfile } };
         return stop("no-profile", "No matching slicing profile is available for this material. Check the configured material.");
     }
     if (new Set(input.trays.map(t => t.slot)).size !== input.trays.length)
@@ -121,6 +121,9 @@ export function checkedSpoolModel(status, requested) {
     const reported = normalizeModel(status.model);
     if (!reported || (requested && normalizeModel(requested) !== reported))
         throw new Error("The reported printer model does not match the profile. Check the printer selected for this job.");
+    const external = status.raw?.vir_slot;
+    if (!isDualNozzleModel(reported) && Array.isArray(external) && external.length > 1)
+        throw new Error("The printer reported more than one external slot for a single nozzle. Check the loaded spool.");
     const units = (status.raw?.ams ?? status.ams)?.ams;
     const numericId = (value) => (typeof value === "string" || typeof value === "number")
         && /^(?:0|[1-9]\d{0,2})$/.test(String(value));

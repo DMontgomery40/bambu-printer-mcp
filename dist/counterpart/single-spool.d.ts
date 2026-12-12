@@ -108,6 +108,8 @@ export type SingleSpoolContext = {
         profile?: string;
         color?: string;
     }[];
+    /** A match for preferredMaterial, never a default profile of unknown material. */
+    preferredProfile?: string;
 };
 type SingleInput = SingleSpoolContext & {
     trays: ProposalTray[];
