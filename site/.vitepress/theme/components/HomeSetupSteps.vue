@@ -23,8 +23,10 @@ import { withBase } from 'vitepress'
   </ol>
   <p class="setup-alt">
     Prefer to do it yourself? Follow the
-    <a class="home-link" :href="withBase('/guide/setup')">installation guide</a>, or install the
-    <a class="home-link" :href="withBase('/guide/setup#alternative-claude-desktop-extension-mcpb')">Claude Desktop extension</a>.
+    <a class="home-link" :href="withBase('/guide/setup')">installation guide</a>, install the
+    <a class="home-link" :href="withBase('/guide/setup#alternative-claude-desktop-extension-mcpb')">Claude Desktop extension</a>, or
+    <a class="home-link" href="https://socialistic.ai/en/skill/bambu-printer-mcp-1679a5?utm_source=github&utm_medium=host_page&utm_campaign=20261204-3d-modeling-social-skills&utm_content=hyperlink" target="_blank" rel="noopener noreferrer">try the pre-print workflow online</a>
+    before connecting a printer.
   </p>
 </template>
 
