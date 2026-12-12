@@ -139,27 +139,34 @@ function describe(index, project, name) {
     return { index, ...(colour ? { colour: `#${colour[1].toUpperCase()}` } : {}), ...(material ? { material } : {}),
         ...(filamentId ? { filament_id: filamentId } : {}), ...(name ? { name } : {}) };
 }
+async function configText(zip, name) {
+    const file = zip.file(name);
+    if (!file)
+        return "";
+    const bytes = await file.async("nodebuffer");
+    if (bytes.length > MAX_TEXT_BYTES)
+        throw new Error(`${name} is too large to read.`);
+    return bytes.toString("utf8");
+}
+export async function studioSettings(zip, model) {
+    let config = {};
+    try {
+        const parsed = JSON.parse(await configText(zip, "Metadata/project_settings.config") || "{}");
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+            config = parsed;
+    }
+    catch { /* a project without readable settings declares no filaments */ }
+    // The Studio loader supplies filament 1 for an unassigned object. A simple project
+    // without Studio settings can instead declare only project-wide feature colours.
+    const studioProject = Array.isArray(config.filament_settings_id) || /<metadata\b[^>]*\bname="BambuStudio:3mfVersion"/.test(model);
+    return { config, studioProject };
+}
 /**
  * The filaments each plate prints with, keyed by plate number. `settings` is model_settings.config, `model` the root
  * 3D/3dmodel.model text.
  */
 export async function plateFilaments(zip, settings, model, plates, limits = PAINT_LIMITS) {
-    const text = async (name) => {
-        const file = zip.file(name);
-        if (!file)
-            return "";
-        const bytes = await file.async("nodebuffer");
-        if (bytes.length > MAX_TEXT_BYTES)
-            throw new Error(`${name} is too large to read.`);
-        return bytes.toString("utf8");
-    };
-    let config = {};
-    try {
-        const parsed = JSON.parse(await text("Metadata/project_settings.config") || "{}");
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
-            config = parsed;
-    }
-    catch { /* a project without readable settings declares no filaments */ }
+    const { config, studioProject } = await studioSettings(zip, model);
     const project = projectFilaments(config);
     const declared = Math.min(MAX_FILAMENT, Math.max(project.colours.length, project.materials.length, project.ids.length));
     const valid = (index) => index !== undefined && Number.isInteger(index) && index >= 1 && index <= MAX_FILAMENT && (!declared || index <= declared);
@@ -218,7 +225,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
         return instanceId === undefined ? flags.some(Boolean) : flags[instanceId] !== false;
     };
     const rangeExtruders = new Map();
-    const ranges = await text("Metadata/layer_config_ranges.xml");
+    const ranges = await configText(zip, "Metadata/layer_config_ranges.xml");
     for (const object of ranges.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)) {
         const objectId = order[Number(object[1]) - 1];
         if (!objectId)
@@ -228,7 +235,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
         rangeExtruders.set(objectId, [...object[2].matchAll(/<option\s+opt_key="(?:extruder|wall_filament|sparse_infill_filament|solid_infill_filament)"\s*>\s*(\d+)\s*<\/option>/g)].map(match => Number(match[1])).filter(id => id > 0));
     }
     const toolChanges = new Map();
-    const custom = await text("Metadata/custom_gcode_per_layer.xml");
+    const custom = await configText(zip, "Metadata/custom_gcode_per_layer.xml");
     for (const plate of custom.matchAll(/<plate>([\s\S]*?)<\/plate>/g)) {
         const id = Number(/<plate_info\b[^>]*\bid="(\d+)"/.exec(plate[1])?.[1]);
         if (!Number.isInteger(id))
@@ -255,6 +262,27 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
     const incomplete = new Set();
     const global = (key) => intOf(config[key]) ?? 0;
     const FEATURES = ["wall_filament", "sparse_infill_filament", "solid_infill_filament"];
+    const noPart = { id: "", subtype: "normal_part", name: "", settings: new Map() };
+    function partFilaments(object, part) {
+        // bbs_3mf.cpp drops the volume extruder for a single volume. Count actual
+        // components, since an assembly can place one mesh more than once.
+        // Preserve part assignments in plain files without Studio project metadata.
+        const counts = componentCounts.get(object.id);
+        const single = counts ? counts.size === 1 && counts.get(part.id) === 1 : rootMeshes.has(object.id);
+        const volume = studioProject && single ? undefined : intOf(part.settings.get("extruder"));
+        const assigned = volume || intOf(object.settings.get("extruder")) || (studioProject ? 1 : 0);
+        const base = valid(assigned) ? assigned : 0;
+        // PrintObject::region_config_from_model_volume resolves each feature
+        // separately. An explicit zero at part level cancels an object override.
+        const overrides = FEATURES.map(key => intOf(part.settings.get(key)) ?? intOf(object.settings.get(key)));
+        const effective = FEATURES.map((key, i) => {
+            const choice = overrides[i];
+            return valid(choice) ? choice : base || (valid(global(key)) ? global(key) : 1);
+        });
+        // A single swatch cannot describe multiple features. Preserve the assigned
+        // colour if it prints, otherwise show the wall instead of an unused spool.
+        return { effective, overrides, swatch: effective.includes(base) ? base : effective[0] };
+    }
     const result = new Map();
     const plateItems = new Map();
     const plateParts = new Map();
@@ -283,7 +311,6 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
         for (const objectId of [...new Set([...items].map(index => itemObject[index]))]) {
             const object = objects.get(objectId);
             const meshes = components.get(objectId);
-            const objectFilament = intOf(object?.settings.get("extruder")) || (global("wall_filament") > 0 ? global("wall_filament") : 1);
             const entry = (id, name, filament) => {
                 const path = meshes?.get(id) ?? (id === objectId && rootMeshes.has(objectId) ? ROOT_MODEL : undefined);
                 const paint = path ? painting.get(`${path}#${id}`) : undefined;
@@ -295,13 +322,16 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
             if (object?.parts.length) {
                 for (const part of object.parts)
                     if (part.subtype === "normal_part" && /^\d+$/.test(part.id))
-                        entry(part.id, part.name || object.name, intOf(part.settings.get("extruder")) || objectFilament);
+                        entry(part.id, part.name || object.name, partFilaments(object, part).swatch);
             }
-            else if (meshes)
-                for (const id of meshes.keys())
-                    entry(id, object?.name ?? "", objectFilament);
-            else if (rootMeshes.has(objectId))
-                entry(objectId, object?.name ?? "", objectFilament);
+            else {
+                const swatch = object ? partFilaments(object, noPart).swatch : global("wall_filament") || 1;
+                if (meshes)
+                    for (const id of meshes.keys())
+                        entry(id, object?.name ?? "", swatch);
+                else if (rootMeshes.has(objectId))
+                    entry(objectId, object?.name ?? "", swatch);
+            }
         }
         plateParts.set(plate.number, drawn.slice(0, 1000));
         if (drawn.length > 1000)
@@ -321,17 +351,11 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
             const object = objects.get(objectId);
             if (!object)
                 continue;
-            const objectInt = (key) => intOf(object.settings.get(key));
-            const parts = object.parts.length ? object.parts : [{ id: "", subtype: "normal_part", name: "", settings: new Map() }];
+            const parts = object.parts.length ? object.parts : [noPart];
             for (const part of parts) {
                 if (["negative_part", "support_blocker", "support_enforcer"].includes(part.subtype))
                     continue;
-                const partInt = (key) => intOf(part.settings.get(key));
-                // What the slicer prints the part with (region_config_from_model_volume, PrintObject.cpp:3105-3150): the
-                // project's feature filaments, replaced by the object's and then the part's extruder when one is set
-                // (non-zero), then by a feature filament the part, else the object, sets above 0.
-                const extruderSet = (partInt("extruder") ?? 0) > 0 || (objectInt("extruder") ?? 0) > 0;
-                const ownExtruder = partInt("extruder") || objectInt("extruder") || 1;
+                const { effective, overrides } = partFilaments(object, part);
                 const label = part.name || object.name;
                 const path = components.get(objectId)?.get(part.id);
                 const paint = path ? painting.get(`${path}#${part.id}`) : undefined;
@@ -346,28 +370,11 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                 for (const state of paint?.states ?? [])
                     if (part.subtype === "normal_part")
                         add(state, label);
-                // A modifier's own filament counts whatever its paint (Model.cpp:3384-3390).
-                if (part.subtype !== "normal_part" || !paint || paint.ownFilament) {
-                    if (extruderSet)
-                        add(ownExtruder, label);
-                    // Neither the part nor its object names an extruder: the project's feature filaments print it (each
-                    // above 0; a project without them prints with filament 1, ModelVolume::extruder_id's default).
-                    else
-                        for (const key of FEATURES)
-                            add(global(key) > 0 ? global(key) : 1, label);
-                }
-                for (const key of ["wall_filament", "solid_infill_filament", "sparse_infill_filament"]) {
-                    const own = partInt(key);
-                    if (own !== undefined) {
-                        if (own > 0)
-                            add(own, label);
-                    }
-                    else if ((objectInt(key) ?? 0) > 0)
-                        add(objectInt(key), label);
-                }
-                // separate_filaments_for_features gates these only in Studio's plate list (PartPlate.cpp:1338-1381): it isn't
-                // a slicer setting in 02.08.02.61 (libslic3r never reads it), and the slice applies the part's or object's
-                // feature filaments whatever it says (PrintObject.cpp:3124-3150), as the loop above does.
+                // Paint applies to model parts only. A completely painted part no
+                // longer needs its underlying colour, but explicit features still count.
+                const covered = part.subtype === "normal_part" && paint && !paint.ownFilament;
+                for (const index of covered ? overrides : effective)
+                    add(index, label);
             }
             for (const extruder of rangeExtruders.get(objectId) ?? [])
                 add(extruder, object.name);
