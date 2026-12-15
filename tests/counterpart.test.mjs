@@ -175,7 +175,7 @@ test("an unreachable printer is offline with no job and no problems", () => {
 test("printer info reports the camera transport and controls for each model without printer traffic", () => {
   const server = { name: "bambu-printer-mcp", version: "9.9.9" };
   const cases = [["p1s", "P1S", "bambu-tcp", true], ["a1mini", "A1 Mini", "bambu-tcp", true], ["x1c", "X1C", "rtsp", true],
-    ["h2dpro", "H2D Pro", "rtsp", true], ["x2d", "X2D", "rtsp", false], [undefined, undefined, "none", true]];
+    ["h2dpro", "H2D Pro", "rtsp", true], ["x2d", "X2D", "rtsp", false], ["h3c", "H3C", "rtsp", false], [undefined, undefined, "none", true]];
   for (const [model, display, camera, gcode] of cases) {
     const info = bambuPrinterInfo({ server, host: "192.0.2.10", serial: "01PTEST", model });
     validate(PRINTER_INFO_OUTPUT_SCHEMA, info);
@@ -445,6 +445,22 @@ test("counterpart_print_route without FULU's bridge: only Developer Mode can be 
   assert.equal(refused.isError, true);
 });
 
+test("H3C only offers direct LAN printing even with a bridge and native defaults", async t => {
+  for (const env of [
+    { ...WITH_BRIDGE, BAMBU_MODEL: "h3c", BAMBU_DEFAULT_CONNECTION_MODE: "bambu_native" },
+    { ...WITH_BRIDGE, BAMBU_MODEL: "", BAMBU_PRINTER_MODEL: "", BAMBU_SERIAL: "32XTEST" },
+  ]) {
+    const { client } = await server(t, env);
+    assert.deepEqual((await route(client)).choices, ["developer"]);
+    for (const r of ["lan", "cloud"]) {
+      const refused = await client.callTool({ name: "counterpart_print_route", arguments: { route: r } });
+      assert.equal(refused.isError, true);
+      assert.match(refused.content[0].text, /H3C.*developer/);
+    }
+    assert.equal((await route(client, { route: "developer" })).mode, "lan_mqtt_ftps");
+  }
+});
+
 test("counterpart_print_route keeps an X2D native setup as its local network", async t => {
   const { client } = await server(t, { ...ROUTE_ENV, BAMBU_MODEL: "x2d", BAMBU_DEFAULT_CONNECTION_MODE: "bambu_native" });
   const read = await route(client);
@@ -505,6 +521,20 @@ test("counterpart_print_progress reports an unreachable printer as offline withi
 test("an AMS-HT tray is addressed by its unit id, as Bambu Studio's V1 parser does", () => {
   const ams = { tray_now: "128", ams: [{ id: "0", tray: [{ id: "0", tray_type: "PLA" }] }, { id: "128", tray: [{ id: "0", tray_type: "PETG-HF", tray_color: "112233FF" }] }] };
   assert.deepEqual(progress({ gcode_state: "RUNNING", ams }).activeFilament, { slot: "128", material: "PETG-HF", color: "#112233" });
+});
+
+test("H3C progress follows the active dock through a colour change", () => {
+  const options = {serial: "32XTEST", model: "h3c"};
+  const ams = {tray_now: "8", ams: [{id: "32", tray: [
+    {id: "0", tray_type: "PLA", tray_color: "000000FF"},
+    {id: "8", tray_type: "PLA", tray_color: "FFFFFFFF"},
+  ]}]};
+  const raw = {gcode_state: "RUNNING", ams};
+  assert.deepEqual(progress(raw, options).activeFilament, {slot: "36", material: "PLA", color: "#FFFFFF"});
+  const current = snow => progress({...raw, device: {extruder: {state: 2, info: [{id: 0, snow}]}}}, options).activeFilament;
+  assert.deepEqual(current(8192), {slot: "28", material: "PLA", color: "#000000"});
+  assert.equal(current(0xffff), undefined);
+  assert.equal(current(8201), undefined);
 });
 
 test("V2 reports take the active extruder's packed temperature and loaded filament, with the legacy fallback", () => {
@@ -655,7 +685,7 @@ test("counterpart_diagnostics returns this server's redacted bundle within max_b
 });
 
 test("status-only identities cannot inherit the previous printer's capabilities (#892)", () => {
-  for (const [serial, model, name] of [["32XTEST", "p1s", "H3C"], ["331TEST", "h2c", "P3C"], ["", "N10", "H3C"], ["", "Bambu Lab P3C", "P3C"]]) {
+  for (const [serial, model, name] of [["331TEST", "h2c", "P3C"], ["", "Bambu Lab P3C", "P3C"]]) {
     const info = bambuPrinterInfo({server: {name: "test", version: "1"}, host: "127.0.0.1", serial, model, slicerType: "bambustudio"});
     validate(PRINTER_INFO_OUTPUT_SCHEMA, info);
     assert.equal(info.capabilities.camera, "none");

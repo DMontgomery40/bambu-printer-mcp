@@ -9,9 +9,11 @@ import { assertBambuToken } from "../host-credentials.js";
 import { cameraNumber } from "./camera-tools.js";
 import { cameraFrameParser, cameraAuth } from "./camera-wire.js";
 import { createHash } from "node:crypto";
+import { tableText } from "../counterpart/progress.js";
+import { PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
 import { controlReply, refusedControlMessage } from "../control-reply.js";
 import { MODEL_IDS, SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, readFreshPrinterStatus } from "../safety/printer-state.js";
-import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel, statusOnlyModel, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
+import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot } from "../ams-slot.js";
@@ -22,12 +24,16 @@ import os from "node:os";
 import { readSafe3mfArchive } from "../safety/archive.js";
 import { inspectPrintFile } from "../safety/print-file.js";
 import { isDualNozzleModel, normalizeModel, validateTemperature } from "../safety/limits.js";
+import { checkedDryingStart, checkRackSlot, idleZone, rackUnit } from "../safety/h3c.js";
+import { rackDryingCommand, rackZones } from "../ams-3h.js";
+import { AMS_3H, h3cRackSlot, h3cTrayIndex, isH3cTray } from "../ams-rack.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, studioAmsMapping } from "../ams-mapping.js";
 import { describeHmsKey, finiteNumber, hmsCode, hiddenHmsKeys, hiddenHmsNotices, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements } from "../safety/printer-state.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRemotePath, cancelPendingPrinterOperations } from "../safety/artifact.js";
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
 import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount } from "../studio-print-options.js";
 import { Client as FTPClient } from "basic-ftp";
+import { pinProxiedFtps } from "./ftp-proxy.js";
 import { uploadBytes } from "./ftp-upload.js";
 import { mergeBambuReport } from "./report-merge.js";
 import * as mqtt from "mqtt";
@@ -165,12 +171,15 @@ function publishStudioJson(client, message, qos) {
 const studioStopCommand = {
     invoke: (client) => publishStudioJson(client, { print: { command: "stop", param: "", sequence_id: String(Date.now()) } }, 1),
 };
+function controlSequenceId() {
+    return String(20000 + (Date.now() % 1000000));
+}
 /**
  * Pause, Resume or Stop exactly as Bambu Studio sends them (MachineObject::command_task_*), with this server's own
  * 32-bit sequence id, so the printer's answer to this one control can be told apart from any other report.
  */
 function studioControl(command) {
-    const sequenceId = String(20000 + (Date.now() % 1000000));
+    const sequenceId = controlSequenceId();
     return { command, sequenceId, invoke: (client) => publishStudioJson(client, { print: { command, param: "", sequence_id: sequenceId } }, 1) };
 }
 /** How long a control on the direct local network waits for the printer's answer (BAMBU_CONTROL_REPLY_MS, 0-30000). */
@@ -277,6 +286,8 @@ function isH2Series(model, serial) {
  * direct FTPS uploads keep cache/ until there is hardware evidence for the root.
  */
 function storesAtFtpRoot(model, serial) {
+    if (normalizeModel(model) === "h3c" || SERIAL_MODELS[serial.toUpperCase().slice(0, 3)] === "H3C")
+        return true;
     return isH2Series(model, serial) && normalizeModel(String(model ?? "")) !== "x2d" && !serial.toUpperCase().startsWith("20P");
 }
 /** A1 and A1 mini store print_3mf projects at the SD root (by model or 039/030 serial prefix). */
@@ -331,6 +342,8 @@ export class TolerantBambuClient extends BambuClient {
             return "H2S";
         if (sn.startsWith("094"))
             return "H2D";
+        if (sn.startsWith("32X"))
+            return "H3C";
         if (sn.startsWith("31B"))
             return "H2C";
         if (sn.startsWith("239"))
@@ -850,6 +863,8 @@ export class BambuImplementation {
         }
     }
     validateLoadedGcodeState(status, inspection) {
+        if (inspection.model === "h3c" || normalizeModel(status.model) === "h3c")
+            throw new Error("H3C requires a matching sliced 3MF project with AMS-3H mappings. Use print_3mf.");
         const usedMaterials = inspection.usedFilamentPositions.map(position => inspection.materials[position]);
         if (new Set(usedMaterials).size !== 1)
             throw new Error("gcode_file printing cannot verify physical changes between different materials. Use a mapped .3mf project.");
@@ -921,15 +936,17 @@ export class BambuImplementation {
         };
     }
     /** Never send accessory changes to an unverified model, even with stale saved settings. */
-    async verifyControlTarget(host, serial, token) {
+    async verifyControlTarget(host, serial, token, conventionalAms = false) {
         assertSupportedTarget(serial);
         const status = await this.getSafetyStatus(host, serial, token);
         assertNotStatusOnly(status.model);
+        if (conventionalAms && normalizeModel(status.model) === "h3c")
+            throw new Error("H3C AMS-3H does not support conventional AMS slot commands here.");
         if (!normalizeModel(status.model))
             throw new Error("Cannot verify this printer for a control change.");
     }
-    async controlPrinter(host, serial, token) {
-        await this.verifyControlTarget(host, serial, token);
+    async controlPrinter(host, serial, token, conventionalAms = false) {
+        await this.verifyControlTarget(host, serial, token, conventionalAms);
         return this.getPrinter(host, serial, token);
     }
     /** Safety reads never use the display cache or configured-serial model inference. */
@@ -1033,10 +1050,9 @@ export class BambuImplementation {
             const chamberTemperature = typeof ctcTemperature === "number" && Number.isInteger(ctcTemperature) && ctcTemperature >= 0 && ctcTemperature <= 0xffffffff
                 ? ctcTemperature & 0xffff
                 : data.chamber_temper || data.frame_temper || 0;
-            const model = reportDisplayModel(data, serial, MODEL_IDS);
-            // A status-only printer (the H3C) gets its tool rack, nozzles and rack AMS units decoded as Bambu Studio reads
-            // them (src/printers/tool-rack.ts). Display only: never safety evidence. Other printers' status is unchanged.
-            const toolRack = statusOnlyModel(model) === "h3c" ? decodeToolRack(data) : undefined;
+            const model = reportDisplayModel(data, serial, MODEL_IDS, SERIAL_MODELS);
+            // Display only. Print checks use the fresh rack and AMS fields directly.
+            const toolRack = normalizeModel(model) === "h3c" ? decodeToolRack(data) : undefined;
             // V2 extruder temperatures (src/printers/extruders.ts). Display only: never safety evidence.
             const activeNozzle = activeNozzleTemperature(data);
             const nozzles = nozzleTemperatures(data);
@@ -1100,10 +1116,13 @@ export class BambuImplementation {
         const isH2 = isH2Series(options.bambuModel, serial);
         const isP2S = serial.startsWith("22E") || isP2SModelName(options.bambuModel);
         const isA1 = model === "a1" || model === "a1mini";
-        const usesH2ProjectFile = isH2 || isP2S;
-        const remoteProjectPath = isH2 || isA1 ? remoteFileName : `cache/${remoteFileName}`;
+        const rack = model === "h3c";
+        const usesH2ProjectFile = isH2 || isP2S || rack;
+        if (rack && (options.useAMS === false || (!options.amsMapping?.length && !options.amsSlots?.length)))
+            throw new Error("H3C printing requires an explicit AMS-3H mapping.");
+        const remoteProjectPath = isH2 || isA1 || rack ? remoteFileName : `cache/${remoteFileName}`;
         const remoteUploadPath = `/${remoteProjectPath}`;
-        const projectUrl = usesH2ProjectFile
+        const projectUrl = rack ? `ftp://${remoteProjectPath}` : usesH2ProjectFile
             ? `ftp:///${remoteProjectPath}`
             : `file:///sdcard/${remoteProjectPath}`;
         const inspection = await inspectPrintFile(options.filePath, {
@@ -1150,6 +1169,11 @@ export class BambuImplementation {
         const dualNozzle = isDualNozzleModel(model);
         const externalTrays = dualNozzle ? [254, 255] : [254];
         const validateTrayValue = (v, label) => {
+            if (rack) {
+                if (v !== -1 && (typeof v !== "number" || !isH3cTray(v)))
+                    throw new Error(`${label} values must be in ${describeAmsTrayRange({ ams3h: true })}.`);
+                return;
+            }
             if (!Number.isInteger(v) ||
                 v < -1 ||
                 (v > 15 && v < 128) ||
@@ -1194,7 +1218,7 @@ export class BambuImplementation {
         if (usesH2ProjectFile) {
             const projLen = Math.max(projectMetadata.projectFilamentCount, baseMapping.length, 1);
             amsMapping = Array.from({ length: projLen }, (_, i) => i < baseMapping.length ? baseMapping[i] : -1);
-            amsMapping2 = amsMapping.map((v) => bridgeAmsMapping2Entry(v, dualNozzle));
+            amsMapping2 = amsMapping.map(v => rack && v >= 0 ? h3cRackSlot(v) : bridgeAmsMapping2Entry(v, dualNozzle));
         }
         else {
             amsMapping = Array.from({ length: Math.max(5, baseMapping.length, projectMetadata.projectFilamentCount) }, (_, i) => i < baseMapping.length ? baseMapping[i] : -1);
@@ -1294,7 +1318,7 @@ export class BambuImplementation {
                     file: remoteFileName,
                     md5,
                     bed_type: options.bedType || "auto",
-                    timelapse: b(options.timelapse),
+                    timelapse: rack ? Boolean(options.timelapse) : b(options.timelapse),
                     bed_leveling: b(studio.task_bed_leveling),
                     auto_bed_leveling: studio.auto_bed_leveling,
                     // No verified project_file field requests automatic flow calibration
@@ -1706,13 +1730,29 @@ export class BambuImplementation {
     async rereadAmsRfid(host, serial, token, amsId, slotId) {
         const normalizedAmsId = amsId;
         const normalizedSlotId = slotId;
+        if (amsId === AMS_3H) {
+            assertSupportedTarget(serial);
+            if (h3cTrayIndex(amsId, slotId) === undefined)
+                throw new Error("AMS-3H slot_id must be an integer from 0 to 8.");
+            return withPrinterOperation(host, serial, async (assertActive) => {
+                const status = await this.getSafetyStatus(host, serial, token);
+                validatePrinterState(status, { model: "h3c", nozzleDiameters: [], verifyMaterials: false });
+                checkRackSlot(status.raw, slotId);
+                const printer = await this.getPrinter(host, serial, token);
+                assertActive();
+                await printer.publish({ print: {
+                        command: "ams_get_rfid", sequence_id: String(Date.now()), ams_id: amsId, slot_id: slotId, mode: 0,
+                    } });
+                return { status: "sent", ams_id: amsId, slot_id: slotId, message: "AMS-3H RFID refresh requested. Check the next tray report." };
+            });
+        }
         if (!Number.isInteger(normalizedAmsId) || normalizedAmsId < 0 || normalizedAmsId > 3) {
             throw new Error("ams_id must be an integer from 0 to 3.");
         }
         if (!Number.isInteger(normalizedSlotId) || normalizedSlotId < 0 || normalizedSlotId > 3) {
             throw new Error("slot_id must be an integer from 0 to 3.");
         }
-        const printer = await this.controlPrinter(host, serial, token);
+        const printer = await this.controlPrinter(host, serial, token, true);
         await printer.publish({
             print: {
                 command: "ams_get_rfid",
@@ -1827,17 +1867,78 @@ export class BambuImplementation {
             mode: normalizedMode,
         };
     }
-    async setAmsDrying(host, serial, token, action, amsId) {
+    /** A publish or ACK is not a drying-state transition. Read the zone back, without resending. */
+    async setRackDrying(host, serial, token, start, options) {
+        if (start)
+            assertSupportedTarget(serial);
+        const send = async (assertActive) => {
+            const before = await this.getSafetyStatus(host, serial, token);
+            if (normalizeModel(before.model) !== "h3c")
+                throw new Error("AMS-3H requires a live H3C report.");
+            // A stop only needs the target. An active dryer fault must not block it.
+            if (start)
+                validatePrinterState(before, { model: "h3c", nozzleDiameters: [], verifyMaterials: false });
+            else
+                rackUnit(before.raw);
+            const settings = start ? checkedDryingStart(before.raw, options) : undefined;
+            const printer = await this.getPrinter(host, serial, token);
+            assertActive();
+            const command = rackDryingCommand(controlSequenceId(), settings);
+            const answered = watchControlReply(printer, command.print.command, command.print.sequence_id, controlReplyMs());
+            await printer.publish(command);
+            const reply = await answered;
+            if (reply && !reply.accepted) {
+                const code = (reply.errCode >>> 0).toString(16).toUpperCase().padStart(8, "0");
+                const detail = tableText(PRINT_ERROR_MESSAGES, code, serial);
+                throw new Error(`AMS-3H drying ${start ? "start" : "stop"} refused (${code}). ${detail ?? "Check the printer."}`);
+            }
+            const result = { ams_id: AMS_3H, action: start ? "start" : "stop",
+                ...(settings && { zone_id: settings.zoneId, temperature: settings.temperature,
+                    duration_hours: settings.durationHours, filament: settings.filament }) };
+            try {
+                await sleep(COMMAND_SETTLE_MS);
+                const after = await this.getSafetyStatus(host, serial, token);
+                const zones = normalizeModel(after.model) === "h3c" ? rackZones(rackUnit(after.raw)) : undefined;
+                const heaters = zones?.filter(zone => zone.supportsDrying);
+                const zone = heaters?.length === 1 ? heaters[0] : undefined;
+                if (zone && (settings === undefined || zone.id === settings.zoneId)) {
+                    // N10 can change the timer before it changes the heater state in either direction.
+                    const confirmed = settings
+                        ? zone.dryingState === "drying" && zone.targetTemperature === settings.temperature &&
+                            zone.durationHours === settings.durationHours && zone.filament === settings.filament &&
+                            zone.remainingMinutes !== undefined && zone.remainingMinutes > 0
+                        : idleZone(zone);
+                    return { ...result, status: confirmed ? "success" : "unconfirmed", confirmed, zone };
+                }
+            }
+            catch { /* Command already sent. A missing report cannot prove success or justify a retry. */ }
+            return { ...result, status: "unconfirmed", confirmed: false, message: "Command sent. Check get_printer_status before retrying." };
+        };
+        if (!start) {
+            // Heater-off must bypass pending uploads and invalidate queued starts.
+            cancelPendingPrinterOperations(host, serial);
+            return send(() => undefined);
+        }
+        return withPrinterOperation(host, serial, send);
+    }
+    async setAmsDrying(host, serial, token, action, amsId, options = {}) {
         const normalizedAction = action.trim().toLowerCase();
         if (normalizedAction !== "start" && normalizedAction !== "stop") {
             throw new Error("AMS drying action must be one of: start, stop.");
         }
+        if (amsId === AMS_3H) {
+            if (normalizedAction === "stop" && Object.values(options).some(value => value !== undefined))
+                throw new Error("AMS-3H stop applies to the whole unit. Omit zone, temperature and duration.");
+            return this.setRackDrying(host, serial, token, normalizedAction === "start", options);
+        }
+        if (Object.values(options).some(value => value !== undefined))
+            throw new Error("Drying settings are only supported on AMS-3H unit 32.");
         const normalizedAmsId = amsId;
         if (!Number.isInteger(normalizedAmsId) || normalizedAmsId < 0 || normalizedAmsId > 3) {
             throw new Error("ams_id must be an integer from 0 to 3.");
         }
         const param = normalizedAction === "start" ? "start_drying" : "stop_drying";
-        const printer = await this.controlPrinter(host, serial, token);
+        const printer = await this.controlPrinter(host, serial, token, true);
         await printer.publish({
             print: {
                 command: "ams_control",
@@ -1868,6 +1969,12 @@ export class BambuImplementation {
             const before = await this.getSafetyStatus(host, serial, token);
             const model = String(before?.model ?? "");
             assertNotStatusOnly(model);
+            if (normalizeModel(model) === "h3c") {
+                if (request.target?.kind !== "ams" || request.target.amsId !== AMS_3H)
+                    throw new Error("H3C requires AMS-3H unit 32 and a local tray from 0 to 8.");
+                validatePrinterState(before, { model: "h3c", nozzleDiameters: [], verifyMaterials: false });
+                checkRackSlot(before.raw, request.target.trayId);
+            }
             // The fresh model decides too: a serial the X2D check did not recognise must not reach it over plain MQTT.
             if (normalizeModel(model) === "x2d") {
                 throw new Error('set_ams_slot does not drive the X2D. Use x2d_native_control with command "ams_filament_setting" there.');
@@ -1970,11 +2077,12 @@ export class BambuImplementation {
                 secure: "implicit",
                 secureOptions: ftpsSecureOptions(host),
             });
+            pinProxiedFtps(client, host);
             await this.waitForTlsSession(client);
             // Discover absent optional directories without creating them or treating
             // ambiguous FTP 550 responses (including permission errors) as emptiness.
             const root = await client.list("/");
-            // H2-series and A1-series printers keep print files at the root, beside these directories.
+            // H3C, H2-series and A1-series printers keep print files at the root, beside these directories.
             // `files` names them with a leading slash, the form delete_printer_file and start_print_job accept.
             if (usesRootFileAddressing(model, serial))
                 filesByDirectory["/"] = root.filter(entry => !entry.isDirectory && !entry.isSymbolicLink).map(entry => entry.name);
@@ -2225,8 +2333,12 @@ export class BambuImplementation {
     }
     async startJob(host, serial, token, filename, bambuModel, signal) {
         assertDirectPrintSupported(bambuModel, serial);
-        if (!normalizeModel(bambuModel))
+        const normalizedModel = normalizeModel(bambuModel);
+        if (!normalizedModel)
             throw new Error("A supported bambuModel is required before printing.");
+        if (normalizedModel === "h3c" || SERIAL_MODELS[serial.trim().toUpperCase().slice(0, 3)] === "H3C") {
+            throw new Error("H3C requires a matching sliced 3MF project with AMS-3H mappings. Use print_3mf.");
+        }
         const remotePath = printerFilePath(filename, bambuModel, serial);
         if (!remotePath.toLowerCase().endsWith(".gcode")) {
             throw new Error("Remote starts require inspectable .gcode. Use print_3mf with the local project for .3mf printing.");
@@ -2250,6 +2362,7 @@ export class BambuImplementation {
         const client = new FTPClient(15000);
         try {
             await client.access({ host, port: 990, user: "bblp", password: token, secure: "implicit", secureOptions: ftpsSecureOptions(host) });
+            pinProxiedFtps(client, host);
             await this.waitForTlsSession(client);
             const size = await client.size(`/${remotePath}`);
             if (!Number.isFinite(size) || size <= 0 || size > 512 * 1024 * 1024)
@@ -2282,7 +2395,7 @@ export class BambuImplementation {
      *     [16..16+payloadSize] JPEG (FF D8 ... FF D9)
      *
      * Verified models per upstream docs: A1, A1 mini, P1S, P1P. X1/X1C/X1E
-     * and P2S use RTSP on port 322 instead. H2/H2S/H2D/H2C/X2D
+     * and P2S use RTSP on port 322 instead. H2/H2S/H2D/H2C/H3C/X2D
      * use the same RTSP path.
      *
      * Read-only; no confirm gate. Default 8s timeout for cold-start latency.
@@ -2384,11 +2497,12 @@ export class BambuImplementation {
      * -frames:v 1 makes ffmpeg exit as soon as one frame lands. -y overwrites
      * the temp file.
      */
-    async fetchRtspCameraFrame(host, token, timeoutMs, ffmpegPath) {
+    async fetchRtspCameraFrame(host, token, timeoutMs, ffmpegPath, explicitTlsOption = true) {
         const fsSync = await import("node:fs");
         const os = await import("node:os");
         const pathMod = await import("node:path");
         const { spawn } = await import("node:child_process");
+        const deadline = Date.now() + timeoutMs;
         const tmpOut = pathMod.join(os.tmpdir(), `bambu-snap-${Date.now()}-${Math.random().toString(16).slice(2)}.jpg`);
         const url = `rtsps://bblp:${encodeURIComponent(token)}@${host}:322/streaming/live/1`;
         const bin = ffmpegPath ?? "ffmpeg";
@@ -2397,7 +2511,7 @@ export class BambuImplementation {
         // have to detect ffmpeg version. -rtsp_transport tcp avoids UDP NAT
         // headaches; -frames:v 1 makes ffmpeg exit on first frame.
         const args = [
-            "-tls_verify", "0",
+            ...(explicitTlsOption ? ["-tls_verify", "0"] : []),
             "-rtsp_transport", "tcp",
             "-i", url,
             "-frames:v", "1",
@@ -2430,8 +2544,16 @@ export class BambuImplementation {
             proc.on("close", (code) => {
                 clearTimeout(killTimer);
                 if (code !== 0) {
+                    // Some Linux builds accept RTSPS but reject the TLS option on the
+                    // RTSP demuxer. Retry only this local argument error, once.
+                    const remaining = deadline - Date.now();
+                    if (explicitTlsOption && remaining > 0 && /Option tls_verify not found\./.test(stderr)) {
+                        fsSync.rmSync(tmpOut, { force: true });
+                        resolve(this.fetchRtspCameraFrame(host, token, remaining, ffmpegPath, false));
+                        return;
+                    }
                     // Strip access code from error messages so we don't leak credentials.
-                    const safeStderr = stderr.split(token).join("<token-redacted>").trim();
+                    const safeStderr = stderr.split(encodeURIComponent(token)).join("<token-redacted>").split(token).join("<token-redacted>").trim();
                     reject(new Error(`camera_snapshot: ffmpeg exited ${code}. stderr: ${safeStderr.slice(-1000)}`));
                     try {
                         fsSync.unlinkSync(tmpOut);
@@ -2571,6 +2693,7 @@ export class BambuImplementation {
                 secure: "implicit",
                 secureOptions: ftpsSecureOptions(host),
             });
+            pinProxiedFtps(client, host);
             await this.waitForTlsSession(client);
             const absoluteRemote = remotePath.startsWith("/") ? remotePath : `/${remotePath}`;
             await client.remove(absoluteRemote);
@@ -2601,6 +2724,7 @@ export class BambuImplementation {
             // getSession() when opening the data channel and gets undefined if the
             // ticket hasn't arrived yet, causing a fresh TLS negotiation that Bambu
             // printers reject. Wait for the session ticket before proceeding.
+            pinProxiedFtps(client, host);
             await this.waitForTlsSession(client);
             // Use absolute path to avoid CWD side-effects
             const absoluteRemote = remotePath.startsWith("/") ? remotePath : `/${remotePath}`;

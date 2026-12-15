@@ -1,5 +1,6 @@
 /** One unsliced model with one material. The full identity of a choice travels back in
  * chosen[0]. A slot by itself is useful for a new request, never proof of a prior spool. */
+import { h3cTrayIndex } from "../ams-rack.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 const reasons = ["current", "preferred-material", "first-loaded", "requested-material", "chosen", "external", "configured", "choose"];
 export const SINGLE_INPUT = {
@@ -122,11 +123,11 @@ export function checkedSpoolModel(status, requested) {
     if (!reported || (requested && normalizeModel(requested) !== reported))
         throw new Error("The reported printer model does not match the profile. Check the printer selected for this job.");
     const external = status.raw?.vir_slot;
-    if (!isDualNozzleModel(reported) && Array.isArray(external) && external.length > 1)
+    if (reported !== "h3c" && !isDualNozzleModel(reported) && Array.isArray(external) && external.length > 1)
         throw new Error("The printer reported more than one external slot for a single nozzle. Check the loaded spool.");
     // Check before filtering empty trays. A second, empty entry at the same
     // address also makes the subsequent fresh print-time lookup ambiguous.
-    if (Array.isArray(external)) {
+    if (reported !== "h3c" && Array.isArray(external)) {
         const ids = external.map(slot => Number(slot?.id)).filter(id => id === 254 || id === 255);
         if (new Set(ids).size !== ids.length)
             throw new Error("The printer reported an ambiguous external spool. Check the loaded spools before choosing.");
@@ -144,10 +145,11 @@ export function checkedSpoolModel(status, requested) {
                 const unitId = Number(unit.id), trayId = Number(tray.id);
                 // Four ordinary units each own four slots (0–15). A single-tray
                 // AMS-HT uses its own unit id as the mapping value.
-                if (!numericId(unit.id) || !numericId(tray.id) || trayId > 3 ||
+                const validAddress = reported === "h3c" ? h3cTrayIndex(unitId, trayId) !== undefined
+                    : trayId <= 3 && (unitId <= 3 || (unitId >= 128 && unitId < 254 && trayId === 0));
+                if (!numericId(unit.id) || !numericId(tray.id) || !validAddress ||
                     units.some(other => other !== unit && Number(other?.id) === unitId) ||
-                    unit.tray.some((other) => other !== tray && Number(other?.id) === trayId) ||
-                    !(unitId <= 3 || (unitId >= 128 && unitId < 254 && trayId === 0))) {
+                    unit.tray.some((other) => other !== tray && Number(other?.id) === trayId)) {
                     throw new Error("The printer reported an ambiguous AMS slot. Check the loaded spools before choosing.");
                 }
             }

@@ -8,6 +8,7 @@
  * temperature in the low 16 bits and the target in the high 16. Pure and
  * display only: never a safety decision.
  */
+import { AMS_3H, h3cTrayIndex } from "../ams-rack.js";
 import { finiteNumber } from "../safety/printer-state.js";
 export function unsigned32(value) {
     const number = finiteNumber(value);
@@ -36,6 +37,14 @@ export function activeExtruder(raw) {
         return undefined;
     const matches = block.info.filter((entry) => finiteNumber(entry?.id) === block.current);
     return matches.length === 1 ? matches[0] : undefined;
+}
+/** H3C tray_now can lag behind a tool change. A reported unload also supersedes it. */
+export function activeRackTray(raw) {
+    const snow = unsigned32(activeExtruder(raw)?.snow);
+    if (snow !== undefined)
+        return h3cTrayIndex((snow >> 8) & 0xff, snow & 0xff);
+    const local = finiteNumber(raw.ams?.tray_now);
+    return local === undefined ? undefined : h3cTrayIndex(AMS_3H, local);
 }
 /** Active extruder's packed current and target temperature, if reported cleanly. */
 export function activeNozzleTemperature(raw) {

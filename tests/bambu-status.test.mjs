@@ -13,7 +13,7 @@ async function report(printer, payload) {
   await printer.onMessage(JSON.stringify(payload), `device/${printer.config.serialNumber}/report`);
 }
 
-for (const [prefix, model] of [["093", "H2S"], ["094", "H2D"], ["31B", "H2C"], ["239", "H2DPRO"], ["22E", "P2S"], ["01P", "P1S"], ["039", "A1"], ["030", "A1M"]]) {
+for (const [prefix, model] of [["093", "H2S"], ["094", "H2D"], ["31B", "H2C"], ["32X", "H3C"], ["239", "H2DPRO"], ["22E", "P2S"], ["01P", "P1S"], ["039", "A1"], ["030", "A1M"]]) {
   test(`OTA model detection accepts ${model} (${prefix})`, async () => {
     const printer = client(`${prefix}TEST`);
     await report(printer, { info: { command: "get_version", module: [{ name: "ota", sn: `${prefix}TEST` }] } });
@@ -74,7 +74,7 @@ for (const [name, data, expected] of [
 }
 
 // Synthetic reports: the H3C's model id N10 and serial prefix 32X come from Bambu Studio's resources/printers/N10.json.
-test("printer status names an H3C by its reported model id, as a display name only", async () => {
+test("printer status names an H3C by serial prefix or reported model id", async () => {
   for (const [reportData, serial] of [[{ gcode_state: "IDLE" }, "32XTEST"], [{ gcode_state: "IDLE", model_id: "N10" }, "ZZZTEST"], [{ gcode_state: "IDLE", model: "H3C" }, "32XTEST"]]) {
     const bambu = new BambuImplementation();
     bambu.printerStore.waitForInitialReport = async () => reportData;
@@ -119,7 +119,7 @@ test("printer status decodes an H3C's tool rack, nozzles and AMS-3H as Bambu Stu
   bambu.getPrinter = async () => ({ data: H3C_RACK_REPORT, publish: async () => {} });
   const { model, toolRack } = await bambu.getStatus("127.0.0.1", "32XTEST", "TEST_TOKEN");
   assert.equal(model, "H3C");
-  assert.match(toolRack.source, /not verified against an H3C report/);
+  assert.match(toolRack.source, /compared with a live H3C report/);
   assert.deepEqual(toolRack.holder, { status: "pick-hotend", job: 1, steps: [1, 2], type: "A", calibrated: true },
     "a directly connected rack reports no position");
   assert.deepEqual(toolRack.nozzles, [
@@ -350,7 +350,7 @@ test("a report merge restarts the progress only when a different job starts with
   }
 });
 
-test("a returned P1S model id takes precedence over a stale status-only serial for display", async () => {
+test("a returned P1S model id takes precedence over a stale rack printer serial for display", async () => {
   const printer = new BambuImplementation();
   printer.getPrinter = async () => ({data: {gcode_state:"IDLE", model_id:"C12", model:"H3C", device:{holder:{stat:9}}}, publish:async()=>{}});
   const status = await printer.getStatus("127.0.0.1", "32XTEST", "TEST_TOKEN");
@@ -361,7 +361,7 @@ test("a returned P1S model id takes precedence over a stale status-only serial f
 test("a stale P1S camera setting never opens a camera on a status-only target", async () => {
   const printer = new BambuImplementation();
   const options = {bambuModel:"p1s", timeoutMs:50};
-  for (const serial of ["32XTEST","331TEST"]) {
+  for (const serial of ["331TEST"]) {
     assert.throws(() => printer.cameraStreamStart("127.0.0.1", serial, "TEST_TOKEN", options), /status only/i);
     await assert.rejects(printer.cameraSnapshot("127.0.0.1", serial, "TEST_TOKEN", options), /status only/i);
   }

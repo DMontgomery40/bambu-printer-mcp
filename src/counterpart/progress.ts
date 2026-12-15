@@ -4,8 +4,9 @@
  * tool share it. Display data only: never a safety decision.
  */
 import path from "node:path";
+import { h3cRackSlot } from "../ams-rack.js";
 import { BAMBU_STAGES } from "../printers/bambu-stages.js";
-import { activeExtruder, activeNozzleTemperature, unsigned32 } from "../printers/extruders.js";
+import { activeExtruder, activeNozzleTemperature, activeRackTray, unsigned32 } from "../printers/extruders.js";
 import { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES, type HmsText } from "../safety/hms-messages.js";
 import { studioDownloadedText } from "../studio-hms-text.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
@@ -156,6 +157,12 @@ function described(slot: string, tray: Record<string, any> | undefined): NonNull
  * printer's external spool ("254"/"255" per nozzle on dual-nozzle printers).
  */
 function activeFilament(raw: Record<string, any>, model: string): PrintProgress["activeFilament"] {
+  if (normalizeModel(model) === "h3c") {
+    const index = activeRackTray(raw);
+    if (index === undefined) return undefined;
+    const { ams_id, slot_id } = h3cRackSlot(index);
+    return described(String(index), amsTray(raw, ams_id, slot_id));
+  }
   const dualNozzle = isDualNozzleModel(model);
   const extruder = activeExtruder(raw);
   const snow = unsigned32(extruder?.snow);

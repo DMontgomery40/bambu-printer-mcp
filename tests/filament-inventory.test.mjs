@@ -89,6 +89,20 @@ for (const [name, options] of [
   });
 }
 
+test("H3C inventory prefers the active dock or unload over a stale local tray", async t => {
+  const tray = id => ({ id, state: 11, tray_info_idx: "GFL99", tray_type: "PLA" });
+  const ams = { tray_now: "8", ams: [{ id: "32", tray: [tray("8"), tray("0")] }] };
+  for (const [snow, expected] of [[8192, 28], [0xffff, null], [undefined, 36]]) {
+    const raw = { ams, device: { extruder: { state: 2, info: [{ id: 0, snow }] } } };
+    const { inventory } = await inventoryFixture(t, {
+      binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles",
+      bambuModel: "h3c", status: { connected: true, model: "H3C", status: "IDLE", raw },
+    });
+    assert.equal(inventory.current_slot, expected);
+    assert.deepEqual(inventory.trays.map(tray => tray.slot), [36, 28]);
+  }
+});
+
 test("filament inventory does not borrow profiles when its explicit root is missing", async t => {
   const { inventory } = await inventoryFixture(t, {
     binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles", missing: true,

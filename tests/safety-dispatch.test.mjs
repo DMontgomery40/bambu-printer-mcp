@@ -1,3 +1,4 @@
+import {freshH3c, job as h3cJob} from "./support/h3c.mjs";
 import {trackedMkdtemp} from './support/temp.mjs';
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -263,60 +264,58 @@ for (const route of ["legacy 3MF", "raw upload-and-print", "remote start"]) {
   });
 }
 
-// The H3C is recognised in status only (src/safety/status-only-models.ts). Synthetic fresh reports: its model id N10
-// and serial prefix 32X come from Bambu Studio's resources/printers/N10.json, not from a captured H3C report.
-const h3cStatus = (raw = {}) => safetyStatus({ model: "h3c", model_id: "N10", ...raw });
-const H3C_REFUSAL = /Bambu Lab H3C.*status only.*nothing was sent/i;
-
-for (const route of ["legacy 3MF", "raw upload-and-print", "remote start"]) {
-  test(`${route} refuses a fresh H3C report at the live check, before upload or dispatch`, async (t) => {
-    const file = await fixture(t, { raw: route !== "legacy 3MF" });
-    const { printer, events } = isolatedPrinter(h3cStatus());
-    printer.ftpDownload = async (_host, _token, _remote, destination) => fs.copyFile(file, destination);
-    const print = route === "legacy 3MF"
-      ? printer.print3mf(host, serial, token, { projectName: "h3c", filePath: file, bambuModel: "p1s", nozzleDiameters: [0.4], useAMS: false })
-      : route === "raw upload-and-print"
-        ? printer.uploadFile(host, serial, token, file, "h3c.gcode", true, "p1s")
-        : printer.startJob(host, serial, token, "h3c.gcode", "p1s");
-    await assert.rejects(print, H3C_REFUSAL);
-    assert.ok(events.some(({ action }) => action === "status"), "refused at the fresh identity check");
-    assertNoDispatch(events);
+test("H3C sends the checked plate and both AMS-3H representations to the root over LAN", async t => {
+  const status = freshH3c();
+  const file = await fixture(t, {
+    model: "h3c", material: "PLA;PLA", plateFilamentIds: [0, 1], gcode: h3cJob,
+    project: { filament_type: ["PLA", "PLA"], filament_colour: ["#FFFFFF", "#000000"] },
   });
-}
+  const options = { projectName: "rack", filePath: file, bambuModel: "h3c", nozzleDiameters: [0.4],
+    useAMS: true, amsSlots: [36, 28], timelapse: true };
+  const {printer, events} = isolatedPrinter(status);
+  const started = await printer.print3mf(host, status.serial, token, options);
+  const upload = events.find(e => e.action === "upload");
+  assert.match(upload.remote, /^\/checked-[^/]+\.3mf$/);
+  assert.deepEqual(upload.bytes, await fs.readFile(file));
+  const {print} = events.find(e => e.action === "publish").payload;
+  assert.equal(print.command, "project_file");
+  assert.equal(print.url, "ftp://" + upload.remote.slice(1));
+  assert.equal(print.param, "Metadata/plate_1.gcode");
+  assert.equal(print.timelapse, true);
+  assert.equal(print.nozzle_offset_cali, 0);
+  assert.deepEqual(print.ams_mapping, [36, 28]);
+  assert.deepEqual(print.ams_mapping2, [{ams_id: 32, slot_id: 8}, {ams_id: 32, slot_id: 0}]);
 
-test("manual heating refuses a fresh H3C report before publishing, and heater-off is still sent", async () => {
-  for (const [component, target, material] of [["nozzle", 220, "PLA"], ["bed", 60, undefined]]) {
-    const { printer, events } = isolatedPrinter(h3cStatus());
-    await assert.rejects(printer.setTemperature(host, serial, token, component, target, "p1s", material, 0.4), H3C_REFUSAL);
-    assertNoDispatch(events);
+  // H3C reports the extracted plate and keeps the project name in subtask_name.
+  const commands = [];
+  await printer.pauseJob(host, status.serial, token, async () => commands.push("pause"));
+  Object.assign(status.raw, {gcode_state: "PAUSE", subtask_name: started.subtaskName, gcode_file: "/data/Metadata/plate_1.gcode"});
+  const resumed = await printer.resumeJob(host, status.serial, token, async (active, recheck) => {
+    await recheck();
+    active();
+    commands.push("resume");
+  });
+  assert.equal(resumed.bytesVerified, true);
+  await printer.cancelJob(host, status.serial, token, async () => { commands.push("stop"); return {status: "success"}; });
+  assert.deepEqual(commands, ["pause", "resume", "stop"]);
+  await assert.rejects(printer.resumeJob(host, status.serial, token), /inspected|cancelled/);
+
+  for (const change of [{autoOffsetCali: 1}, {autoOffsetCali: 2}, {useAMS: false}, {amsSlots: [8, 0]}, {amsSlots: [36, 36]}, {amsSlots: [36, 254]}]) {
+    const rejected = isolatedPrinter(freshH3c());
+    await assert.rejects(rejected.printer.print3mf(host, status.serial, token, {...options, ...change}), /H3C|AMS-3H/);
+    assertNoDispatch(rejected.events);
   }
-  for (const component of ["nozzle", "bed"]) {
-    const { printer, events } = isolatedPrinter(h3cStatus());
-    const result = await printer.setTemperature(host, serial, token, component, 0);
-    assert.equal(result.status, "success");
-    assert.match(JSON.stringify(events.find(({ action }) => action === "publish").payload), component === "nozzle" ? /M104 S0/ : /M140 S0/);
-  }
 });
 
-test("an upload without printing refuses a printable file on a fresh H3C report before uploading", async (t) => {
-  const file = await fixture(t, { raw: true });
-  const { printer, events } = isolatedPrinter(h3cStatus());
-  await assert.rejects(printer.uploadFile(host, serial, token, file, "h3c.gcode", false, "p1s"), H3C_REFUSAL);
-  assertNoDispatch(events);
-});
-
-test("stop on an H3C needs no identity check", async () => {
-  const { printer, events } = isolatedPrinter(h3cStatus());
-  let stopped = 0;
-  await printer.cancelJob(host, serial, token, async () => { stopped++; return { status: "success" }; });
-  assert.equal(stopped, 1);
-  assert.deepEqual(events.filter(({ action }) => action === "status"), [], "stop never waits on a fresh identity read");
-});
-
-test("clearing errors on an H3C refuses before the prompt and sends nothing", async () => {
-  const { printer, events, prompts } = isolatedPrinter(h3cStatus({ print_error: 1234 }));
-  await assert.rejects(printer.clearHmsErrors(host, serial, token), H3C_REFUSAL);
-  assert.deepEqual(prompts, [], "nobody is asked to confirm a clear that cannot be sent");
+test("H3C never accepts a conventional AMS write or stale P1S project", async t => {
+  const {printer, events} = isolatedPrinter(freshH3c());
+  const filePath = await fixture(t);
+  await assert.rejects(printer.print3mf(host, "32XTEST", token, {
+    projectName: "wrong", filePath, bambuModel: "p1s", nozzleDiameters: [0.4], useAMS: false,
+  }), /model|identity|match/i);
+  await assert.rejects(printer.rereadAmsRfid(host, "32XTEST", token, 0, 0), /AMS-3H/);
+  await assert.rejects(printer.setAmsDrying(host, "32XTEST", token, "start", 0), /AMS-3H/);
+  await assert.rejects(printer.setAmsSlot(host, "32XTEST", token, {}), /AMS-3H/);
   assertNoDispatch(events);
 });
 
@@ -362,7 +361,7 @@ test("an upload without printing refuses a printable file on a fresh P3C report 
   assertNoDispatch(events);
 });
 
-test("stop on an P3C needs no identity check", async () => {
+test("stop on a P3C needs no identity check", async () => {
   const { printer, events } = isolatedPrinter(p3cStatus());
   let stopped = 0;
   await printer.cancelJob(host, serial, token, async () => { stopped++; return { status: "success" }; });
@@ -370,7 +369,7 @@ test("stop on an P3C needs no identity check", async () => {
   assert.deepEqual(events.filter(({ action }) => action === "status"), [], "stop never waits on a fresh identity read");
 });
 
-test("clearing errors on an P3C refuses before the prompt and sends nothing", async () => {
+test("clearing errors on a P3C refuses before the prompt and sends nothing", async () => {
   const { printer, events, prompts } = isolatedPrinter(p3cStatus({ print_error: 1234 }));
   await assert.rejects(printer.clearHmsErrors(host, serial, token), P3C_REFUSAL);
   assert.deepEqual(prompts, [], "nobody is asked to confirm a clear that cannot be sent");
@@ -436,18 +435,7 @@ async function pausedJob(t, { confirm = async () => true, resumeStateDir } = {})
   return job;
 }
 
-test("resume refuses a paused job once the fresh report identifies an H3C, before re-reading or publishing", async (t) => {
-  const job = await pausedJob(t);
-  job.printer.getSafetyStatus = async () => {
-    job.events.push({ action: "status" });
-    return h3cStatus(job.report);
-  };
-  await assert.rejects(job.printer.resumeJob(host, serial, token), H3C_REFUSAL);
-  assert.deepEqual(job.published(), [], "no resume command is sent");
-  assert.deepEqual(job.prompts, []);
-});
-
-test("resume refuses a paused job once the fresh report identifies an P3C, before re-reading or publishing", async (t) => {
+test("resume refuses a paused job once the fresh report identifies a P3C, before re-reading or publishing", async (t) => {
   const job = await pausedJob(t);
   job.printer.getSafetyStatus = async () => {
     job.events.push({ action: "status" });
@@ -1649,16 +1637,16 @@ test("cancelling during FTPS never sends the print command", async t => {
 test("a non-printable upload also checks the reported model before transferring bytes", async t => {
   const file = path.join(path.dirname(await fixture(t, {raw:true})), "notes.txt");
   await fs.writeFile(file, "notes");
-  const {printer, events} = isolatedPrinter(h3cStatus());
-  await assert.rejects(printer.uploadFile(host, "ZZZTEST", token, file, "notes.txt", false, "p1s"), H3C_REFUSAL);
+  const {printer, events} = isolatedPrinter(p3cStatus());
+  await assert.rejects(printer.uploadFile(host, "ZZZTEST", token, file, "notes.txt", false, "p1s"), P3C_REFUSAL);
   assert.deepEqual(events.map(event => event.action), ["status"]);
-  await assert.rejects(printer.uploadFile(host, "32XTEST", token, file, "notes.txt", false, "p1s"), /H3C.*status only/i);
+  await assert.rejects(printer.uploadFile(host, "331TEST", token, file, "notes.txt", false, "p1s"), /P3C.*status only/i);
   await assert.rejects(printer.setAmsSlot(host, "331TEST", token, {}), /P3C.*status only/i);
   assert.equal(events.length, 1);
 });
 
-test("an unfamiliar serial reporting N10 cannot change accessories, pause or delete files", async () => {
-  const { printer, events } = isolatedPrinter(h3cStatus());
+test("an unfamiliar serial reporting N11 cannot change accessories, pause or delete files", async () => {
+  const { printer, events } = isolatedPrinter(p3cStatus());
   const target = [host, "ZZZTEST", token];
   printer.ftpDelete = async () => { events.push({action:"delete"}); };
   const writes = [
@@ -1672,6 +1660,6 @@ test("an unfamiliar serial reporting N10 cannot change accessories, pause or del
     () => printer.setAmsDrying(...target, "start", 0),
     () => printer.deleteFile(...target, "example.3mf", true, "p1s"),
   ];
-  for (const write of writes) await assert.rejects(write(), H3C_REFUSAL);
+  for (const write of writes) await assert.rejects(write(), P3C_REFUSAL);
   assert.deepEqual(events.map(event => event.action), writes.map(() => "status"));
 });

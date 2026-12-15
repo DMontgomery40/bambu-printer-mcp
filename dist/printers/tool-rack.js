@@ -1,10 +1,12 @@
+import { rackZones, remoteDrying } from "../ams-3h.js";
+import { AMS_3H, h3cTrayIndex } from "../ams-rack.js";
 /**
  * Read-only decoding of a tool-rack printer's report, as Bambu Studio reads it, for get_printer_status.
  *
  * Source: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5),
  * src/slic3r/GUI/DeviceCore: DevNozzleRack.h/.cpp (ParseRackInfoV1_0), DevNozzleSystem.cpp (ParseV2_0),
  * DevFilaSystem.cpp (ParseAmsInfo), DevDefs.h (DevAmsType) and DevUtil.cpp (get_flag_bits).
- * No H3C report has been captured: the field layout is Studio's, not an observed printer's.
+ * Compared with a live H3C report, including its nine docks and AMS-3H.
  *
  * This only names what the report says. It is never safety evidence: nothing here selects a nozzle, a filament or a
  * spool, and a rack position, a nozzle id, a logical filament and a profile variant stay separate values.
@@ -18,7 +20,7 @@ const RACK_TYPE = { 0: "AB", 1: "A", 2: "B", 3: "C" };
 const RACK_AB_POSITION = { 0: "unknown", 1: "a-top", 2: "b-top", 3: "centre" };
 /** DevDefs.h DevAmsType for the rack AMS units (devAmsTypeUtil::IsRackAms); Studio names ZMULTI_A "AMS-3H". */
 const RACK_AMS_TYPE = { 6: "AMS-3H", 7: "AMS-B" };
-const SOURCE = "Bambu Studio 02.09.01.70 field layout (DevNozzleRack, DevNozzleSystem, DevFilaSystem); not verified against an H3C report";
+const SOURCE = "Bambu Studio 02.09.01.70 field layout (DevNozzleRack, DevNozzleSystem, DevFilaSystem); status fields compared with a live H3C report";
 /** An integer field, as Studio's `.get<int>()` reads it: a JSON integer only, never a numeric string. */
 function int(value) {
     return typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;
@@ -86,6 +88,13 @@ function decodeNozzle(entry, nozzle, rack) {
         decoded.feedingSlot = { amsId: bits(snow, 8, 8), slotId: bits(snow, 0, 8) };
     if (Array.isArray(entry.bind_ams))
         decoded.boundAms = entry.bind_ams.filter((value) => Number.isSafeInteger(value) && rack.amsIds.has(value));
+    // DevNozzleSystem.h and ParseV2_0: p_t is seconds, c_t counts changes.
+    if (Number.isSafeInteger(entry.p_t) && entry.p_t >= 0)
+        decoded.printSeconds = entry.p_t;
+    if (Number.isSafeInteger(entry.c_t) && entry.c_t >= 0)
+        decoded.switchCount = entry.c_t;
+    if (Number.isFinite(entry.wear) && entry.wear >= 0)
+        decoded.wear = entry.wear;
     if (typeof entry.sn === "string" && entry.sn)
         decoded.serial = entry.sn;
     if (typeof entry.fila_id === "string" && entry.fila_id)
@@ -109,7 +118,12 @@ function rackAmsUnits(raw) {
         if (id === undefined || typeof unit.info !== "string" || !/^[0-9a-f]{1,13}$/i.test(unit.info.trim()))
             return [];
         const type = RACK_AMS_TYPE[bits(Number.parseInt(unit.info.trim(), 16), 0, 4)];
-        return type ? [{ id: String(id), type, trays: Array.isArray(unit.tray) ? unit.tray.length : 0 }] : [];
+        if (!type)
+            return [];
+        const zones = id === AMS_3H && type === "AMS-3H" ? rackZones(unit) : undefined;
+        return [{ id: String(id), type, trays: Array.isArray(unit.tray) ? unit.tray.length : 0,
+                ...(zones ? { zones, remoteDrying: remoteDrying(raw) && zones.some(zone => zone.supportsDrying) } : {}),
+            }];
     });
 }
 /** The tool rack, nozzles and rack AMS units a report describes, or undefined when it describes none of them. */
@@ -128,6 +142,12 @@ export function decodeToolRack(raw) {
         })
         : [];
     const rackAms = rackAmsUnits(raw);
+    if (rackAms.some(unit => unit.id === String(AMS_3H) && unit.zones)) {
+        for (const nozzle of nozzles) {
+            if (nozzle.addrId !== undefined)
+                nozzle.dockTray = h3cTrayIndex(AMS_3H, nozzle.addrId);
+        }
+    }
     if (!holder && nozzles.length === 0 && rackAms.length === 0)
         return undefined;
     return { source: SOURCE, ...(holder ? { holder } : {}), nozzles, rackAms };

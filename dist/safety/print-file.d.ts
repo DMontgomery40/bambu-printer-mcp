@@ -15,6 +15,8 @@ export interface PrintFileInspection {
     nozzleFlows?: string[];
     /** Physical nozzle index for each declared filament, composed from the selected plate headers. */
     filamentNozzleIndices?: number[];
+    /** H3C plate-local hotend groups, independent of its single extruder and physical rack addresses. */
+    filamentNozzleGroups?: number[];
     /** Every project filament as project_settings.config declares it, for PrintParams.ams_mapping_info. */
     projectFilaments?: ProjectFilament[];
 }

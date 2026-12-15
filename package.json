@@ -1,10 +1,10 @@
 {
   "name": "bambu-printer-mcp",
-  "version": "1.1.120",
+  "version": "1.1.121",
   "description": "MCP server for Bambu Lab 3D printers with STL manipulation, slicing, and print management",
   "counterpart": {
     "contract": "counterpart/1",
-    "notes": "Matches spool choices to the colours used by a 3MF plate and keeps single-part colour edits when slicing.",
+    "notes": "Adds Bambu Lab H3C setup, camera, slicing, and checked LAN printing with AMS-3H rack controls and zone drying.",
     "autoUpdate": true
   },
   "main": "dist/index.js",
@@ -55,7 +55,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "bambu-node": "3.22.21",
-    "basic-ftp": "^6.2.6",
+    "basic-ftp": "6.2.6",
     "dotenv": "^16.3.1",
     "jszip": "^3.10.2",
     "mqtt": "^5.17.0",

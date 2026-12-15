@@ -10,6 +10,8 @@ export interface PrinterStateRequirements {
     usedFilamentPositions?: number[];
     /** Verified physical nozzle index for each project filament, composed from the inspected plate mappings. */
     filamentNozzleIndices?: number[];
+    /** Selected H3C plate's logical hotend group per filament. Each group binds one AMS-3H dock. */
+    filamentNozzleGroups?: number[];
     amsMapping?: number[];
     useAMS?: boolean;
     requireIdle?: boolean;

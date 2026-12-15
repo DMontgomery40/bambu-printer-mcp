@@ -1,15 +1,16 @@
 import { PrinterRefusal } from "../refusal.js";
+import { h3cFeeds } from "./h3c.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import { isDualNozzleModel, normalizeMaterial, normalizeModel } from "./limits.js";
 import { assertNotStatusOnly, statusOnlyModel, statusOnlyModelFromSerial } from "./status-only-models.js";
 const MAX_REPORT_AGE_MS = 15000;
 let freshStatusSequence = 0;
 export const MODEL_IDS = {
-    O1C: "H2C", O1C2: "H2C", O1D: "H2D", O1E: "H2D Pro", O1S: "H2S", N6: "X2D",
+    N10: "H3C", O1C: "H2C", O1C2: "H2C", O1D: "H2D", O1E: "H2D Pro", O1S: "H2S", N6: "X2D",
     N2S: "A1", A1M: "A1 Mini", C11: "P1P", C12: "P1S", C13: "X1E", "BL-P001": "X1C", "BL-P002": "X1",
 };
 export const SERIAL_MODELS = {
-    "093": "H2S", "094": "H2D", "31B": "H2C", "239": "H2D Pro", "20P": "X2D",
+    "32X": "H3C", "093": "H2S", "094": "H2D", "31B": "H2C", "239": "H2D Pro", "20P": "X2D",
     "00M": "X1C", "00W": "X1", "03W": "X1E", "01S": "P1P", "01P": "P1S", "22E": "P2S", "039": "A1", "030": "A1 Mini",
 };
 function object(value) {
@@ -34,8 +35,8 @@ function observedIdentity(raw, configuredSerial) {
     if (recognizedModelFromModelId)
         models.unshift(recognizedModelFromModelId);
     const hasReportedModel = models.length > 0;
-    const serials = [raw.serial, raw.serial_number, raw.sn, raw.device?.sn,
-        ...(Array.isArray(raw.modules) ? raw.modules.filter((module) => module?.name === "ota").map((module) => module.sn) : [])]
+    const ota = Array.isArray(raw.modules) ? raw.modules.filter((module) => module?.name === "ota") : [];
+    const serials = [raw.serial, raw.serial_number, raw.sn, raw.device?.sn, ...ota.map((module) => module.sn)]
         .filter(value => typeof value === "string" && value.trim()).map(value => value.trim());
     if (serials.some(serial => serial.toUpperCase() !== configuredSerial.trim().toUpperCase())) {
         throw new Error("Printer-returned serial does not match the configured printer serial.");
@@ -44,6 +45,12 @@ function observedIdentity(raw, configuredSerial) {
         const model = normalizeModel(SERIAL_MODELS[serial.toUpperCase().slice(0, 3)] ?? "") ?? statusOnlyModelFromSerial(serial);
         if (model)
             models.push(model);
+    }
+    // The OTA product name may corroborate or contradict an H3C report, never identify it on its own.
+    for (const module of ota) {
+        const product = typeof module.product_name === "string" ? reportedModel(module.product_name) : undefined;
+        if (product && models.length && (product === "h3c" || models.includes("h3c")))
+            models.push(product);
     }
     if (new Set(models).size > 1)
         throw new Error("Printer returned contradictory model identity information.");
@@ -483,13 +490,16 @@ export function validatePrinterState(status, requirements) {
             throw new Error("The currently loaded spool differs from the tray checked for this G-code job.");
         }
     }
-    const nozzles = requirements.nozzleDiameters.length ? reportedNozzles(raw, model) : [];
+    const rack = model === "h3c" && requirements.nozzleDiameters.length ? h3cFeeds(raw, requirements) : undefined;
+    const nozzles = rack
+        ? Array.from(rack.values(), ({ index, diameter, type }) => ({ index, diameter, ...nozzleTypeAndFlow(type) }))
+        : requirements.nozzleDiameters.length ? reportedNozzles(raw, model) : [];
     if (requirements.nozzleDiameters.length && isDualNozzleModel(model) &&
         !Array.isArray(raw.device?.nozzle?.info) && !Array.isArray(raw.nozzle_diameter)) {
         throw new Error("A scalar legacy nozzle report is ambiguous for this multi-nozzle printer; fresh per-nozzle configuration is required.");
     }
-    // Without a physical selection, a scalar file requirement must match every reported nozzle.
-    const broadcast = !requirements.usedNozzleIndices && requirements.nozzleDiameters.length === 1 && nozzles.length > 1;
+    // A uniform plate must match every selected rack dock, or every reported nozzle on other machines.
+    const broadcast = !requirements.usedNozzleIndices && requirements.nozzleDiameters.length === 1 && (nozzles.length > 1 || !!rack);
     const expectedDiameters = broadcast ? nozzles.map(() => requirements.nozzleDiameters[0]) : requirements.nozzleDiameters;
     const indices = requirements.usedNozzleIndices ?? (broadcast ? nozzles.map(nozzle => nozzle.index) : requirements.nozzleDiameters.map((_, index) => index));
     if (indices.length !== expectedDiameters.length || (!requirements.usedNozzleIndices && nozzles.length !== expectedDiameters.length)) {
@@ -510,7 +520,7 @@ export function validatePrinterState(status, requirements) {
     });
     const filaments = [];
     // Heating the bed alone has no filament requirement. All other callers declare each used material.
-    if (requirements.verifyMaterials !== false && (requirements.materials !== undefined || requirements.nozzleDiameters.length)) {
+    if (rack || (requirements.verifyMaterials !== false && (requirements.materials !== undefined || requirements.nozzleDiameters.length))) {
         const materials = requirements.materials ?? [];
         const positions = requirements.usedFilamentPositions ?? materials.map((_, index) => index);
         // 255 is the right/main nozzle external spool only on dual-nozzle printers.
@@ -539,7 +549,7 @@ export function validatePrinterState(status, requirements) {
                 if (trayIndex !== externalForNozzle)
                     throw new Error(`External spool ${trayIndex} does not feed physical nozzle ${physicalNozzle} for filament position ${position}; use spool ${externalForNozzle}.`);
             }
-            const tray = trayIndex >= 254 ? externalTray(raw, trayIndex, model) : mappedTray(raw, trayIndex);
+            const tray = rack ? rack.get(trayIndex)?.tray : trayIndex >= 254 ? externalTray(raw, trayIndex, model) : mappedTray(raw, trayIndex);
             const reportedType = typeof tray?.tray_type === "string" ? tray.tray_type.trim() : "";
             if (reportedType && normalizeMaterial(reportedType) !== material)
                 throw new Error(`Reported material ${reportedType} in slot ${trayIndex} contradicts declared ${materials[position]}.`);
@@ -563,7 +573,7 @@ export function manualHeatingRequirements(status, model, nozzleDiameter, materia
     const raw = status?.raw;
     if (!object(raw))
         throw new Error("A fresh printer report is required for manual nozzle heating.");
-    if (isDualNozzleModel(normalized) || reportedNozzles(raw, normalized).some(nozzle => nozzle.index !== 0)) {
+    if (normalized === "h3c" || normalizeModel(status.model) === "h3c" || isDualNozzleModel(normalized) || reportedNozzles(raw, normalized).some(nozzle => nozzle.index !== 0)) {
         throw new Error("Manual heating cannot verify the active nozzle and loaded material on this multi-nozzle printer. Use a checked sliced print instead.");
     }
     const requirements = {

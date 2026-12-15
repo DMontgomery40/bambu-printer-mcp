@@ -219,6 +219,14 @@ function deriveNozzleVolumeType(flat, override) {
     }
     const def = flat["default_nozzle_volume_type"];
     if (Array.isArray(def) && def.every((v) => typeof v === "string")) {
+        // Studio's H3C default lists nine dock capabilities (including a TPU285
+        // dock) for one extruder. Select Standard only for this stock rack;
+        // explicit project flow settings still go through the check above.
+        if (flat.printer_model === "Bambu Lab H3C" && inferExtruderCount(flat) === 1 &&
+            def.length === 9 && def.every((v, i) => v === (i === 7 ? "TPU285" : "Standard"))) {
+            flat.nozzle_volume_type = ["Standard"];
+            return;
+        }
         enforceMatchingNozzles(def);
         flat["nozzle_volume_type"] = [...def];
         return;

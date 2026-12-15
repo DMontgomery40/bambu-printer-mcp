@@ -3,6 +3,7 @@
  * VIRTUAL_TRAY_MAIN_ID / VIRTUAL_TRAY_DEPUTY_ID). Single-nozzle printers keep 254 only. */
 export interface AmsTrayValueOptions {
     dualNozzle?: boolean;
+    ams3h?: boolean;
 }
 export declare function describeAmsTrayRange(options?: AmsTrayValueOptions): string;
 export declare function normalizeBridgeAmsTrayValue(value: unknown, label: string, options?: AmsTrayValueOptions): number;

@@ -20,6 +20,7 @@ test("feedFromBambuReport reads AMS trays and external spools only from a connec
   assert.equal(feedFromBambuReport({ ams: { ams: [{ id: "0", tray: [] }] } }, true, false).ams_slots, 0, "a unit reporting no trays counts none");
   // Codex review of #170: a unit without its tray list counts as its kind holds: an AMS HT (id 128 on) one, an AMS four.
   assert.equal(feedFromBambuReport({ ams: { ams: [{ id: "128" }] } }, true, false).ams_slots, 1);
+  assert.equal(feedFromBambuReport({ ams: { ams: [{ id: "32" }] } }, true, false).ams_slots, 9);
   assert.equal(feedFromBambuReport({ ams: { ams: [{ id: "0" }] } }, true, false).ams_slots, 4);
   assert.deepEqual(feedFromBambuReport(two, true, false), { known: true, ams_slots: 5, external: 1, source: "the printer reports 2 AMS units" });
 });

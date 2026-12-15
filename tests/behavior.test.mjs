@@ -43,7 +43,7 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..");
 const SERVER_ENTRY = path.join(REPO_ROOT, "dist", "index.js");
 const SAMPLE_STL = path.join(REPO_ROOT, "test", "sample_cube.stl");
-const EXPECTED_BAMBU_MODELS = ["p1s", "p1p", "p2s", "x1c", "x1e", "a1", "a1mini", "h2d", "h2dpro", "h2s", "h2c", "x2d"];
+const EXPECTED_BAMBU_MODELS = ["p1s", "p1p", "p2s", "x1c", "x1e", "a1", "a1mini", "h2d", "h2dpro", "h2s", "h2c", "h3c", "x2d"];
 
 async function writeSliced3mfFixture({
   name = "h2-project-filament",
@@ -709,13 +709,22 @@ test("printer model safety: schema requires bambu_model, rejects missing/invalid
     `Error must reject invalid model, got: ${badModelError}`
   );
 
-  // --- The H3C is recognised in printer status only, so it is not a bambu_model value ---
+  // --- The P3C is recognised in printer status only, so it is not a bambu_model value ---
   const statusOnlyResult = await client.callTool({
     name: "print_3mf",
-    arguments: { three_mf_path: "/tmp/nonexistent_test.3mf", bambu_model: "h3c" },
+    arguments: { three_mf_path: "/tmp/nonexistent_test.3mf", bambu_model: "p3c" },
   });
-  assert.equal(statusOnlyResult.isError, true, "print_3mf with the status-only H3C must error");
-  assert.match(statusOnlyResult.content?.[0]?.text || "", /H3C in printer status only/);
+  assert.equal(statusOnlyResult.isError, true, "print_3mf with the status-only P3C must error");
+  assert.match(statusOnlyResult.content?.[0]?.text || "", /P3C in printer status only/);
+
+  for (const connection_mode of ["bambu_network", "bambu_native", "bambu_connect"]) {
+    const unsupported = await client.callTool({
+      name: "print_3mf",
+      arguments: { three_mf_path: "/tmp/nonexistent_test.3mf", bambu_model: "h3c", connection_mode },
+    });
+    assert.equal(unsupported.isError, true);
+    assert.match(unsupported.content[0].text, /H3C requires print_3mf with connection_mode lan_mqtt_ftps/);
+  }
 
   // --- Runtime validation: every valid model, including H2C, passes model validation ---
   for (const bambuModel of EXPECTED_BAMBU_MODELS) {
@@ -3234,14 +3243,14 @@ test("slice_stl refuses a two-colour slice on a P1S with no AMS, with the filame
   assert.equal(s.slicer_result.sliced_plates[0].filament_change_times, 85, "the slicer's result comes with the refusal");
 });
 
-// Synthetic H3C report (Studio N10.json model id): its tool rack and AMS-3H aren't decoded, so the P1S external-spool
+// Synthetic P3C report (Studio N11.json model id): its feeds aren't decoded, so the P1S external-spool
 // and empty-AMS rules must not refuse the slice as if it were a P1S with no AMS.
-test("slice_stl leaves an H3C's filament feed unknown instead of counting it by the requested model", async (t) => {
-  const h3c = { connected: true, model: "H3C", status: "IDLE", raw: { gcode_state: "IDLE", model_id: "N10", ams: { ams: [], ams_exist_bits: "0", tray_now: "255" } } };
-  const result = await sliceWithFakeBambuSlicer(t, { result: "p1s-dad-two-colours.json", status: h3c, arguments: { use_printer_filaments: true } });
+test("slice_stl leaves a P3C's filament feed unknown instead of counting it by the requested model", async (t) => {
+  const p3c = { connected: true, model: "P3C", status: "IDLE", raw: { gcode_state: "IDLE", model_id: "N11", ams: { ams: [], ams_exist_bits: "0", tray_now: "255" } } };
+  const result = await sliceWithFakeBambuSlicer(t, { result: "p1s-dad-two-colours.json", status: p3c, arguments: { use_printer_filaments: true } });
   assert.equal(result.isError, undefined, result.content?.[0]?.text);
   assert.equal(result.structuredContent.filament_feed.printer, "unknown");
-  assert.match(result.structuredContent.filament_feed.source, /Bambu Lab H3C/);
+  assert.match(result.structuredContent.filament_feed.source, /Bambu Lab P3C/);
 });
 
 test("slice_stl returns the two-colour slice with its changes when the person will change filament by hand", async (t) => {

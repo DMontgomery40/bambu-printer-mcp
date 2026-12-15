@@ -1,10 +1,11 @@
+import { type RackZone } from "../ams-3h.js";
 /**
  * Read-only decoding of a tool-rack printer's report, as Bambu Studio reads it, for get_printer_status.
  *
  * Source: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5),
  * src/slic3r/GUI/DeviceCore: DevNozzleRack.h/.cpp (ParseRackInfoV1_0), DevNozzleSystem.cpp (ParseV2_0),
  * DevFilaSystem.cpp (ParseAmsInfo), DevDefs.h (DevAmsType) and DevUtil.cpp (get_flag_bits).
- * No H3C report has been captured: the field layout is Studio's, not an observed printer's.
+ * Compared with a live H3C report, including its nine docks and AMS-3H.
  *
  * This only names what the report says. It is never safety evidence: nothing here selects a nozzle, a filament or a
  * spool, and a rack position, a nozzle id, a logical filament and a profile variant stay separate values.
@@ -28,6 +29,12 @@ export interface ToolRackNozzle {
     nozzleId: number;
     onRack: boolean;
     addrId?: number;
+    /** AMS-3H tray associated with the dock, including when the nozzle is in use. */
+    dockTray?: number;
+    printSeconds?: number;
+    switchCount?: number;
+    /** Firmware value, with no assumed scale or replacement threshold. */
+    wear?: number;
     /** DevNozzleRack::IsHotendDockingCalibrated: holder `info2` bit 5 + `addrId`, when both are reported. */
     dockCalibrated?: boolean;
     /** From `nozzle.exist`, bit `id`, when the report gives it. */
@@ -55,6 +62,8 @@ export interface ToolRackAms {
     id: string;
     type: string;
     trays: number;
+    remoteDrying?: boolean;
+    zones?: RackZone[];
 }
 export interface ToolRack {
     source: string;
