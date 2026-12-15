@@ -118,7 +118,7 @@ function requireIdleRack(raw) {
     if (raw.device?.holder?.stat !== 0 || raw.device.holder.job !== 0 || hexBits(raw.ams?.tray_reading_bits) !== 0n)
         throw new Error("H3C rack is busy or its state is unknown.");
 }
-function idleZone(zone) {
+export function idleZone(zone) {
     return zone.dryingState === "off" && zone.dryingPhase === "off" && zone.remainingMinutes === 0;
 }
 export function checkRackSlot(raw, slotId) {

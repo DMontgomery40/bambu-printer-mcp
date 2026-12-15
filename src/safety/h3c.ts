@@ -135,7 +135,7 @@ function requireIdleRack(raw: Record<string, any>): void {
     throw new Error("H3C rack is busy or its state is unknown.");
 }
 
-function idleZone(zone: RackZone): boolean {
+export function idleZone(zone: RackZone): boolean {
   return zone.dryingState === "off" && zone.dryingPhase === "off" && zone.remainingMinutes === 0;
 }
 

@@ -3,10 +3,10 @@
 ## Unreleased
 
 - Add Bambu Lab H3C setup, slicing, camera, progress and checked LAN printing for a direct AMS-3H. Map trays 28–36 to calibrated docks using the selected plate and fresh printer reports. Keep P3C status-only.
-- Show H3C nozzle usage, exchange counts and AMS-3H environmental readings by zone. Add checked local slot edits, RFID rereads and timed drying for unit 32. Read back drying state before reporting confirmation.
+- Show H3C nozzle usage, exchange counts and AMS-3H environmental readings by zone. Add checked local slot edits, RFID rereads and timed drying for unit 32. Report matching firmware refusals and check the heater state and timer before confirming a command.
 - Pin the FTPS data target for an explicitly configured loopback relay. Retry a local FFmpeg option error on builds that reject `tls_verify` for RTSPS.
 
-Hardware check on H3C firmware 01.01.03.00 with Bambu Studio 2.9.2.63: a 14-layer PLA Basic print finishes using 0.4 mm Standard hotends. The printer switches from white on tray 36 to black on tray 28 at layer 11. The live AMS-3H reports its two drying bays separately from seven ambient bays. Its heater controls, RFID and slot writes have mock coverage only. Mixed diameters or flow types, other feed systems and native plug-in dispatch remain outside this test.
+Hardware check on H3C firmware 01.01.03.00 with Bambu Studio 2.9.2.63: a 14-layer PLA Basic print finishes using 0.4 mm Standard hotends. The printer switches from white on tray 36 to black on tray 28 at layer 11. The live AMS-3H reports its two drying bays separately from seven ambient bays. Starting a 45 °C PLA cycle reaches the heater check. A stop during that check resets the timer to zero while the check remains active in the report. Keep the result unconfirmed until the state, phase and timer all indicate idle. RFID and slot writes have mock coverage only. Mixed diameters or flow types, other feed systems and native plug-in dispatch remain outside this test.
 
 ## [1.1.120] – 2026-12-12
 

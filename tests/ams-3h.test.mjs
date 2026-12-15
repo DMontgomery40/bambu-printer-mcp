@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {EventEmitter} from "node:events";
 import {test} from "node:test";
 import {BambuImplementation} from "../dist/printers/bambu.js";
 import {buildAmsSlotRequest, amsSlotWireIds} from "../dist/ams-slot.js";
@@ -10,8 +11,8 @@ import {freshH3c} from "./support/h3c.mjs";
 const target = ["127.0.0.1", "32XTEST", "TEST_TOKEN"];
 const options = {zoneId: 0, temperature: 55, durationHours: 8};
 
-// N10 01.01.03.00 reported two empty drying bays (5,7), separate from
-// its seven ambient slots. Simulate a loaded bay and all heater transitions.
+// N10 01.01.03.00 reports drying bays 5 and 7 separately from the seven ambient slots.
+// Use synthetic reports and a recording transport throughout.
 function rack() {
   const status = freshH3c(), raw = status.raw, unit = raw.ams.ams[0];
   raw.fun2 = "18F833B7F";
@@ -83,6 +84,67 @@ test("an unconfirmed AMS-3H start is never repeated, stop remains available with
     command: "ams_filament_drying", sequence_id: commands[1].sequence_id, ams_id: 32, mode: 0, filament: "",
     temp: 0, duration: 0, humidity: 0, rotate_tray: false, cooling_temp: 0, close_power_conflict: false,
   });
+});
+
+test("AMS-3H surfaces a matching refusal and never treats an accepted command as a state change", async () => {
+  const {dry, load, left, printer, commands} = rack();
+  load(left);
+  const client = new EventEmitter();
+  client.publish = async ({print}) => {
+    commands.push(print);
+    const answer = (id, failed) => client.emit("rawMessage", "report", JSON.stringify({print: {
+      command: print.command, sequence_id: id, result: failed ? "fail" : "success", err_code: failed ? 83935308 : 0,
+    }}));
+    answer("unrelated", true);
+    answer(print.sequence_id, commands.length === 1);
+  };
+  printer.getPrinter = async () => client;
+  await assert.rejects(dry(), /0500C04C.*currently drying/);
+  assert.equal((await dry()).confirmed, false);
+  assert.equal(client.listenerCount("rawMessage"), 0);
+  assert.equal(commands.length, 2);
+});
+
+test("AMS-3H timer changes cannot confirm a start or stop during heater checks", async () => {
+  const {dry, commands, load, left, right, heater, printer, status} = rack();
+  load(left);
+  load(right);
+  const settings = {zoneId: 0, temperature: 45, durationHours: 1};
+  // On the N10 the clock started before dry_setting populated. A stop then zeroed
+  // the clock while the firmware still reported Checking / Heating and reason 6.
+  printer.getSafetyStatus = async () => {
+    if (commands.length === 1) heater.dry_time = 60;
+    if (commands.length === 2) Object.assign(heater, {
+      dry_setting: {dry_duration: 1, dry_temperature: 45, dry_filament: "PLA"},
+      dry_sf_reason: [6], info: "240402016", dry_time: 0,
+    });
+    return status;
+  };
+  assert.equal((await dry("start", settings)).confirmed, false);
+  const stop = await dry("stop");
+  assert.equal(stop.confirmed, false);
+  assert.deepEqual([stop.zone.dryingState, stop.zone.dryingPhase, stop.zone.remainingMinutes],
+    ["checking", "heating", 0]);
+  await assert.rejects(dry("start", settings), /busy/);
+  assert.deepEqual(commands.map(c => c.mode), [1, 0]);
+  heater.info = "240402006"; // Even an off state conflicts with an active heating phase.
+  assert.equal((await dry("stop")).confirmed, false);
+  heater.info = "240002006";
+  heater.dry_sf_reason = [];
+  assert.equal((await dry("stop")).confirmed, true);
+});
+
+test("AMS-3H needs positive time even when a drying report matches the requested settings", async () => {
+  const {dry, load, left, heater, printer, status, commands} = rack();
+  load(left);
+  printer.getSafetyStatus = async () => {
+    if (commands.length) Object.assign(heater, {
+      info: "240402026", dry_time: 0, dry_setting: {dry_duration: 8, dry_filament: "PLA", dry_temperature: 55},
+    });
+    return status;
+  };
+  assert.equal((await dry()).confirmed, false);
+  assert.equal(commands.length, 1);
 });
 
 test("AMS-3H refuses unknown, conflicting or unsafe conditions before publishing", async () => {

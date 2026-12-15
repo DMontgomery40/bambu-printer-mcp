@@ -9,6 +9,8 @@ import {assertBambuToken} from "../host-credentials.js";
 import {cameraNumber} from "./camera-tools.js";
 import {cameraFrameParser, cameraAuth} from "./camera-wire.js";
 import { createHash } from "node:crypto";
+import { tableText } from "../counterpart/progress.js";
+import { PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
 import { controlReply, refusedControlMessage, type ControlReply } from "../control-reply.js";
 import { MODEL_IDS, SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, readFreshPrinterStatus } from "../safety/printer-state.js";
 import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
@@ -22,7 +24,7 @@ import os from "node:os";
 import { readSafe3mfArchive } from "../safety/archive.js";
 import { inspectPrintFile, type PrintFileInspection } from "../safety/print-file.js";
 import { isDualNozzleModel, normalizeModel, validateTemperature } from "../safety/limits.js";
-import { checkedDryingStart, checkRackSlot, rackUnit } from "../safety/h3c.js";
+import { checkedDryingStart, checkRackSlot, idleZone, rackUnit } from "../safety/h3c.js";
 import { rackDryingCommand, rackZones, type RackDryingOptions } from "../ams-3h.js";
 import { AMS_3H, h3cRackSlot, h3cTrayIndex, isH3cTray } from "../ams-rack.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, studioAmsMapping } from "../ams-mapping.js";
@@ -174,12 +176,17 @@ function publishStudioJson(client: BambuClient, message: Record<string, any>, qo
 const studioStopCommand = {
   invoke: (client: BambuClient) => publishStudioJson(client, { print: { command: "stop", param: "", sequence_id: String(Date.now()) } }, 1),
 };
+
+function controlSequenceId(): string {
+  return String(20_000 + (Date.now() % 1_000_000));
+}
+
 /**
  * Pause, Resume or Stop exactly as Bambu Studio sends them (MachineObject::command_task_*), with this server's own
  * 32-bit sequence id, so the printer's answer to this one control can be told apart from any other report.
  */
 function studioControl(command: "stop" | "pause" | "resume") {
-  const sequenceId = String(20_000 + (Date.now() % 1_000_000));
+  const sequenceId = controlSequenceId();
   return { command, sequenceId, invoke: (client: BambuClient) => publishStudioJson(client, { print: { command, param: "", sequence_id: sequenceId } }, 1) };
 }
 
@@ -2047,7 +2054,15 @@ export class BambuImplementation {
       const settings = start ? checkedDryingStart(before.raw, options) : undefined;
       const printer = await this.getPrinter(host, serial, token);
       assertActive();
-      await printer.publish(rackDryingCommand(String(Date.now()), settings));
+      const command = rackDryingCommand(controlSequenceId(), settings);
+      const answered = watchControlReply(printer, command.print.command, command.print.sequence_id, controlReplyMs());
+      await printer.publish(command);
+      const reply = await answered;
+      if (reply && !reply.accepted) {
+        const code = (reply.errCode >>> 0).toString(16).toUpperCase().padStart(8, "0");
+        const detail = tableText(PRINT_ERROR_MESSAGES, code, serial);
+        throw new Error(`AMS-3H drying ${start ? "start" : "stop"} refused (${code}). ${detail ?? "Check the printer."}`);
+      }
 
       const result = {ams_id: AMS_3H, action: start ? "start" : "stop",
         ...(settings && {zone_id: settings.zoneId, temperature: settings.temperature,
@@ -2059,10 +2074,12 @@ export class BambuImplementation {
         const heaters = zones?.filter(zone => zone.supportsDrying);
         const zone = heaters?.length === 1 ? heaters[0] : undefined;
         if (zone && (settings === undefined || zone.id === settings.zoneId)) {
+          // N10 can change the timer before it changes the heater state in either direction.
           const confirmed = settings
             ? zone.dryingState === "drying" && zone.targetTemperature === settings.temperature &&
-              zone.durationHours === settings.durationHours && zone.filament === settings.filament
-            : zone.dryingState === "off" && zone.remainingMinutes === 0;
+              zone.durationHours === settings.durationHours && zone.filament === settings.filament &&
+              zone.remainingMinutes !== undefined && zone.remainingMinutes > 0
+            : idleZone(zone);
           return {...result, status: confirmed ? "success" : "unconfirmed", confirmed, zone};
         }
       } catch { /* Command already sent. A missing report cannot prove success or justify a retry. */ }

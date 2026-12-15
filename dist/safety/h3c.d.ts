@@ -1,4 +1,4 @@
-import { type RackDryingOptions } from "../ams-3h.js";
+import { type RackZone, type RackDryingOptions } from "../ams-3h.js";
 import type { PrinterStateRequirements } from "./printer-state.js";
 /**
  * Bambu Studio 211e4497, DeviceCore/DevFilaSystem.cpp (GetTrayId, IsExist, GetTrayIdByAmsSlotId)
@@ -18,6 +18,7 @@ interface RackFeed {
 export declare function h3cFeeds(raw: Record<string, any>, job: PrinterStateRequirements): Map<number, RackFeed>;
 /** The same live unit and presence bits gate printing, slot edits and drying. */
 export declare function rackUnit(raw: Record<string, any>): Record<string, any>;
+export declare function idleZone(zone: RackZone): boolean;
 export declare function checkRackSlot(raw: Record<string, any>, slotId: number): void;
 /** Read both bays, including an occupied neighbour of the requested filament. */
 export declare function checkedDryingStart(raw: Record<string, any>, options: RackDryingOptions): {
