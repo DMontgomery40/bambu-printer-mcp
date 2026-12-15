@@ -22,7 +22,9 @@ import os from "node:os";
 import { readSafe3mfArchive } from "../safety/archive.js";
 import { inspectPrintFile, type PrintFileInspection } from "../safety/print-file.js";
 import { isDualNozzleModel, normalizeModel, validateTemperature } from "../safety/limits.js";
-import { h3cRackSlot, isH3cTray } from "../ams-rack.js";
+import { checkedDryingStart, checkRackSlot, rackUnit } from "../safety/h3c.js";
+import { rackDryingCommand, rackZones, type RackDryingOptions } from "../ams-3h.js";
+import { AMS_3H, h3cRackSlot, h3cTrayIndex, isH3cTray } from "../ams-rack.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, studioAmsMapping } from "../ams-mapping.js";
 import { describeHmsKey, finiteNumber, hmsCode, hiddenHmsKeys, hiddenHmsNotices, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements, type PrinterStateRequirements } from "../safety/printer-state.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRemotePath, cancelPendingPrinterOperations } from "../safety/artifact.js";
@@ -1859,6 +1861,20 @@ export class BambuImplementation {
   ): Promise<any> {
     const normalizedAmsId = amsId;
     const normalizedSlotId = slotId;
+    if (amsId === AMS_3H) {
+      if (h3cTrayIndex(amsId, slotId) === undefined) throw new Error("AMS-3H slot_id must be an integer from 0 to 8.");
+      return withPrinterOperation(host, serial, async assertActive => {
+        const status = await this.getSafetyStatus(host, serial, token);
+        validatePrinterState(status, {model: "h3c", nozzleDiameters: [], verifyMaterials: false});
+        checkRackSlot(status.raw, slotId);
+        const printer = await this.getPrinter(host, serial, token);
+        assertActive();
+        await printer.publish({print: {
+          command: "ams_get_rfid", sequence_id: String(Date.now()), ams_id: amsId, slot_id: slotId, mode: 0,
+        }});
+        return {status: "sent", ams_id: amsId, slot_id: slotId, message: "AMS-3H RFID refresh requested. Check the next tray report."};
+      });
+    }
 
     if (!Number.isInteger(normalizedAmsId) || normalizedAmsId < 0 || normalizedAmsId > 3) {
       throw new Error("ams_id must be an integer from 0 to 3.");
@@ -2020,18 +2036,60 @@ export class BambuImplementation {
     };
   }
 
+  /** A publish or ACK is not a drying-state transition. Read the zone back, without resending. */
+  private async setRackDrying(host: string, serial: string, token: string, start: boolean, options: RackDryingOptions) {
+    return withPrinterOperation(host, serial, async assertActive => {
+      const before = await this.getSafetyStatus(host, serial, token);
+      if (normalizeModel(before.model) !== "h3c") throw new Error("AMS-3H requires a live H3C report.");
+      // A stop only needs the target. An active dryer fault must not block it.
+      if (start) validatePrinterState(before, {model: "h3c", nozzleDiameters: [], verifyMaterials: false});
+      else rackUnit(before.raw);
+      const settings = start ? checkedDryingStart(before.raw, options) : undefined;
+      const printer = await this.getPrinter(host, serial, token);
+      assertActive();
+      await printer.publish(rackDryingCommand(String(Date.now()), settings));
+
+      const result = {ams_id: AMS_3H, action: start ? "start" : "stop",
+        ...(settings && {zone_id: settings.zoneId, temperature: settings.temperature,
+          duration_hours: settings.durationHours, filament: settings.filament})};
+      try {
+        await sleep(COMMAND_SETTLE_MS);
+        const after = await this.getSafetyStatus(host, serial, token);
+        const zones = normalizeModel(after.model) === "h3c" ? rackZones(rackUnit(after.raw)) : undefined;
+        const heaters = zones?.filter(zone => zone.supportsDrying);
+        const zone = heaters?.length === 1 ? heaters[0] : undefined;
+        if (zone && (settings === undefined || zone.id === settings.zoneId)) {
+          const confirmed = settings
+            ? zone.dryingState === "drying" && zone.targetTemperature === settings.temperature &&
+              zone.durationHours === settings.durationHours && zone.filament === settings.filament
+            : zone.dryingState === "off" && zone.remainingMinutes === 0;
+          return {...result, status: confirmed ? "success" : "unconfirmed", confirmed, zone};
+        }
+      } catch { /* Command already sent. A missing report cannot prove success or justify a retry. */ }
+      return {...result, status: "unconfirmed", confirmed: false, message: "Command sent. Check get_printer_status before retrying."};
+    });
+  }
+
   async setAmsDrying(
     host: string,
     serial: string,
     token: string,
     action: string,
-    amsId: number
+    amsId: number,
+    options: RackDryingOptions = {}
   ): Promise<any> {
     const normalizedAction = action.trim().toLowerCase();
     if (normalizedAction !== "start" && normalizedAction !== "stop") {
       throw new Error("AMS drying action must be one of: start, stop.");
     }
 
+    if (amsId === AMS_3H) {
+      if (normalizedAction === "stop" && Object.values(options).some(value => value !== undefined))
+        throw new Error("AMS-3H stop applies to the whole unit. Omit zone, temperature and duration.");
+      return this.setRackDrying(host, serial, token, normalizedAction === "start", options);
+    }
+    if (Object.values(options).some(value => value !== undefined))
+      throw new Error("Drying settings are only supported on AMS-3H unit 32.");
     const normalizedAmsId = amsId;
     if (!Number.isInteger(normalizedAmsId) || normalizedAmsId < 0 || normalizedAmsId > 3) {
       throw new Error("ams_id must be an integer from 0 to 3.");
@@ -2071,7 +2129,12 @@ export class BambuImplementation {
       const before = await this.getSafetyStatus(host, serial, token);
       const model = String(before?.model ?? "");
       assertNotStatusOnly(model);
-      if (normalizeModel(model) === "h3c") throw new Error("set_ams_slot cannot write H3C AMS-3H slots.");
+      if (normalizeModel(model) === "h3c") {
+        if (request.target?.kind !== "ams" || request.target.amsId !== AMS_3H)
+          throw new Error("H3C requires AMS-3H unit 32 and a local tray from 0 to 8.");
+        validatePrinterState(before, {model: "h3c", nozzleDiameters: [], verifyMaterials: false});
+        checkRackSlot(before.raw, request.target.trayId);
+      }
       // The fresh model decides too: a serial the X2D check did not recognise must not reach it over plain MQTT.
       if (normalizeModel(model) === "x2d") {
         throw new Error('set_ams_slot does not drive the X2D. Use x2d_native_control with command "ams_filament_setting" there.');

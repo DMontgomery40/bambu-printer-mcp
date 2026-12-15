@@ -2,6 +2,7 @@ import { FlightRecords, type PrintGeometry } from "../counterpart/flight-record.
 import { CameraStreams, type FrameOptions } from "./camera-stream.js";
 import { type AmsSlotRequest } from "../ams-slot.js";
 import { inspectPrintFile, type PrintFileInspection } from "../safety/print-file.js";
+import { type RackDryingOptions } from "../ams-3h.js";
 import { type PrinterStateRequirements } from "../safety/printer-state.js";
 import { BambuClient } from "bambu-node";
 /**
@@ -234,7 +235,9 @@ export declare class BambuImplementation {
         light: string;
         mode: string;
     }>;
-    setAmsDrying(host: string, serial: string, token: string, action: string, amsId: number): Promise<any>;
+    /** A publish or ACK is not a drying-state transition. Read the zone back, without resending. */
+    private setRackDrying;
+    setAmsDrying(host: string, serial: string, token: string, action: string, amsId: number, options?: RackDryingOptions): Promise<any>;
     /**
      * Declare an AMS slot's or the external spool's filament (set_ams_slot). Reads a fresh report first and refuses
      * while a job is active, sends Studio's ams_filament_setting, then reads fresh reports until the slot shows what

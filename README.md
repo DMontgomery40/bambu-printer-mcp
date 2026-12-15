@@ -226,7 +226,7 @@ The optional FULU **BambuNetwork bridge** exposes `bambu_network_bridge_status`,
 - Skip specific objects during a running multi-object print via `skip_objects` (use `list_3mf_plate_objects` to find object IDs first)
 - Set print speed mode (`silent`/`standard`/`sport`/`ludicrous`), clear HMS/print errors, trigger AMS RFID re-read, and control H2/P2 airduct mode (`cooling`/`heating`) via MQTT
 - **Declare an AMS slot's filament** (`set_ams_slot`) after a spool swap, from a Bambu filament profile name or an explicit id/type, with colour and nozzle range; refused during a job and read back from the printer. A manual declaration, not RFID proof.
-- **Start/stop AMS filament drying** (`set_ams_drying`) on heated AMS units (AMS Pro / AMS-HT). Sends `print.ams_control` MQTT command.
+- **Start/stop AMS filament drying** (`set_ams_drying`) on heated AMS units, including the H3C AMS-3H drying zone. See [set_ams_drying](#set_ams_drying) for the two command formats.
 - Set nozzle and bed temperature via G-code dispatch over MQTT
 - Print, heating and resume start without a prompt; clearing hardware errors and resuming a file that could not be re-read still ask a person; see [hardware safety](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md).
 - Set fan speed (part, auxiliary, chamber) and chamber light mode (on/off/flashing) via MQTT
@@ -893,7 +893,7 @@ Set H2/P2 airduct mode to `cooling` or `heating`. This is intended for supported
 
 #### reread_ams_rfid
 
-Trigger a Bambu AMS RFID re-read for one AMS slot. This can move AMS filament; use it only when the printer is idle and unloaded.
+Trigger a Bambu AMS RFID re-read for one AMS slot. This can move AMS filament. Use it only when the printer is idle and unloaded. On H3C use `ams_id: 32` with a local `slot_id` from 0 to 8. The result `sent` only acknowledges submission. Check the next tray report.
 
 ```json
 {
@@ -969,6 +969,8 @@ Skip specific object IDs during a running multi-object print. Use `list_3mf_plat
 
 Declare which filament an AMS slot or the external spool holds, using the LAN MQTT `ams_filament_setting` command Bambu Studio sends for slots without RFID. Choose the slot with `ams_id` (0-3, or 128-135 for an AMS-HT) and `tray_id` (0-3, only 0 on an AMS-HT), or with `slot: "external"`. On dual-nozzle printers, add `nozzle: "main"` (right) or `"deputy"` (left).
 
+On H3C use `ams_id: 32` with the **local** `tray_id` from 0 to 8. For example, local slot 8 corresponds to print tray 36. AMS-3H slot edits and RFID refreshes require an idle printer, rack and slot with a known idle zone. External slot edits are unavailable on H3C.
+
 Give one of these:
 - `filament_profile`: a Bambu filament profile name. The filament id, type, setting id and nozzle range come from it, resolved through `inherits` in the same profile tree slicing uses (including OrcaSlicer's packed profiles).
 - `tray_info_idx` with `tray_type`.
@@ -1016,7 +1018,23 @@ Reset a slot:
 
 #### set_ams_drying
 
-Start or stop the AMS filament drying cycle on heated AMS units (AMS Pro / AMS-HT). The `action` parameter accepts `start` or `stop`. The `ams_id` must be an integer from 0 to 3.
+The existing LAN path, including H2C, sends `ams_control` with `start_drying` or `stop_drying` for units 0–3. This reports dispatch. Check the printer for the actual cycle state. X2D uses its native route and additionally accepts AMS-HT unit 128.
+
+**H3C and AMS-3H.** Read `get_printer_status` first. Each `toolRack.rackAms` entry can report `remoteDrying` and `zones`. Each zone lists its local `slots`, absolute print `trays`, `temperature` in °C, `humidityPercent`, `dryingState`, `dryingPhase`, `remainingMinutes` and any firmware `blockedReasons`. Missing or malformed telemetry cannot authorize a start. The rack also reports each nozzle's `dockTray`, `printSeconds`, `switchCount` and raw `wear` when available.
+
+For AMS-3H unit 32, use the reported two-slot zone with `supportsDrying: true`. On the tested H3C this was zone 0 with slots 5 and 7 (print trays 33 and 35). The seven other bays share an ambient sensor. This example assumes the drying zone contains PLA.
+
+```json
+{ "action": "start", "ams_id": 32, "zone_id": 0, "temperature": 55, "duration_hours": 8 }
+```
+
+Use `{"action":"stop","ams_id":32}` to stop the entire dryer. Omit any zone or heating settings on stop. The H3C path sends [Studio’s ams_filament_drying command](https://github.com/bambulab/BambuStudio/blob/211e4497b37cabce91e8cc64bf078f20ea7ec844/src/slic3r/GUI/DeviceCore/DevDryer.cpp#L260-L305) once. It never requests spool rotation or a power conflict override.
+
+Starts require whole hours (1–72), a whole temperature (45–85 °C), an idle printer and at least one reported filament. Check both spools before use. Every occupied bay must report the same supported material and a drying limit. The lower of each reported limit and the material ceiling applies (PLA 55, PETG and TPU 65, ABS/ASA/PC 80, PA6-CF 85 °C). Manual spool declarations cannot verify physical contents. A checked print also refuses a selected tray in a busy or unknown reported zone.
+
+A fresh read must show the requested running cycle or an off state to return `confirmed: true`. For `unconfirmed`, inspect the printer before taking further action. Checking and cooling are intermediate states. Hardware checks covered zone telemetry and a local empty-zone refusal. Start, stop, RFID and manual slot writes have only been exercised with mocked transport.
+
+**Conventional AMS example**
 
 ```json
 {

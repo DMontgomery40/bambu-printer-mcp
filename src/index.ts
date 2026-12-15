@@ -70,6 +70,7 @@ import { DESIGN_GUIDANCE_TOOL, designGuidance } from "./design-guidance.js";
 import { BlenderMcpBridge } from "./blender-mcp-bridge.js";
 import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, FUSION_NEW_DESIGN_OUTPUT_SCHEMA, FUSION_STATUS_OUTPUT_SCHEMA, FusionMcpBridge, addinAddress } from "./fusion-mcp-bridge.js";
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake, type BlenderAddonHandshake } from "./design-app-setup.js";
+import type { RackDryingOptions } from "./ams-3h.js";
 import { AMS_3H, h3cTrayIndex } from "./ams-rack.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF, extractBambuTemplateSettings, getCollarCharmRolePolicy, hasBambuProjectSettings, hasSlicerSettingsFile, parse3MF, withExtractedSettingsCleanup } from './3mf_parser.js';
@@ -3589,8 +3590,8 @@ class BambuPrinterMCPServer {
             inputSchema: {
               type: "object",
               properties: {
-                ams_id: { type: "number", description: "AMS unit index from 0 to 3, or 128 for an X2D AMS-HT." },
-                slot_id: { type: "number", description: "Slot index within that AMS, from 0 to 3" },
+                ams_id: { type: "number", description: "AMS unit 0–3, H3C AMS-3H unit 32, or X2D AMS-HT unit 128." },
+                slot_id: { type: "number", description: "Local slot 0–3, or 0–8 for AMS-3H" },
                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
                 bambu_token: { type: "string", description: "Access token (default: value from env)" }
@@ -3677,7 +3678,7 @@ class BambuPrinterMCPServer {
           },
           {
             name: "set_ams_drying",
-            description: "Start or stop the AMS filament drying cycle. X2D on macOS, or Linux with the native helper installed, uses the native official plug-in route and supports AMS-HT id 128.",
+            description: "Start or stop the AMS filament drying cycle. H3C AMS-3H uses unit 32. For start supply zone_id from get_printer_status toolRack.rackAms, temperature and duration_hours. Stop takes only the unit. Check confirmed and the reported zone before retrying. X2D on macOS, or Linux with the native helper installed, uses the native official plug-in route and supports AMS-HT id 128.",
             inputSchema: {
               type: "object",
               properties: {
@@ -3688,8 +3689,11 @@ class BambuPrinterMCPServer {
                 },
                 ams_id: {
                   type: "number",
-                  description: "AMS unit index from 0 to 3, or 128 for an X2D AMS-HT."
+                  description: "AMS unit 0–3, H3C AMS-3H unit 32, or X2D AMS-HT unit 128."
                 },
+                zone_id: { type: "integer", minimum: 0, description: "AMS-3H start only. ID of the reported two-slot drying zone." },
+                temperature: { type: "integer", minimum: 45, maximum: 85, description: "AMS-3H start only. Target °C, limited by every occupied tray." },
+                duration_hours: { type: "integer", minimum: 1, maximum: 72, description: "AMS-3H start only. Whole hours." },
                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
                 bambu_token: { type: "string", description: "Access token (default: value from env)" }
@@ -3704,8 +3708,8 @@ class BambuPrinterMCPServer {
               type: "object",
               additionalProperties: false,
               properties: {
-                ams_id: { type: "number", description: "AMS unit: 0 to 3, or 128 to 135 for an AMS-HT. Use with tray_id." },
-                tray_id: { type: "number", description: "Slot within the unit: 0 to 3 (an AMS-HT has only 0). A1 is ams_id 0 tray_id 0, B2 is ams_id 1 tray_id 1." },
+                ams_id: { type: "number", description: "AMS unit: 0 to 3, 32 for H3C AMS-3H, or 128 to 135 for an AMS-HT. Use with tray_id." },
+                tray_id: { type: "number", description: "Slot within the unit: 0 to 3, 0 to 8 for AMS-3H (an AMS-HT has only 0). A1 is ams_id 0 tray_id 0, B2 is ams_id 1 tray_id 1." },
                 slot: { type: "string", enum: ["external"], description: "The external spool, instead of ams_id/tray_id." },
                 nozzle: { type: "string", enum: ["main", "deputy"], description: "Dual-nozzle printers only, with slot external: main = right nozzle, deputy = left nozzle." },
                 filament_profile: { type: "string", description: "Bambu filament profile name as the slicer lists it, e.g. \"Bambu PLA Basic @BBL X1C\" or \"PolyLite PLA @BBL X1C\". Its filament_id becomes the slot's tray_info_idx." },
@@ -4681,6 +4685,8 @@ class BambuPrinterMCPServer {
             if (args?.ams_id === undefined || args?.slot_id === undefined) {
               throw new Error("Missing required parameters: ams_id and slot_id");
             }
+            if (Number(args.ams_id) === AMS_3H && (args.ams_id !== AMS_3H || !Number.isInteger(args.slot_id)))
+              throw new Error("AMS-3H requires numeric ams_id 32 and a local slot_id.");
             if (nativeControls()) {
               const amsId = Number(args.ams_id);
               const slotId = Number(args.slot_id);
@@ -4846,10 +4852,15 @@ class BambuPrinterMCPServer {
             }
             break;
 
-          case "set_ams_drying":
+          case "set_ams_drying": {
             if (!args?.action || args?.ams_id === undefined) {
               throw new Error("Missing required parameters: action and ams_id");
             }
+            if (Number(args.ams_id) === AMS_3H && args.ams_id !== AMS_3H)
+              throw new Error("AMS-3H requires numeric ams_id 32.");
+            const settings = {zoneId: args.zone_id, temperature: args.temperature, durationHours: args.duration_hours};
+            if (args.ams_id !== AMS_3H && Object.values(settings).some(value => value !== undefined))
+              throw new Error("Drying settings require AMS-3H unit 32.");
             if (nativeControls()) {
               const action = String(args.action).trim().toLowerCase();
               const amsId = Number(args.ams_id);
@@ -4878,10 +4889,12 @@ class BambuPrinterMCPServer {
                 bambuSerial,
                 bambuToken,
                 String(args.action),
-                Number(args.ams_id)
+                Number(args.ams_id),
+                settings as RackDryingOptions
               );
             }
             break;
+          }
 
           case "set_ams_slot": {
             if (x2dTarget) {

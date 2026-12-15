@@ -8,7 +8,8 @@
  *
  * A declaration only records what the caller said. It does not prove what is physically loaded.
  */
-import { isDualNozzleModel } from "./safety/limits.js";
+import { AMS_3H, h3cTrayIndex } from "./ams-rack.js";
+import { isDualNozzleModel, normalizeModel } from "./safety/limits.js";
 export const AMS_SLOT_DECLARATION_NOTE = "Manual declaration: the printer stores what was sent. Without RFID it does not prove which filament is physically loaded.";
 /** Bambu Studio VIRTUAL_TRAY_MAIN_ID / VIRTUAL_TRAY_DEPUTY_ID. */
 const EXTERNAL_MAIN = 255;
@@ -39,10 +40,10 @@ export function parseAmsSlotTarget(args) {
     if (args.ams_id === undefined || args.tray_id === undefined)
         throw new Error('Missing slot: give ams_id and tray_id, or slot: "external".');
     const amsId = typeof args.ams_id === "string" && args.ams_id.trim() !== "" ? Number(args.ams_id) : args.ams_id;
-    if (typeof amsId !== "number" || !Number.isInteger(amsId) || !((amsId >= 0 && amsId <= 3) || (amsId >= 128 && amsId <= 135))) {
-        throw new Error("ams_id must be an AMS unit from 0 to 3, or an AMS-HT unit from 128 to 135.");
+    if (typeof amsId !== "number" || !Number.isInteger(amsId) || !((amsId >= 0 && amsId <= 3) || amsId === AMS_3H || (amsId >= 128 && amsId <= 135))) {
+        throw new Error("ams_id must be an AMS unit from 0 to 3, AMS-3H unit 32, or an AMS-HT unit from 128 to 135.");
     }
-    const trayId = integerIn(args.tray_id, "tray_id", 0, amsId >= 128 ? 0 : 3);
+    const trayId = integerIn(args.tray_id, "tray_id", 0, amsId === AMS_3H ? 8 : amsId >= 128 ? 0 : 3);
     return { kind: "ams", amsId, trayId };
 }
 /** "#RRGGBB", "RRGGBB" or with alpha -> "RRGGBBAA" (alpha FF when not given). */
@@ -97,6 +98,12 @@ export function buildAmsSlotRequest(args, profile) {
 }
 /** Wire ids for the target. External trays follow Studio: tray_id is always 254; ams_id picks the nozzle. */
 export function amsSlotWireIds(target, model) {
+    if (normalizeModel(model) === "h3c" || (target.kind === "ams" && target.amsId === AMS_3H)) {
+        const tray = target.kind === "ams" ? h3cTrayIndex(target.amsId, target.trayId) : undefined;
+        if (normalizeModel(model) !== "h3c" || target.kind !== "ams" || tray === undefined)
+            throw new Error("H3C requires AMS-3H unit 32 and a local tray from 0 to 8.");
+        return { ams_id: AMS_3H, slot_id: target.trayId, tray_id: target.trayId, report_tray: tray };
+    }
     if (target.kind === "ams") {
         const absolute = target.amsId >= 128 ? target.amsId : target.amsId * 4 + target.trayId;
         return { ams_id: target.amsId, slot_id: target.trayId, tray_id: target.trayId, report_tray: absolute };

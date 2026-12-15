@@ -1,3 +1,4 @@
+import { type RackZone } from "../ams-3h.js";
 /**
  * Read-only decoding of a tool-rack printer's report, as Bambu Studio reads it, for get_printer_status.
  *
@@ -28,6 +29,12 @@ export interface ToolRackNozzle {
     nozzleId: number;
     onRack: boolean;
     addrId?: number;
+    /** AMS-3H tray associated with the dock, including when the nozzle is in use. */
+    dockTray?: number;
+    printSeconds?: number;
+    switchCount?: number;
+    /** Firmware value, with no assumed scale or replacement threshold. */
+    wear?: number;
     /** DevNozzleRack::IsHotendDockingCalibrated: holder `info2` bit 5 + `addrId`, when both are reported. */
     dockCalibrated?: boolean;
     /** From `nozzle.exist`, bit `id`, when the report gives it. */
@@ -55,6 +62,8 @@ export interface ToolRackAms {
     id: string;
     type: string;
     trays: number;
+    remoteDrying?: boolean;
+    zones?: RackZone[];
 }
 export interface ToolRack {
     source: string;

@@ -1,3 +1,5 @@
+import { rackZones, remoteDrying } from "../ams-3h.js";
+import { AMS_3H, h3cTrayIndex } from "../ams-rack.js";
 /**
  * Read-only decoding of a tool-rack printer's report, as Bambu Studio reads it, for get_printer_status.
  *
@@ -86,6 +88,13 @@ function decodeNozzle(entry, nozzle, rack) {
         decoded.feedingSlot = { amsId: bits(snow, 8, 8), slotId: bits(snow, 0, 8) };
     if (Array.isArray(entry.bind_ams))
         decoded.boundAms = entry.bind_ams.filter((value) => Number.isSafeInteger(value) && rack.amsIds.has(value));
+    // DevNozzleSystem.h and ParseV2_0: p_t is seconds, c_t counts changes.
+    if (Number.isSafeInteger(entry.p_t) && entry.p_t >= 0)
+        decoded.printSeconds = entry.p_t;
+    if (Number.isSafeInteger(entry.c_t) && entry.c_t >= 0)
+        decoded.switchCount = entry.c_t;
+    if (Number.isFinite(entry.wear) && entry.wear >= 0)
+        decoded.wear = entry.wear;
     if (typeof entry.sn === "string" && entry.sn)
         decoded.serial = entry.sn;
     if (typeof entry.fila_id === "string" && entry.fila_id)
@@ -109,7 +118,12 @@ function rackAmsUnits(raw) {
         if (id === undefined || typeof unit.info !== "string" || !/^[0-9a-f]{1,13}$/i.test(unit.info.trim()))
             return [];
         const type = RACK_AMS_TYPE[bits(Number.parseInt(unit.info.trim(), 16), 0, 4)];
-        return type ? [{ id: String(id), type, trays: Array.isArray(unit.tray) ? unit.tray.length : 0 }] : [];
+        if (!type)
+            return [];
+        const zones = id === AMS_3H && type === "AMS-3H" ? rackZones(unit) : undefined;
+        return [{ id: String(id), type, trays: Array.isArray(unit.tray) ? unit.tray.length : 0,
+                ...(zones ? { zones, remoteDrying: remoteDrying(raw) && zones.some(zone => zone.supportsDrying) } : {}),
+            }];
     });
 }
 /** The tool rack, nozzles and rack AMS units a report describes, or undefined when it describes none of them. */
@@ -128,6 +142,12 @@ export function decodeToolRack(raw) {
         })
         : [];
     const rackAms = rackAmsUnits(raw);
+    if (rackAms.some(unit => unit.id === String(AMS_3H) && unit.zones)) {
+        for (const nozzle of nozzles) {
+            if (nozzle.addrId !== undefined)
+                nozzle.dockTray = h3cTrayIndex(AMS_3H, nozzle.addrId);
+        }
+    }
     if (!holder && nozzles.length === 0 && rackAms.length === 0)
         return undefined;
     return { source: SOURCE, ...(holder ? { holder } : {}), nozzles, rackAms };
