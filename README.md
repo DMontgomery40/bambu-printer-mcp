@@ -1034,7 +1034,9 @@ Starts require whole hours (1–72), a whole temperature (45–85 °C), an idle 
 
 A start returns `confirmed: true` only when a fresh report shows `drying`, matching settings and positive time remaining. Stop requires both `dryingState` and `dryingPhase` to be `off` with zero minutes remaining. For `unconfirmed`, read the zone again and check the printer before taking further action. [Reason 6](https://github.com/bambulab/BambuStudio/blob/211e4497b37cabce91e8cc64bf078f20ea7ec844/src/slic3r/GUI/DeviceCore/DevFilaSystem.h#L200-L212) in `blockedReasons` means a drying cycle is already in progress. It blocks another start.
 
-On H3C firmware 01.01.03.00 the timer changed before the heater state. A 45 °C PLA test reached `checking` / `heating`. Stopping during that check reset the timer to zero while the same state persisted. Neither a successful command reply nor zero minutes established that the heater was off. The sensor read 29.6 °C at the start and 30.1 °C about ten minutes later, below the adjacent storage reading of 30.6 °C. This did not establish a working heating cycle. A subsequent request returned `0500C04C` (drying already in progress). The tool reports a refusal only for its own matching command and sequence ID. RFID and manual slot writes have mock coverage only.
+On H3C firmware 01.01.03.00, a short MCP test used PLA Wood and PLA Matte with a 45 °C target and a 12-hour timer. The zone entered `drying` / `heating` about 10 seconds after start. Its temperature rose from 37.0 to 39.2 °C. We stopped the cycle through MCP after 55 seconds. Three subsequent readings showed `off` / `off` and zero minutes, with the temperature falling to 38.7 °C.
+
+The timer and heater state can update separately. If the first response shows `checking`, poll `get_printer_status` for the transition instead of sending another start. Confirm the idle state on consecutive readings after a stop. RFID and manual slot writes have mock coverage only.
 
 **Conventional AMS example**
 
