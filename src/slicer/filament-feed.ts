@@ -43,11 +43,12 @@ export function feedFromBambuReport(raw: unknown, connected: boolean, dualNozzle
   const noneExist = block.ams_exist_bits !== undefined && Number.parseInt(String(block.ams_exist_bits), 16) === 0;
   if (!Array.isArray(block.ams) && !noneExist) return { known: false, ams_slots: 0, external, source: "the printer's report doesn't list its AMS units yet" };
   const units = Array.isArray(block.ams) ? block.ams : [];
-  // A unit's own tray list when it reports one; without it, one slot for an AMS HT (ids from 128, as ams-mapping.ts
-  // numbers them) and four for an AMS.
+  // A unit's own tray list when it reports one; without it, nine slots for an AMS-3H (unit 32), one for an AMS HT
+  // (ids from 128, as ams-mapping.ts numbers them), and four for a standard AMS.
   const slots = units.reduce((sum: number, unit) => {
     const u = unit as { id?: unknown; tray?: unknown };
-    return sum + (Array.isArray(u?.tray) ? u.tray.length : Number.parseInt(String(u?.id ?? "0"), 10) >= 128 ? 1 : 4);
+    const id = Number.parseInt(String(u?.id ?? "0"), 10);
+    return sum + (Array.isArray(u?.tray) ? u.tray.length : id === 32 ? 9 : id >= 128 ? 1 : 4);
   }, 0);
   return { known: true, ams_slots: slots, external, source: slots ? `the printer reports ${units.length} AMS unit${units.length === 1 ? "" : "s"}` : "the printer reports no AMS" };
 }

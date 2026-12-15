@@ -59,10 +59,12 @@ export function openRtspCameraSource(host, token, fps, handlers, ffmpegPath = "f
     child.stdout.on("data", mjpegParser(bytes => { arm(); if (!closed)
         handlers.onFrame(bytes); }, fail));
     // Drain stderr but never expose the credential-bearing URL in ffmpeg diagnostics.
+    let stderrTail = "";
     child.stderr.on("data", bytes => {
-        if (/401|403|Unauthorized|Forbidden/i.test(String(bytes)))
+        stderrTail = (stderrTail + String(bytes)).slice(-4096);
+        if (/401|403|Unauthorized|Forbidden/i.test(stderrTail))
             denied = true;
-        if (/Option tls_verify not found\./.test(String(bytes)))
+        if (/Option tls_verify not found\./.test(stderrTail))
             unsupportedOption = true;
     });
     child.once("error", () => fail(new Error("RTSP camera process could not start")));

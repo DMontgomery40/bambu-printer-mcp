@@ -2043,8 +2043,11 @@ class BambuPrinterMCPServer {
             // A different machine's feeds cannot establish capacity for the requested slice.
             const readFeed = () => {
                 const name = statusOnlyPrinterName(bambuSerial, status?.model);
-                if (normalizeModel(status?.model) === "h3c" && model !== "h3c")
+                const reported = normalizeModel(status?.model);
+                if (reported === "h3c" && model !== "h3c")
                     return unknown("this printer is a Bambu Lab H3C, which does not match the requested model");
+                if (model === "h3c" && reported && reported !== "h3c")
+                    return unknown(`this printer is a Bambu Lab ${status?.model}, which does not match the requested H3C model`);
                 return name ? unknown(`this printer is a Bambu Lab ${name}, whose filament feeds this server doesn't read yet`)
                     : feedFromBambuReport(status?.raw, status?.connected === true, dual);
             };
@@ -4870,7 +4873,7 @@ class BambuPrinterMCPServer {
                         // FULU's bridge is set up, so the routes through it can be used.
                         const bridgeConfigured = Boolean(this.bambuNetwork.resolveBridgeCommand());
                         const routeModel = this.displayModel(args, bambuSerial, configuredModel);
-                        const directOnly = routeModel === "h3c";
+                        const directOnly = normalizeModel(routeModel) === "h3c";
                         // The printer's own local route (X2D native by default, or a configured native/Bambu Connect mode),
                         // resolved from the start-up configuration so it survives choosing another route.
                         const ownLocal = ownLocalOf({ mode: CONFIGURED_CONNECTION.mode || (routeModel === "x2d" ? "bambu_native" : ""), type: CONFIGURED_CONNECTION.type || "lan" });

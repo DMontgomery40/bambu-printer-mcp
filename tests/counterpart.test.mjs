@@ -446,14 +446,19 @@ test("counterpart_print_route without FULU's bridge: only Developer Mode can be 
 });
 
 test("H3C only offers direct LAN printing even with a bridge and native defaults", async t => {
-  const { client } = await server(t, { ...WITH_BRIDGE, BAMBU_MODEL: "h3c", BAMBU_DEFAULT_CONNECTION_MODE: "bambu_native" });
-  assert.deepEqual((await route(client)).choices, ["developer"]);
-  for (const route of ["lan", "cloud"]) {
-    const refused = await client.callTool({ name: "counterpart_print_route", arguments: { route } });
-    assert.equal(refused.isError, true);
-    assert.match(refused.content[0].text, /H3C.*developer/);
+  for (const env of [
+    { ...WITH_BRIDGE, BAMBU_MODEL: "h3c", BAMBU_DEFAULT_CONNECTION_MODE: "bambu_native" },
+    { ...WITH_BRIDGE, BAMBU_MODEL: "", BAMBU_PRINTER_MODEL: "", BAMBU_SERIAL: "32XTEST" },
+  ]) {
+    const { client } = await server(t, env);
+    assert.deepEqual((await route(client)).choices, ["developer"]);
+    for (const r of ["lan", "cloud"]) {
+      const refused = await client.callTool({ name: "counterpart_print_route", arguments: { route: r } });
+      assert.equal(refused.isError, true);
+      assert.match(refused.content[0].text, /H3C.*developer/);
+    }
+    assert.equal((await route(client, { route: "developer" })).mode, "lan_mqtt_ftps");
   }
-  assert.equal((await route(client, { route: "developer" })).mode, "lan_mqtt_ftps");
 });
 
 test("counterpart_print_route keeps an X2D native setup as its local network", async t => {

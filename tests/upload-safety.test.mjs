@@ -186,6 +186,10 @@ test("start_print_job reads /<name> from the FTP root on H2-series printers and 
     await assert.rejects(printer.startJob("127.0.0.1", serial, "DUMMY", name, model), /stop after download/);
   }
   assert.deepEqual(downloads, ["job.gcode", "cache/job.gcode", "cache/job.gcode"]);
+  for (const [serial, model] of [["32XTESTSTART", "h3c"], ["32XTESTSTART", "p1s"], ["01PTESTSTART", "h3c"]]) {
+    await assert.rejects(printer.startJob("127.0.0.1", serial, "DUMMY", "/job.gcode", model), /H3C requires a matching sliced 3MF/);
+  }
+  assert.equal(downloads.length, 3, "H3C remote G-code start refuses before downloading over FTPS");
 });
 
 function fakeFtp(t, entries, listError, { listByPath, uploadErrors = [], sendError } = {}) {

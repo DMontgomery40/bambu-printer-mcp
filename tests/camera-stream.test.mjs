@@ -121,8 +121,12 @@ const fs = require('fs');
 const flag = process.argv.includes('-tls_verify');
 fs.appendFileSync(${JSON.stringify(attempts)}, flag ? '1' : '0');
 if (flag) {
-  console.error('Option tls_verify not found.');
-  process.exit(1);
+  process.stderr.write('Option tls_');
+  setTimeout(() => {
+    process.stderr.write('verify not found.\\n');
+    process.exit(1);
+  }, 15);
+  return;
 }
 const jpeg = Buffer.from('${jpeg.toString('base64')}', 'base64');
 if (process.argv.at(-1) === 'pipe:1') process.stdout.write(jpeg);

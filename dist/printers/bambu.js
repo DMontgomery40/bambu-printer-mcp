@@ -1731,6 +1731,7 @@ export class BambuImplementation {
         const normalizedAmsId = amsId;
         const normalizedSlotId = slotId;
         if (amsId === AMS_3H) {
+            assertSupportedTarget(serial);
             if (h3cTrayIndex(amsId, slotId) === undefined)
                 throw new Error("AMS-3H slot_id must be an integer from 0 to 8.");
             return withPrinterOperation(host, serial, async (assertActive) => {
@@ -1868,6 +1869,8 @@ export class BambuImplementation {
     }
     /** A publish or ACK is not a drying-state transition. Read the zone back, without resending. */
     async setRackDrying(host, serial, token, start, options) {
+        if (start)
+            assertSupportedTarget(serial);
         const send = async (assertActive) => {
             const before = await this.getSafetyStatus(host, serial, token);
             if (normalizeModel(before.model) !== "h3c")
@@ -2330,8 +2333,12 @@ export class BambuImplementation {
     }
     async startJob(host, serial, token, filename, bambuModel, signal) {
         assertDirectPrintSupported(bambuModel, serial);
-        if (!normalizeModel(bambuModel))
+        const normalizedModel = normalizeModel(bambuModel);
+        if (!normalizedModel)
             throw new Error("A supported bambuModel is required before printing.");
+        if (normalizedModel === "h3c" || SERIAL_MODELS[serial.trim().toUpperCase().slice(0, 3)] === "H3C") {
+            throw new Error("H3C requires a matching sliced 3MF project with AMS-3H mappings. Use print_3mf.");
+        }
         const remotePath = printerFilePath(filename, bambuModel, serial);
         if (!remotePath.toLowerCase().endsWith(".gcode")) {
             throw new Error("Remote starts require inspectable .gcode. Use print_3mf with the local project for .3mf printing.");
