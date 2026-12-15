@@ -5,6 +5,7 @@
  * renders the result instead of re-deriving it. Pure: the server supplies the live trays.
  */
 import fs from "node:fs";
+import { AMS_3H } from "../ams-rack.js";
 import { proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT, type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import path from "node:path";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
@@ -147,6 +148,7 @@ export function loadColourNames(filamentProfileDir: string | undefined): ColourN
 
 /** Where a Bambu tray sits, as Bambu Studio labels it: AMS units A–D with trays 1–4, AMS HT units by letter. */
 export function bambuTrayLabel(amsId: number, trayId: number): string {
+  if (amsId === AMS_3H) return `AMS-3H ${trayId + 1}`;
   const letter = (n: number) => String.fromCharCode(65 + Math.max(0, Math.min(n, 25)));
   return amsId >= 128 ? `AMS HT ${letter(amsId - 128)}` : `${letter(amsId)}${trayId + 1}`;
 }

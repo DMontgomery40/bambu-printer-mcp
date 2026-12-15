@@ -4,7 +4,7 @@
  * Source: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5),
  * src/slic3r/GUI/DeviceCore: DevNozzleRack.h/.cpp (ParseRackInfoV1_0), DevNozzleSystem.cpp (ParseV2_0),
  * DevFilaSystem.cpp (ParseAmsInfo), DevDefs.h (DevAmsType) and DevUtil.cpp (get_flag_bits).
- * No H3C report has been captured: the field layout is Studio's, not an observed printer's.
+ * Compared with a live H3C report, including its nine docks and AMS-3H.
  *
  * This only names what the report says. It is never safety evidence: nothing here selects a nozzle, a filament or a
  * spool, and a rack position, a nozzle id, a logical filament and a profile variant stay separate values.

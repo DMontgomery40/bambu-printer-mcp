@@ -111,6 +111,35 @@ test('RTSP source keeps one process for several frames, and stop kills that proc
   const pid=Number(fs.readFileSync(pidfile));source.close();await until(()=>{try{process.kill(pid,0);return false}catch{return true}});
 });
 
+test('RTSPS retries an unsupported FFmpeg option once for a stream and a snapshot', async t => {
+  const dir = trackedMkdtempSync(path.join(os.tmpdir(), 'camera-rtsp-option-'));
+  const jpeg = await picture(70);
+  const script = path.join(dir, 'ffmpeg');
+  const attempts = path.join(dir, 'attempts');
+  fs.writeFileSync(script, `#!${process.execPath}
+const fs = require('fs');
+const flag = process.argv.includes('-tls_verify');
+fs.appendFileSync(${JSON.stringify(attempts)}, flag ? '1' : '0');
+if (flag) {
+  console.error('Option tls_verify not found.');
+  process.exit(1);
+}
+const jpeg = Buffer.from('${jpeg.toString('base64')}', 'base64');
+if (process.argv.at(-1) === 'pipe:1') process.stdout.write(jpeg);
+else fs.writeFileSync(process.argv.at(-1), jpeg);
+`, {mode: 0o755});
+  const printer = new BambuImplementation();
+  assert.deepEqual(await printer.fetchRtspCameraFrame('dummy', 'dummy', 5000, script), jpeg);
+  const frames = [];
+  const source = openRtspCameraSource('dummy', 'dummy', 1, {
+    onFrame: bytes => frames.push(bytes), onError: assert.fail, onEnd() {},
+  }, script);
+  t.after(() => source.close());
+  await until(() => frames.length === 1);
+  assert.deepEqual(frames[0], jpeg);
+  assert.equal(fs.readFileSync(attempts, 'utf8'), '1010');
+});
+
 test('MJPEG parser bounds an unterminated image and splits arbitrary chunks',async()=>{
   const jpeg=await picture(80),frames=[],errors=[];const parse=mjpegParser(b=>frames.push(b),e=>errors.push(e.message));
   const wire=Buffer.concat([jpeg,jpeg]);for(let i=0;i<wire.length;i+=3)parse(wire.subarray(i,i+3));assert.deepEqual(frames,[jpeg,jpeg]);

@@ -61,8 +61,8 @@ test("optional directories absent from a successful root listing remain empty wi
   assert.deepEqual(calls.slice(1), [["list", "/"], ["list", "/timelapse"], ["close"]]);
 });
 
-// H2-series and A1-series printers keep print files at the root, beside cache/, timelapse/ and logs/.
-for (const serial of ["31BTESTFILES", "039TESTFILES", "030TESTFILES"]) {
+// H3C, H2-series and A1-series printers keep print files at the root, beside cache/, timelapse/ and logs/.
+for (const serial of ["31BTESTFILES", "32XTESTFILES", "039TESTFILES", "030TESTFILES"]) {
   test(`file listing includes files at the root without listing other directories (${serial.slice(0, 3)})`, async t => {
     const calls = ftp(t, {
       "/": [directory("cache"), directory("timelapse"), directory("model"), file("checked-1-job.gcode.3mf"), { name: "link", isDirectory: false, isSymbolicLink: true }],

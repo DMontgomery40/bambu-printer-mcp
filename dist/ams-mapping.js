@@ -1,4 +1,7 @@
+import { isH3cTray } from "./ams-rack.js";
 export function describeAmsTrayRange(options = {}) {
+    if (options.ams3h)
+        return "28–36 (H3C AMS-3H) or -1 (unused)";
     return options.dualNozzle
         ? "[-1, 15] (absolute tray), 128-253 (AMS-HT), 254 (left/deputy external) or 255 (right/main external)"
         : "[-1, 15] (absolute tray) or 128-254 (HT/external)";
@@ -15,9 +18,9 @@ export function normalizeBridgeAmsTrayValue(value, label, options = {}) {
         throw new Error(`${label} must be an integer tray index; got ${JSON.stringify(value)}`);
     }
     if (!Number.isInteger(numeric) ||
-        numeric < -1 ||
-        (numeric > 15 && numeric < 128) ||
-        numeric > (options.dualNozzle ? 255 : 254)) {
+        (options.ams3h
+            ? numeric !== -1 && !isH3cTray(numeric)
+            : numeric < -1 || (numeric > 15 && numeric < 128) || numeric > (options.dualNozzle ? 255 : 254))) {
         throw new Error(`${label} must be an integer in ${describeAmsTrayRange(options)}; got ${JSON.stringify(value)}`);
     }
     return numeric;

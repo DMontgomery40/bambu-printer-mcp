@@ -62,6 +62,7 @@ const STUDIO_PRINTERS: Record<string, { types: string[]; pSeries: boolean; bedLe
   h2s: { types: ["O1S"], pSeries: false, bedLeveling: 2, autoFlow: true, dualNozzle: false },
   h2d: { types: ["O1D"], pSeries: false, bedLeveling: 2, autoFlow: true, dualNozzle: true },
   h2dpro: { types: ["O1E"], pSeries: false, bedLeveling: 2, autoFlow: true, dualNozzle: true },
+  h3c: { types: ["N10"], pSeries: false, bedLeveling: 2, autoFlow: true, dualNozzle: false },
   h2c: { types: ["O1C", "O1C2"], pSeries: false, bedLeveling: 2, autoFlow: true, dualNozzle: true },
 };
 

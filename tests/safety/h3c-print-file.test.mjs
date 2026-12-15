@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import JSZip from 'jszip';
+import { inspectPrintFile } from '../../dist/safety/print-file.js';
+import { trackedMkdtemp } from '../support/temp.mjs';
+
+import { header, startup, job } from '../support/h3c.mjs';
+
+async function inspect(text, project, model='h3c') {
+  const dir=await trackedMkdtemp(path.join(os.tmpdir(),'bambu-h3c-'));
+  const file=path.join(dir,project?'job.gcode.3mf':'job.gcode');
+  if(project) {
+    const zip=new JSZip();
+    zip.file('Metadata/plate_1.gcode',text);
+    zip.file('Metadata/project_settings.config',JSON.stringify(project));
+    await fs.writeFile(file,await zip.generateAsync({type:'nodebuffer'}));
+  } else await fs.writeFile(file,text);
+  return inspectPrintFile(file,{model});
+}
+
+test('H3C binds hotend groups and variant temperatures to the selected plate, not project defaults',async()=>{
+  const project={
+    filament_nozzle_map:['1'],
+    filament_extruder_variant:['Direct Drive Standard','Direct Drive High Flow','Direct Drive Standard','Direct Drive High Flow'],
+    filament_self_index:['1','1','2','2'],
+    nozzle_temperature_initial_layer:['220','230','220','230'],
+  };
+  const result=await inspect(job,project);
+  assert.deepEqual(result.nozzleDiameters,[0.4]);
+  assert.deepEqual(result.nozzleFlows,['standard']);
+  assert.deepEqual(result.usedFilamentPositions,[0,1]);
+  assert.deepEqual(result.filamentNozzleIndices,[0,0]);
+  assert.deepEqual(result.filamentNozzleGroups,[1,0]);
+  assert.equal(result.maxNozzleTemperature,240);
+  assert.equal(result.maxBedTemperature,55);
+  await assert.rejects(inspect(job.replace('220,220','230,220'),project),/contradict/i);
+  await assert.rejects(inspect(job.replace('filament_nozzle_map = 1,0',''),project),/map/i);
+});
+
+test('H3C rejects incomplete, mixed and conflicting rack declarations',async()=>{
+  for(const [from,to] of [
+    ['filament_nozzle_map = 1,0','filament_nozzle_map = 1'],
+    ['filament_nozzle_map = 1,0','filament_nozzle_map = 1,9'],
+    ['physical_extruder_map = 0','physical_extruder_map = 1'],
+    ['filament_map = 1,1','filament_map = 1,2'],
+    ['nozzle_volume_type = Standard',''],
+  ]) await assert.rejects(inspect(job.replace(from,to)),/map|extruder|flow/i,to);
+  await assert.rejects(inspect(job+'; filament_nozzle_map = 0,1\n'),/contradict/i);
+  for(const project of [
+    {multi_nozzle_diameter_mode:'1'},
+    {extruder_nozzle_count:['8']},
+    {extruder_nozzle_diameter:[...Array(8).fill('0.4'),'0.6']},
+    {extruder_nozzle_volume_type:[...Array(8).fill('Standard'),'High Flow']},
+  ]) await assert.rejects(inspect(job,project),/uniform/i);
+});
+
+test('H3C setup, probing and hotend changes retain independent heater and filament checks',async()=>{
+  assert.equal((await inspect(job)).maxNozzleTemperature,240);
+  for(const [from,to] of [
+    ['M650.1 S0','M650.1 S2'], ['M650.1 S0','M650.1 S0\nM650.1 S1'],
+    ['G34 M4','G34 M4 M104 S400'], ['SYNC R0','SYNC R1'], ['M190 D55','M190 D121'],
+    ['G37.3','G37.3 T400'], ['G37.2 R','G37.2 R1'], ['A57 B52','A57 B51'], ['H0.4','H0.6'],
+    ['H180','H181'], ['T140','T141'], ['U140','U141'], ['Q1','Q2'], ['J1','J2'],
+    ['I0 S140','I1 S140'], ['S140 A L2','S140 A L1'], ['S140 A L2','S141 A L2'],
+    ['S0 T1','S1 T1'], ['S0 G','S1 G'], ['I1 S220','I2 S220'], ['I1 S220','I1 S261'],
+    ['N0 W','N1 W'], ['N0 W','N0 W C'], ['N0 W','N0 W1'], ['N0 C','N0 C1'],
+    ['I0 S0 N0 C','I0 S261 N0 C'], ['T240 P220','T261 P220'],
+  ]) await assert.rejects(inspect(job.replace(from,to)),/temperature|target|parameter|position|unsupported|contradict|nozzle|limit/i,to);
+});
+
+test('H3C startup forms cannot be replayed after deposition, outside the block or on another printer',async()=>{
+  for(const prefix of ['; EXECUTABLE_BLOCK_START\n','; LAYER_CHANGE\n','G1 X2 Y3 E1\n'])
+    await assert.rejects(inspect(header+prefix+startup),/unsupported|multiple/i);
+  for(const command of ['G34 M6 F84000 D1','M650.1 S0','G37 O2 M2 T140 U140 H180 Q1','M104 I0 S140','M190 D55','SYNC R0 T600'])
+    await assert.rejects(inspect(job+command+'\n'),/unsupported/i,command);
+  const other=header.replace('H3C','P1S');
+  for(const command of ['M104 S0 G','G34 M4','M104 I1 S220 N0 W','G37 O2 M2 T140 U140 H180 Q1'])
+    await assert.rejects(inspect(other+command+'\n',undefined,'p1s'),/unsupported|multiple|parameter/i,command);
+});

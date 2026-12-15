@@ -159,7 +159,7 @@ export declare class BambuImplementation {
     private validateLoadedGcodeState;
     private resolveProjectFileMetadata;
     /** Never send accessory changes to an unverified model, even with stale saved settings. */
-    verifyControlTarget(host: string, serial: string, token: string): Promise<void>;
+    verifyControlTarget(host: string, serial: string, token: string, conventionalAms?: boolean): Promise<void>;
     private controlPrinter;
     /** Safety reads never use the display cache or configured-serial model inference. */
     getSafetyStatus(host: string, serial: string, token: string): Promise<any>;
@@ -309,7 +309,7 @@ export declare class BambuImplementation {
      *     [16..16+payloadSize] JPEG (FF D8 ... FF D9)
      *
      * Verified models per upstream docs: A1, A1 mini, P1S, P1P. X1/X1C/X1E
-     * and P2S use RTSP on port 322 instead. H2/H2S/H2D/H2C/X2D
+     * and P2S use RTSP on port 322 instead. H2/H2S/H2D/H2C/H3C/X2D
      * use the same RTSP path.
      *
      * Read-only; no confirm gate. Default 8s timeout for cold-start latency.

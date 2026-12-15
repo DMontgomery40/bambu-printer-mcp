@@ -40,6 +40,7 @@ import { DESIGN_GUIDANCE_TOOL, designGuidance } from "./design-guidance.js";
 import { BlenderMcpBridge } from "./blender-mcp-bridge.js";
 import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, FUSION_NEW_DESIGN_OUTPUT_SCHEMA, FUSION_STATUS_OUTPUT_SCHEMA, FusionMcpBridge, addinAddress } from "./fusion-mcp-bridge.js";
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake } from "./design-app-setup.js";
+import { AMS_3H, h3cTrayIndex } from "./ams-rack.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF, extractBambuTemplateSettings, getCollarCharmRolePolicy, hasBambuProjectSettings, hasSlicerSettingsFile, parse3MF, withExtractedSettingsCleanup } from './3mf_parser.js';
 import { BambuImplementation, assertDirectPrintSupported, checkedFile, defaultResumeStateDir } from "./printers/bambu.js";
@@ -210,7 +211,7 @@ function assertUniformCliNozzles(args) {
         throw new Error("Mixed nozzle diameters require a pre-sliced 3MF with complete per-nozzle metadata. Export it from the slicer GUI before printing.");
     }
 }
-const VALID_BAMBU_MODELS = ["p1s", "p1p", "p2s", "x1c", "x1e", "a1", "a1mini", "h2d", "h2dpro", "h2s", "h2c", "x2d"];
+const VALID_BAMBU_MODELS = ["p1s", "p1p", "p2s", "x1c", "x1e", "a1", "a1mini", "h2d", "h2dpro", "h2s", "h2c", "h3c", "x2d"];
 /** The Send dialog options a caller set explicitly; the rest resolve as Bambu Studio does (studio-print-options.ts). */
 function callerPrintOptions(args) {
     const flag = (value) => value === undefined ? undefined : Boolean(value);
@@ -234,10 +235,9 @@ function callerPrintOptions(args) {
     };
     return Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined));
 }
-// X2D uses the same project_file/ams_mapping2 family of LAN print fields as
-// the dual-nozzle H2 path. Keep it in this gate so pre-sliced multi-filament
-// jobs take the correct branch instead of the legacy 5-slot mapping.
-const H2_BAMBU_MODELS = new Set(["h2d", "h2dpro", "h2s", "h2c", "x2d"]);
+// These models need explicit plate mappings. Never infer a rack or dual-nozzle
+// feed from the legacy five-slot mapping embedded in an older project.
+const PROJECT_MAPPING_MODELS = new Set(["h2d", "h2dpro", "h2s", "h2c", "h3c", "x2d"]);
 // Models that may print and upload over connection_mode=bambu_native. X2D
 // defaults to it. X1C opts in: firmware 01.12.00.00 was seen refusing every
 // direct FTPS STOR with 553 while Bambu Studio's plug-in still printed.
@@ -284,6 +284,7 @@ const BAMBU_MODEL_PRESETS = {
     h2dpro: (n) => `Bambu Lab H2D Pro ${n} nozzle`,
     h2s: (n) => `Bambu Lab H2S ${n} nozzle`,
     h2c: (n) => `Bambu Lab H2C ${n} nozzle`,
+    h3c: (n) => `Bambu Lab H3C ${n} nozzle`,
     x2d: (n) => `Bambu Lab X2D ${n} nozzle`,
 };
 const FILAMENT_MODEL_CODES = {
@@ -298,6 +299,7 @@ const FILAMENT_MODEL_CODES = {
     h2dpro: "H2DP",
     h2s: "H2S",
     h2c: "H2C",
+    h3c: "H3C",
     x2d: "X2D",
 };
 const BAMBU_FILAMENT_PRINTER_NAMES = {
@@ -312,6 +314,7 @@ const BAMBU_FILAMENT_PRINTER_NAMES = {
     h2dpro: "Bambu Lab H2D Pro",
     h2s: "Bambu Lab H2S",
     h2c: "Bambu Lab H2C",
+    h3c: "Bambu Lab H3C",
     x2d: "Bambu Lab X2D",
 };
 const COLLAR_CHARM_POLICY = getCollarCharmRolePolicy();
@@ -739,7 +742,9 @@ function externalSpools(status, bambuModel, nozzleDiameter) {
 }
 function normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter) {
     const rawAms = status?.raw?.ams || status?.ams || {};
-    const trayNow = parseIntegerOrNull(rawAms?.tray_now);
+    const rack = (normalizeModel(status?.model) ?? bambuModel) === "h3c";
+    const current = parseIntegerOrNull(rawAms?.tray_now);
+    const trayNow = rack && current !== null ? h3cTrayIndex(AMS_3H, current) ?? null : current;
     const trays = [];
     const amsArray = Array.isArray(rawAms?.ams) ? rawAms.ams : [];
     for (const [amsIndex, amsUnit] of amsArray.entries()) {
@@ -747,7 +752,13 @@ function normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter) {
         for (const [trayIndex, tray] of trayArray.entries()) {
             const amsId = parseIntegerOrNull(amsUnit?.id) ?? amsIndex;
             const trayId = parseIntegerOrNull(tray?.id) ?? trayIndex;
-            const slot = amsId !== null && trayId !== null ? amsId * 4 + trayId : null;
+            // The direct rack reports local tray numbers, including tray_now.
+            // Never infer a rack address from array order.
+            if (rack && (parseIntegerOrNull(amsUnit?.id) === null || parseIntegerOrNull(tray?.id) === null))
+                continue;
+            const slot = rack ? h3cTrayIndex(amsId, trayId) : amsId * 4 + trayId;
+            if (slot === undefined)
+                continue;
             const state = parseIntegerOrNull(tray?.state) ?? 0;
             trays.push(trayEntry(tray, { amsId, trayId, slot, state }, bambuModel, nozzleDiameter));
         }
@@ -1524,6 +1535,7 @@ class BambuPrinterMCPServer {
                                 { const: "h2dpro", title: "H2D Pro" },
                                 { const: "h2s", title: "H2S" },
                                 { const: "h2c", title: "H2C" },
+                                { const: "h3c", title: "H3C" },
                                 { const: "x2d", title: "X2D" },
                             ],
                         },
@@ -1686,6 +1698,8 @@ class BambuPrinterMCPServer {
             throw new Error("try_emmc_print must be true or false.");
         }
         const printModel = await this.resolveBambuModel(args?.bambu_model);
+        if (printModel === "h3c")
+            throw new Error("H3C requires print_3mf with connection_mode lan_mqtt_ftps.");
         const printBedType = resolveBedType(args?.bed_type);
         const printNozzles = requestedPrintNozzles(args);
         const printNozzle = String(printNozzles?.[0] ?? DEFAULT_NOZZLE_DIAMETER);
@@ -2026,10 +2040,11 @@ class BambuPrinterMCPServer {
             return unknown("no printer is configured to ask");
         try {
             let status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
-            // A status-only printer's feeds (the H3C's tool rack and AMS-3H) aren't decoded, so the requested model's
-            // external-spool and four-slot AMS rules must not count them (src/safety/status-only-models.ts).
+            // A different machine's feeds cannot establish capacity for the requested slice.
             const readFeed = () => {
                 const name = statusOnlyPrinterName(bambuSerial, status?.model);
+                if (normalizeModel(status?.model) === "h3c" && model !== "h3c")
+                    return unknown("this printer is a Bambu Lab H3C, which does not match the requested model");
                 return name ? unknown(`this printer is a Bambu Lab ${name}, whose filament feeds this server doesn't read yet`)
                     : feedFromBambuReport(status?.raw, status?.connected === true, dual);
             };
@@ -2069,7 +2084,7 @@ class BambuPrinterMCPServer {
             ({ status, inventory, model } = await read());
         }
         // Even an empty external slot can precede the AMS report.
-        if (freshSpools)
+        if (freshSpools && model !== "h3c")
             inventory.trays.push(...externalSpools(status, model, nozzleDiameter));
         return inventory;
     }
@@ -3264,12 +3279,12 @@ class BambuPrinterMCPServer {
                                 use_ams: { type: "boolean", description: "Whether to use the AMS (default: auto-detect from 3MF)" },
                                 ams_mapping: {
                                     type: "array",
-                                    description: "Project-level AMS mapping array. Position = project filament index, value = absolute AMS tray. Positions the selected plate does not print are sent as -1, as Bambu Studio sends them, whatever is passed there (0-3=AMS 0, 4-7=AMS 1, 8-11=AMS 2, 128+=AMS-HT, 254=external, -1=unused). On dual-nozzle printers (H2D, H2D Pro, H2C, X2D) 254 is the LEFT/deputy nozzle external spool and 255 the RIGHT/main nozzle external spool, matching Bambu Studio's virtual tray ids; the gcode header's filament_map (1=left, 2=right) says which nozzle each filament was sliced for. Prefer ams_slots unless you know the project-level layout.",
+                                    description: "H3C uses AMS-3H trays 28–36. Project-level AMS mapping array. Position = project filament index, value = absolute AMS tray. Positions the selected plate does not print are sent as -1, as Bambu Studio sends them, whatever is passed there (0-3=AMS 0, 4-7=AMS 1, 8-11=AMS 2, 128+=AMS-HT, 254=external, -1=unused). On dual-nozzle printers (H2D, H2D Pro, H2C, X2D) 254 is the LEFT/deputy nozzle external spool and 255 the RIGHT/main nozzle external spool, matching Bambu Studio's virtual tray ids; the gcode header's filament_map (1=left, 2=right) says which nozzle each filament was sliced for. Prefer ams_slots unless you know the project-level layout.",
                                     items: { type: "number" }
                                 },
                                 ams_slots: {
                                     type: "array",
-                                    description: "Preferred AMS input: one absolute tray index per USED filament in plate order, e.g. [1] for a single-filament print pulling from AMS 0 slot 1. Use 254 for the external spool (on dual-nozzle printers: 254 = left/deputy nozzle external, 255 = right/main nozzle external). Expanded to project-level ams_mapping automatically from the 3MF's plate_N.json and gcode header.",
+                                    description: "Preferred AMS input: H3C uses AMS-3H trays 28–36. Supply one absolute tray index per USED filament in plate order, e.g. [1] for a single-filament print pulling from AMS 0 slot 1. Use 254 for the external spool (on dual-nozzle printers: 254 = left/deputy nozzle external, 255 = right/main nozzle external). Expanded to project-level ams_mapping automatically from the 3MF's plate_N.json and gcode header.",
                                     items: { type: "number" }
                                 },
                                 auto_match_ams: {
@@ -3302,7 +3317,7 @@ class BambuPrinterMCPServer {
                                 bambu_model: {
                                     type: "string",
                                     enum: [...VALID_BAMBU_MODELS],
-                                    description: "REQUIRED: Bambu Lab printer model. H2D, H2S, and H2C are the primary intended paths. X2D direct printing is not supported."
+                                    description: "REQUIRED: Bambu Lab printer model. H2D, H2S, H2C and H3C (AMS-3H) use project files. X2D direct printing is not supported."
                                 },
                                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
@@ -4533,6 +4548,8 @@ class BambuPrinterMCPServer {
                         const resolvedArgs = { ...args, bambu_model: printModel };
                         const requestedModel = printModel;
                         const connectionMode = resolveConnection(args, requestedModel).mode;
+                        if (printModel === "h3c" && connectionMode !== "lan_mqtt_ftps")
+                            throw new Error("H3C requires print_3mf with connection_mode lan_mqtt_ftps.");
                         // X2D firmware accepts the Bambu Studio :6000/eMMC route but
                         // rejects the legacy direct FTPS STOR operation with 553. Keep
                         // an explicit old-mode request from re-entering that known-bad
@@ -4618,10 +4635,10 @@ class BambuPrinterMCPServer {
                             console.error("Auto-sliced to: " + threeMFPath);
                         }
                         const parsed3MFData = await parse3MF(threeMFPath);
-                        const isH2Print = H2_BAMBU_MODELS.has(printModel);
-                        const trayOptions = { dualNozzle: isDualNozzleModel(printModel) };
+                        const requiresProjectMapping = PROJECT_MAPPING_MODELS.has(printModel);
+                        const trayOptions = { dualNozzle: isDualNozzleModel(printModel), ams3h: printModel === "h3c" };
                         let parsedAmsMapping;
-                        if (!isH2Print && parsed3MFData.slicerConfig?.ams_mapping) {
+                        if (!requiresProjectMapping && parsed3MFData.slicerConfig?.ams_mapping) {
                             const slots = normalizeAmsMappingObject(parsed3MFData.slicerConfig.ams_mapping, "ams_mapping", trayOptions);
                             if (slots.length > 0) {
                                 parsedAmsMapping = slots;
@@ -4646,7 +4663,7 @@ class BambuPrinterMCPServer {
                             }
                         }
                         if (hasUserAmsSlots) {
-                            const userSlots = args.ams_slots.filter((v) => typeof v === 'number');
+                            const userSlots = args.ams_slots.map((v, i) => normalizeBridgeAmsTrayValue(v, `ams_slots[${i}]`, trayOptions));
                             if (userSlots.length > 0) {
                                 finalAmsSlots = userSlots;
                                 finalAmsMapping = undefined;
@@ -4666,7 +4683,7 @@ class BambuPrinterMCPServer {
                             finalAmsSlots = resolved.ams_slots;
                             useAMS = finalAmsSlots.length > 0;
                         }
-                        if (isH2Print &&
+                        if (requiresProjectMapping &&
                             args?.use_ams !== false &&
                             !hasUserAmsMapping &&
                             !hasUserAmsSlots &&
@@ -4675,6 +4692,8 @@ class BambuPrinterMCPServer {
                             (!finalAmsSlots || finalAmsSlots.length === 0)) {
                             const requirements = await analyze3MFAmsRequirements(threeMFPath, plateIndex);
                             if (requirements.usedFilamentPositions.length > 0) {
+                                if (printModel === "h3c")
+                                    throw new Error("H3C requires AMS-3H slots 28–36 in ams_slots or ams_mapping, or auto_match_ams: true.");
                                 throw new Error(`H2 ${printModel.toUpperCase()} pre-sliced jobs with declared filaments require ams_slots, ams_mapping, or auto_match_ams: true. Plate uses project filament positions ${JSON.stringify(requirements.usedFilamentPositions)}; pass one physical tray per used filament, for example ams_slots: [0] for AMS 0 slot 0 or [1] for AMS 0 slot 1.`);
                             }
                         }

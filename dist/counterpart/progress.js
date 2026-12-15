@@ -4,6 +4,7 @@
  * tool share it. Display data only: never a safety decision.
  */
 import path from "node:path";
+import { AMS_3H, h3cTrayIndex } from "../ams-rack.js";
 import { BAMBU_STAGES } from "../printers/bambu-stages.js";
 import { activeExtruder, activeNozzleTemperature, unsigned32 } from "../printers/extruders.js";
 import { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
@@ -148,6 +149,14 @@ function activeFilament(raw, model) {
     const dualNozzle = isDualNozzleModel(model);
     const extruder = activeExtruder(raw);
     const snow = unsigned32(extruder?.snow);
+    if (normalizeModel(model) === "h3c") {
+        const unit = snow === undefined ? AMS_3H : (snow >> 8) & 0xff;
+        const tray = snow === undefined ? finiteNumber(raw.ams?.tray_now) : snow & 0xff;
+        if (tray === undefined)
+            return undefined;
+        const index = h3cTrayIndex(unit, tray);
+        return index === undefined ? undefined : described(String(index), amsTray(raw, unit, tray));
+    }
     if (extruder && snow !== undefined) {
         if (snow === 0xffff)
             return undefined;

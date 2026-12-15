@@ -58,7 +58,7 @@ export function bambuPrinterInfo(options: { server: { name: string; version: str
       cancel: true,
       print3mf: !statusOnly,
       // X2D jobs go through its native route; FTPS/remote-file G-code starts stay blocked there.
-      gcode: !statusOnly && model !== "x2d",
+      gcode: !statusOnly && model !== "x2d" && model !== "h3c",
       // From the configured slicer backend, as slice_stl uses it (remote orca-slicer-api makes no copies).
       slicing: statusOnly ? {supports: false, copies: false, orient: false} : bambuSliceCapabilities(options.slicerType),
     },

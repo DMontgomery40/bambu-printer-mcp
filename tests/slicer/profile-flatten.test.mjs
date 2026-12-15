@@ -31,6 +31,7 @@ async function makeSyntheticTree() {
 async function writeCliConfig(bbl) {
   await fs.writeFile(path.join(bbl, "cli_config.json"), JSON.stringify({ printer: {
     "Bambu Lab TEST": { machine_limits: { cli_safe_acceleration_x: "6000,6000" } },
+    "Bambu Lab H3C": { machine_limits: { cli_safe_acceleration_x: "6000,6000" } },
     "Bambu Lab TESTDUAL": { machine_limits: { cli_safe_acceleration_x: "6000,6000" } },
   } }));
 }
@@ -559,6 +560,25 @@ test("machine-model bed metadata is copied onto flattened machine profile", asyn
   assert.equal(machine.default_bed_type, "Textured PEI Plate");
   assert.equal(machine.image_bed_type, "o");
   assert.equal(machine.not_support_bed_type, "Cool Plate");
+});
+
+test("H3C default dock capabilities flatten to one standard extruder", async () => {
+  const { root, bbl } = await makeSyntheticTree();
+  const defaults = Array(9).fill("Standard");
+  defaults[7] = "TPU285";
+  await writeProfile(bbl, "machine", {
+    name: "rack", inherits: null, instantiation: "true", printer_model: "Bambu Lab H3C",
+    nozzle_diameter: ["0.4"], default_nozzle_volume_type: defaults,
+  });
+  await writeProfile(bbl, "process", { name: "p", inherits: null });
+  await writeProfile(bbl, "filament", { name: "f", inherits: null });
+  const result = await flattenForCli({
+    machineLeaf: "rack", processLeaf: "p", filamentLeaves: ["f"],
+    profilesRoot: root, tempDir: trackedMkdtempSync(path.join(os.tmpdir(), "flat-output-")),
+  });
+  const flat = JSON.parse(await fs.readFile(result.machinePath, "utf8"));
+  assert.deepEqual(flat.nozzle_volume_type, ["Standard"]);
+  assert.deepEqual(flat.default_nozzle_volume_type, defaults);
 });
 
 test("mismatched nozzle_volume_type entries throw (hardware invariant)", async () => {

@@ -4,7 +4,7 @@
  * Source: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5),
  * src/slic3r/GUI/DeviceCore: DevNozzleRack.h/.cpp (ParseRackInfoV1_0), DevNozzleSystem.cpp (ParseV2_0),
  * DevFilaSystem.cpp (ParseAmsInfo), DevDefs.h (DevAmsType) and DevUtil.cpp (get_flag_bits).
- * No H3C report has been captured: the field layout is Studio's, not an observed printer's.
+ * Compared with a live H3C report, including its nine docks and AMS-3H.
  *
  * This only names what the report says. It is never safety evidence: nothing here selects a nozzle, a filament or a
  * spool, and a rack position, a nozzle id, a logical filament and a profile variant stay separate values.
@@ -18,7 +18,7 @@ const RACK_TYPE = { 0: "AB", 1: "A", 2: "B", 3: "C" };
 const RACK_AB_POSITION = { 0: "unknown", 1: "a-top", 2: "b-top", 3: "centre" };
 /** DevDefs.h DevAmsType for the rack AMS units (devAmsTypeUtil::IsRackAms); Studio names ZMULTI_A "AMS-3H". */
 const RACK_AMS_TYPE = { 6: "AMS-3H", 7: "AMS-B" };
-const SOURCE = "Bambu Studio 02.09.01.70 field layout (DevNozzleRack, DevNozzleSystem, DevFilaSystem); not verified against an H3C report";
+const SOURCE = "Bambu Studio 02.09.01.70 field layout (DevNozzleRack, DevNozzleSystem, DevFilaSystem); status fields compared with a live H3C report";
 /** An integer field, as Studio's `.get<int>()` reads it: a JSON integer only, never a numeric string. */
 function int(value) {
     return typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;

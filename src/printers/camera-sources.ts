@@ -35,9 +35,11 @@ export function mjpegParser(onFrame: (bytes: Buffer) => void, onError: (error: E
   };
 }
 
-export function openRtspCameraSource(host: string, token: string, fps: number, handlers: Handlers, ffmpegPath = "ffmpeg"): ReturnType<OpenCameraSource> {
+export function openRtspCameraSource(host: string, token: string, fps: number, handlers: Handlers, ffmpegPath = "ffmpeg", explicitTlsOption = true): ReturnType<OpenCameraSource> {
   const url = `rtsps://bblp:${encodeURIComponent(token)}@${host}:322/streaming/live/1`;
-  const child = spawn(ffmpegPath, ["-tls_verify", "0", "-rtsp_transport", "tcp", "-i", url,
+  let retry: ReturnType<OpenCameraSource> | undefined;
+  let unsupportedOption = false;
+  const child = spawn(ffmpegPath, [...(explicitTlsOption ? ["-tls_verify", "0"] : []), "-rtsp_transport", "tcp", "-i", url,
     "-an", "-vf", `fps=${fps}`, "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "-loglevel", "error", "pipe:1"], {stdio: ["ignore", "pipe", "pipe"]});
   let closed = false, denied = false;
   let timer: ReturnType<typeof setTimeout>;
@@ -46,8 +48,17 @@ export function openRtspCameraSource(host: string, token: string, fps: number, h
   arm();
   child.stdout.on("data", mjpegParser(bytes => { arm(); if (!closed) handlers.onFrame(bytes); }, fail));
   // Drain stderr but never expose the credential-bearing URL in ffmpeg diagnostics.
-  child.stderr.on("data", bytes => { if (/401|403|Unauthorized|Forbidden/i.test(String(bytes))) denied = true; });
+  child.stderr.on("data", bytes => {
+    if (/401|403|Unauthorized|Forbidden/i.test(String(bytes))) denied = true;
+    if (/Option tls_verify not found\./.test(String(bytes))) unsupportedOption = true;
+  });
   child.once("error", () => fail(new Error("RTSP camera process could not start")));
-  child.once("exit", () => { clearTimeout(timer); if (!closed) denied ? fail(new Error("RTSP camera authentication failed")) : handlers.onEnd(); });
-  return {close() { closed = true; clearTimeout(timer); child.kill("SIGKILL"); }};
+  child.once("close", () => {
+    clearTimeout(timer);
+    if (closed) return;
+    if (denied) fail(new Error("RTSP camera authentication failed"));
+    else if (explicitTlsOption && unsupportedOption) retry = openRtspCameraSource(host, token, fps, handlers, ffmpegPath, false);
+    else handlers.onEnd();
+  });
+  return {close() { closed = true; clearTimeout(timer); retry?.close(); child.kill("SIGKILL"); }};
 }

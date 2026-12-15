@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Add Bambu Lab H3C setup, slicing, camera, progress and checked LAN printing for a direct AMS-3H. Map trays 28–36 to calibrated docks using the selected plate and fresh printer reports. Keep P3C status-only.
+- Pin the FTPS data target for an explicitly configured loopback relay. Retry a local FFmpeg option error on builds that reject `tls_verify` for RTSPS.
+
+Hardware check on H3C firmware 01.01.03.00 with Bambu Studio 2.9.2.63: a 14-layer PLA Basic print finishes using 0.4 mm Standard hotends. The printer switches from white on tray 36 to black on tray 28 at layer 11. Mixed diameters or flow types, other feed systems and native plug-in dispatch remain outside this test.
+
 ## [1.1.120] – 2026-12-12
 
 - Use the wall, solid infill and sparse infill settings together when listing spools for an unsliced 3MF. A lid made entirely in a different colour no longer asks for its unused base spool.

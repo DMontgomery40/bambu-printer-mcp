@@ -8,13 +8,8 @@
  * value here, and validatePrinterState and hardware-error clearing refuse it before anything is sent. Stop and
  * heater-off need no identity and stay available.
  *
- * Rechecked at v02.09.02.65, resources/printers/N10.json:89–91 and N11.json:87–89.
+ * Rechecked at v02.09.02.65, resources/printers/N11.json:87–89.
  * The -V2 strings are subseries labels. Neither is a separate model_id or serial prefix.
- *
- * H3C: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5), resources/printers/N10.json:
- * display_name "Bambu Lab H3C", model_id "N10", sn_prefix "32X". This is source-derived: no H3C report has been
- * captured here. Its tool rack is decoded for display only. Filament-to-nozzle mapping, G-code forms, upload storage and job
- * commands are not implemented, and it is not an H2C or H2D: never alias it to either.
  *
  * P3C: Bambu Studio v02.09.02.62 (commit 23a33758933e712c6041e1f8f135f7d6b50004aa), resources/printers/N11.json:
  * display_name "Bambu Lab P3C", model_id "N11", sn_prefix "331". Its seven-nozzle print path and rack status
@@ -22,7 +17,6 @@
  */
 import { modelSpelling } from "./limits.js";
 const STATUS_ONLY_PRINTERS = [
-    { model: "h3c", display: "H3C", modelIds: ["N10"], serialPrefixes: ["32X"] },
     { model: "p3c", display: "P3C", modelIds: ["N11"], serialPrefixes: ["331"] },
 ];
 /** Optional setup metadata. These values describe a monitor and never enter the printer model allowlist. */
@@ -44,7 +38,7 @@ function bySerial(serial) {
     const prefix = serial.trim().toUpperCase().slice(0, 3);
     return STATUS_ONLY_PRINTERS.find(printer => printer.serialPrefixes.includes(prefix));
 }
-/** The status-only model value ("h3c") a reported model id, model name or value names, if any. */
+/** The status-only model value ("p3c") a reported model id, model name or value names, if any. */
 export function statusOnlyModel(value) {
     return byIdentity(value)?.model;
 }
@@ -52,7 +46,7 @@ export function statusOnlyModel(value) {
 export function statusOnlyModelFromSerial(serial) {
     return bySerial(serial)?.model;
 }
-/** Bambu's display name ("H3C") for a status-only model id, model name or value. */
+/** Bambu's display name ("P3C") for a status-only model id, model name or value. */
 export function statusOnlyDisplayName(value) {
     return byIdentity(value)?.display;
 }
@@ -79,7 +73,7 @@ export const ANNOUNCED_MODEL_IDS = { N1: "A1 Mini", N7: "P2S" };
  * library. A configured serial is the last resort, never live safety evidence.
  * N1 and N7 are the discovery IDs for A1 mini and P2S.
  */
-export function reportDisplayModel(data, serial, modelIds) {
+export function reportDisplayModel(data, serial, modelIds, serialModels) {
     for (const value of [data.model_id, data.device?.devModel, data.device?.dev_model, data.model, data.printer_type]) {
         if (typeof value !== "string")
             continue;
@@ -97,13 +91,16 @@ export function reportDisplayModel(data, serial, modelIds) {
             return value.trim();
     }
     for (const value of [data.serial, data.serial_number, data.sn, data.device?.sn, serial]) {
+        const prefix = typeof value === "string" ? value.trim().toUpperCase().slice(0, 3) : "";
+        if (serialModels[prefix] === "H3C")
+            return "H3C";
         const monitor = statusOnlyDisplayNameFromSerial(value);
         if (monitor)
             return monitor;
     }
     return "Unknown";
 }
-/** Whether a model id ("N10"), model name ("Bambu Lab H3C") or model value ("h3c") names a status-only printer. */
+/** Whether a model id ("N11"), model name ("Bambu Lab P3C") or model value ("p3c") names a status-only printer. */
 export function isStatusOnlyModel(value) {
     return byIdentity(value) !== undefined;
 }
