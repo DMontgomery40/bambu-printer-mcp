@@ -6,6 +6,7 @@ import {buildAmsSlotRequest, amsSlotWireIds} from "../dist/ams-slot.js";
 import {decodeToolRack} from "../dist/printers/tool-rack.js";
 import {rackZones} from "../dist/ams-3h.js";
 import {h3cFeeds} from "../dist/safety/h3c.js";
+import {withPrinterOperation} from "../dist/safety/artifact.js";
 import {freshH3c} from "./support/h3c.mjs";
 
 const target = ["127.0.0.1", "32XTEST", "TEST_TOKEN"];
@@ -71,6 +72,25 @@ test("AMS-3H start names the zone, never rotates spools, and only confirms match
     command: "ams_filament_drying", sequence_id: commands[0].sequence_id, ams_id: 32, zone_id: 0, mode: 1,
     filament: "PLA", temp: 55, duration: 8, humidity: 0, rotate_tray: false, cooling_temp: 65, close_power_conflict: false,
   }]);
+});
+
+test("AMS-3H stop bypasses an outstanding operation and cancels a queued start", async () => {
+  const {dry, commands, left, load} = rack();
+  load(left);
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const busy = withPrinterOperation(target[0], target[1], () => hold);
+  await new Promise(resolve => setImmediate(resolve));
+  const pending = assert.rejects(dry(), /cancelled/);
+  const stop = dry("stop");
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(commands.map(command => command.mode), [0]);
+  } finally {
+    release();
+    await Promise.all([busy, pending, stop]);
+  }
+  assert.equal(commands.length, 1);
 });
 
 test("an unconfirmed AMS-3H start is never repeated, stop remains available with an error", async () => {

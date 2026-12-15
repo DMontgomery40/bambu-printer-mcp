@@ -16,7 +16,10 @@ export function freshH3c() {
       gcode_state: 'FINISH', print_error: 0, mc_print_error_code: '0', hms: [], queue_total: 0, queue_number: 0,
       ams: {
         tray_now: '255', ams_exist_bits: '2000', tray_exist_bits: '1030000000',
-        ams: [{id: '32', info: '240002006', tray: [tray(0), tray(1), tray(8)]}],
+        ams: [{id: '32', info: '240002006', tray: [tray(0), tray(1), tray(8)], zone_info: [
+          {zone_id: 0, zone_slots: [5, 7], info: '240002006', dry_time: 0},
+          {zone_id: 1, zone_slots: [0, 1, 2, 3, 4, 6, 8], info: '240002006', dry_time: 0},
+        ]}],
       },
       device: {
         holder: {stat: 0, job: 0, info2: 16355},

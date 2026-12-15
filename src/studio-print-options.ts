@@ -165,6 +165,11 @@ export function resolveStudioPrintOptions(model: string, caller: CallerPrintOpti
   const bed = loaded(saved.bed_leveling, bedOffers);
   const flow = loaded(saved.flow_cali, flowOffers);
   let offset = loaded(saved.nozzle_offset_cali, AUTO_ON_OFF);
+  if (model === "h3c") {
+    if (caller.autoOffsetCali !== undefined && caller.autoOffsetCali !== 0)
+      throw new Error("H3C only supports auto_offset_cali 0 on the direct LAN route.");
+    offset = { value: "off", source: "studio-default" };
+  }
   if (printer?.dualNozzle && options.usedNozzles !== undefined) {
     if (options.usedNozzles >= 2) offset = { value: "auto", source: "studio-default" };
     else if (options.usedNozzles === 1) offset = { value: "off", source: "studio-default" };

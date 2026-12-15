@@ -29,6 +29,11 @@ test('H3C binds hotend groups and variant temperatures to the selected plate, no
     nozzle_temperature_initial_layer:['220','230','220','230'],
   };
   const result=await inspect(job,project);
+  const mixed=job.replace('filament_volume_map = 0,0','filament_volume_map = 0,1')
+    .replace('Standard";"Direct Drive Standard','Standard";"Direct Drive High Flow')
+    .replace('220,220','220,230');
+  await assert.rejects(inspect(mixed,project),/flow/i);
+  await assert.rejects(inspect(mixed),/flow/i);
   assert.deepEqual(result.nozzleDiameters,[0.4]);
   assert.deepEqual(result.nozzleFlows,['standard']);
   assert.deepEqual(result.usedFilamentPositions,[0,1]);
@@ -47,6 +52,9 @@ test('H3C rejects incomplete, mixed and conflicting rack declarations',async()=>
     ['physical_extruder_map = 0','physical_extruder_map = 1'],
     ['filament_map = 1,1','filament_map = 1,2'],
     ['nozzle_volume_type = Standard',''],
+    ['filament_volume_map = 0,0','filament_volume_map = 0,1'],
+    ['filament_volume_map = 0,0',''],
+    ['Standard";"Direct Drive Standard','Standard";"Direct Drive High Flow'],
   ]) await assert.rejects(inspect(job.replace(from,to)),/map|extruder|flow/i,to);
   await assert.rejects(inspect(job+'; filament_nozzle_map = 0,1\n'),/contradict/i);
   for(const project of [

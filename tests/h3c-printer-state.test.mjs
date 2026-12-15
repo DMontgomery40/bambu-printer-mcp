@@ -75,6 +75,8 @@ test('H3C refuses gaps in rack calibration, presence, tray binding and fresh pri
     raw => raw.device.holder.info2 &= ~(1 << 13),
     raw => raw.device.holder.info2 &= ~2,
     raw => raw.device.nozzle.state |= 1,
+    raw => delete raw.device.nozzle.state,
+    raw => delete raw.ams.ams[0].zone_info,
     raw => raw.device.nozzle.info[1].snow = 8200,
     raw => raw.device.nozzle.hc &= ~(1 << 8),
     raw => raw.device.nozzle.exist &= ~(1 << 24),

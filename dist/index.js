@@ -40,6 +40,7 @@ import { DESIGN_GUIDANCE_TOOL, designGuidance } from "./design-guidance.js";
 import { BlenderMcpBridge } from "./blender-mcp-bridge.js";
 import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, FUSION_NEW_DESIGN_OUTPUT_SCHEMA, FUSION_STATUS_OUTPUT_SCHEMA, FusionMcpBridge, addinAddress } from "./fusion-mcp-bridge.js";
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake } from "./design-app-setup.js";
+import { activeRackTray } from "./printers/extruders.js";
 import { AMS_3H, h3cTrayIndex } from "./ams-rack.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF, extractBambuTemplateSettings, getCollarCharmRolePolicy, hasBambuProjectSettings, hasSlicerSettingsFile, parse3MF, withExtractedSettingsCleanup } from './3mf_parser.js';
@@ -743,8 +744,7 @@ function externalSpools(status, bambuModel, nozzleDiameter) {
 function normalizePrinterFilamentInventory(status, bambuModel, nozzleDiameter) {
     const rawAms = status?.raw?.ams || status?.ams || {};
     const rack = (normalizeModel(status?.model) ?? bambuModel) === "h3c";
-    const current = parseIntegerOrNull(rawAms?.tray_now);
-    const trayNow = rack && current !== null ? h3cTrayIndex(AMS_3H, current) ?? null : current;
+    const trayNow = rack ? activeRackTray(status?.raw ?? { ams: rawAms }) ?? null : parseIntegerOrNull(rawAms?.tray_now);
     const trays = [];
     const amsArray = Array.isArray(rawAms?.ams) ? rawAms.ams : [];
     for (const [amsIndex, amsUnit] of amsArray.entries()) {
@@ -4870,12 +4870,15 @@ class BambuPrinterMCPServer {
                         // FULU's bridge is set up, so the routes through it can be used.
                         const bridgeConfigured = Boolean(this.bambuNetwork.resolveBridgeCommand());
                         const routeModel = this.displayModel(args, bambuSerial, configuredModel);
+                        const directOnly = routeModel === "h3c";
                         // The printer's own local route (X2D native by default, or a configured native/Bambu Connect mode),
                         // resolved from the start-up configuration so it survives choosing another route.
                         const ownLocal = ownLocalOf({ mode: CONFIGURED_CONNECTION.mode || (routeModel === "x2d" ? "bambu_native" : ""), type: CONFIGURED_CONNECTION.type || "lan" });
                         if (args?.route !== undefined) {
                             if (!PRINT_ROUTES.includes(args.route))
                                 throw new Error('route must be "lan", "cloud" or "developer".');
+                            if (directOnly && args.route !== "developer")
+                                throw new Error("H3C printing requires the developer route (lan_mqtt_ftps).");
                             const next = connectionForRoute(args.route, resolveConnection({}, routeModel), bridgeConfigured, ownLocal);
                             // dotenv loaded .env from the working directory at start; a client's own env block has no file to update.
                             const file = path.resolve(process.cwd(), ".env");
@@ -4890,7 +4893,9 @@ class BambuPrinterMCPServer {
                             DEFAULT_BAMBU_CONNECTION_TYPE = next.type;
                         }
                         const connection = resolveConnection({}, routeModel);
-                        const options = routeOptions(connection, bridgeConfigured, ownLocal);
+                        const options = routeOptions(connection, bridgeConfigured, ownLocal).map(option => directOnly && option.id !== "developer"
+                            ? { ...option, available: false, reason: "H3C printing requires the developer route (lan_mqtt_ftps)." }
+                            : option);
                         result = { route: routeOf(connection), mode: connection.mode, type: connection.type,
                             choices: options.filter(option => option.available).map(option => option.id), options, savedTo };
                         break;

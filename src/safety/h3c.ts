@@ -1,5 +1,5 @@
 import { rackZones, remoteDrying, type RackZone, type RackDryingOptions } from "../ams-3h.js";
-import { AMS_3H, h3cRackSlot } from "../ams-rack.js";
+import { AMS_3H, h3cRackSlot, isH3cTray } from "../ams-rack.js";
 import type { PrinterStateRequirements } from "./printer-state.js";
 
 /**
@@ -40,20 +40,15 @@ export function h3cFeeds(raw: Record<string, any>, job: PrinterStateRequirements
   if (job.nozzleDiameters.length !== 1 || job.usedNozzleIndices || job.nozzleFlows?.length !== 1) {
     throw new Error("H3C requires a single inspected nozzle diameter and flow for the selected AMS-3H docks.");
   }
-  if (raw.mc_print_error_code !== undefined && ![0, "0"].includes(raw.mc_print_error_code)) {
-    throw new Error("H3C reports a controller error.");
-  }
-  if (job.requireIdle !== false && [raw.queue_total, raw.queue_number].some(value => value !== undefined && value !== 0)) {
-    throw new Error("H3C print queue is not empty or cannot be verified.");
-  }
+  checkRackController(raw, job.requireIdle !== false);
   const holder = raw.device?.holder;
   // DevNozzleRack::ParseRackInfoV1_0: calibrated, type A, then one calibration bit per dock.
-  if (holder?.stat !== 0 || holder.job !== 0 || !flag(holder.info2, 0) || ((holder.info2 >> 1) & 15) !== 1) {
+  if (!flag(holder.info2, 0) || ((holder.info2 >> 1) & 15) !== 1) {
     throw new Error("H3C needs an idle, calibrated type A tool rack.");
   }
   const rack = raw.device?.nozzle;
   // DevNozzleSystem::IsIdle reads the low four bits of state while hotend data is refreshing.
-  if (!rack || (rack.state !== undefined && (!Number.isSafeInteger(rack.state) || rack.state < 0 || (rack.state & 15) !== 0))) {
+  if (!rack || !Number.isSafeInteger(rack.state) || rack.state < 0 || (rack.state & 15) !== 0) {
     throw new Error("H3C nozzle status is missing, invalid or refreshing.");
   }
   const ams = rackUnit(raw);
@@ -64,17 +59,15 @@ export function h3cFeeds(raw: Record<string, any>, job: PrinterStateRequirements
   for (const position of job.usedFilamentPositions ?? job.materials.map((_, i) => i)) {
     const trayIndex = job.amsMapping[position];
     const group = job.filamentNozzleGroups?.[position];
-    if (!Number.isInteger(trayIndex) || job.filamentNozzleIndices?.[position] !== 0 ||
+    if (!isH3cTray(trayIndex) || job.filamentNozzleIndices?.[position] !== 0 ||
         group === undefined || !Number.isInteger(group) || group < 0 || group > 8) {
       throw new Error(`H3C filament ${position} needs a verified extruder, hotend group and AMS-3H tray.`);
     }
     if (groups.has(group) ? groups.get(group) !== trayIndex : feeds.has(trayIndex)) {
       throw new Error("Each H3C hotend group must map to one distinct AMS-3H tray.");
     }
-    if (ams.zone_info !== undefined) {
-      const zone = zones?.find(z => z.trays.includes(trayIndex));
-      if (!zone || !idleZone(zone)) throw new Error("Selected AMS-3H tray has a busy or unknown drying zone.");
-    }
+    const zone = zones?.find(z => z.trays.includes(trayIndex));
+    if (!zone || !idleZone(zone)) throw new Error("Selected AMS-3H tray has a busy or unknown drying zone.");
     groups.set(group, trayIndex);
     if (!feeds.has(trayIndex)) feeds.set(trayIndex, checkedFeed(trayIndex, trayBits, ams, rack, holder));
   }
@@ -126,12 +119,18 @@ export function rackUnit(raw: Record<string, any>): Record<string, any> {
   return ams;
 }
 
-function requireIdleRack(raw: Record<string, any>): void {
+function checkRackController(raw: Record<string, any>, checkQueue: boolean): void {
   if (raw.mc_print_error_code !== undefined && ![0, "0"].includes(raw.mc_print_error_code))
     throw new Error("H3C reports a controller error.");
-  if ([raw.queue_total, raw.queue_number].some(value => value !== undefined && value !== 0))
+  if (checkQueue && [raw.queue_total, raw.queue_number].some(value => value !== undefined && value !== 0))
     throw new Error("H3C print queue is not empty or cannot be verified.");
-  if (raw.device?.holder?.stat !== 0 || raw.device.holder.job !== 0 || hexBits(raw.ams?.tray_reading_bits) !== 0n)
+  if (raw.device?.holder?.stat !== 0 || raw.device.holder.job !== 0)
+    throw new Error("H3C rack is busy or its state is unknown.");
+}
+
+function requireIdleRack(raw: Record<string, any>): void {
+  checkRackController(raw, true);
+  if (hexBits(raw.ams?.tray_reading_bits) !== 0n)
     throw new Error("H3C rack is busy or its state is unknown.");
 }
 
@@ -149,9 +148,11 @@ export function checkRackSlot(raw: Record<string, any>, slotId: number): void {
 
 // Studio 2.9.2 BBL filament profiles: AMS-3H drying ceiling and softening
 // temperature (AMSDryControl.cpp:1305). A tray may require a lower ceiling.
-const DRYING = new Map<string, [number, number]>([
-  ["PLA", [55, 65]], ["PETG", [65, 75]], ["ABS", [80, 95]], ["ASA", [80, 95]],
-  ["TPU", [65, 70]], ["PC", [80, 90]], ["PA6-CF", [85, 150]],
+const DRYING = new Map([
+  ["PLA", {maximum: 55, cooling: 65}], ["PETG", {maximum: 65, cooling: 75}],
+  ["ABS", {maximum: 80, cooling: 95}], ["ASA", {maximum: 80, cooling: 95}],
+  ["TPU", {maximum: 65, cooling: 70}], ["PC", {maximum: 80, cooling: 90}],
+  ["PA6-CF", {maximum: 85, cooling: 150}],
 ]);
 
 /** Read both bays, including an occupied neighbour of the requested filament. */
@@ -186,10 +187,10 @@ export function checkedDryingStart(raw: Record<string, any>, options: RackDrying
       ? Number(tray.drying_temp) : tray.drying_temp;
     if (!limits || typeof tray.tray_info_idx !== "string" || !tray.tray_info_idx.trim() ||
         (filament && material !== filament) || !Number.isInteger(rated) || rated > 85 ||
-        temperature > Math.min(limits[0], rated))
+        temperature > Math.min(limits.maximum, rated))
       throw new Error("Unknown or mixed drying materials, or temperature exceeds an occupied tray's limit.");
     filament = material;
-    cooling = limits[1];
+    cooling = limits.cooling;
   }
   if (!filament || !cooling) throw new Error("The AMS-3H drying zone is empty.");
   return {zoneId, temperature, durationHours, filament, cooling};

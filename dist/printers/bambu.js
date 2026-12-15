@@ -1333,7 +1333,7 @@ export class BambuImplementation {
                     cfg: "0",
                     extrude_cali_flag: 0,
                     extrude_cali_manual_mode: studio.extruder_cali_manual_mode,
-                    nozzle_offset_cali: rack ? 0 : studio.auto_offset_cali,
+                    nozzle_offset_cali: studio.auto_offset_cali,
                     subtask_name: subtaskName,
                     profile_id: "0",
                     project_id: submissionId,
@@ -1868,7 +1868,7 @@ export class BambuImplementation {
     }
     /** A publish or ACK is not a drying-state transition. Read the zone back, without resending. */
     async setRackDrying(host, serial, token, start, options) {
-        return withPrinterOperation(host, serial, async (assertActive) => {
+        const send = async (assertActive) => {
             const before = await this.getSafetyStatus(host, serial, token);
             if (normalizeModel(before.model) !== "h3c")
                 throw new Error("AMS-3H requires a live H3C report.");
@@ -1910,7 +1910,13 @@ export class BambuImplementation {
             }
             catch { /* Command already sent. A missing report cannot prove success or justify a retry. */ }
             return { ...result, status: "unconfirmed", confirmed: false, message: "Command sent. Check get_printer_status before retrying." };
-        });
+        };
+        if (!start) {
+            // Heater-off must bypass pending uploads and invalidate queued starts.
+            cancelPendingPrinterOperations(host, serial);
+            return send(() => undefined);
+        }
+        return withPrinterOperation(host, serial, send);
     }
     async setAmsDrying(host, serial, token, action, amsId, options = {}) {
         const normalizedAction = action.trim().toLowerCase();

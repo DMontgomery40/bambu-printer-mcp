@@ -63,6 +63,9 @@ function consistent<T>(values: unknown[], convert: (v: unknown)=>T|undefined, fi
   if (converted.some(value=>JSON.stringify(value)!==JSON.stringify(converted[0]))) return fail(`contradictory ${field} metadata`);
   return converted[0]!;
 }
+// Studio uses the Standard filament variant for Hybrid (volume 2).
+const filamentFlows:Record<string,string>={'0':'Standard','1':'High Flow','2':'Standard','3':'TPU High Flow','5':'E3D High Flow'};
+
 /** Bambu Studio keeps filament options per variant in the project, but writes
  * one selected row per filament in the plate header (Print::full_print_config).
  * Match the declared 1-based self index and variant, never truncate the table
@@ -104,10 +107,9 @@ function firstLayerTemperatures(project:Metadata, headers:Metadata[], count:numb
       const entries=list(value);return entries.length?entries:undefined;
     },`selected ${key.replace(/_/g,' ')}`);
     const map=selection('filament_map');const types=selection('extruder_type');const volumes=selection('filament_volume_map');
-    const flows:Record<string,string>={'0':'Standard','1':'High Flow','2':'Standard','3':'TPU High Flow','5':'E3D High Flow'};
     if(map.length!==count || volumes.length!==count || map.some(id=>!/^[1-9]\d*$/.test(id) || Number(id)>types.length) ||
-       volumes.some(v=>!Object.prototype.hasOwnProperty.call(flows,v)) || types.some(v=>!['Direct Drive','Bowden'].includes(v)) ||
-       selectedVariants.some((variant,i)=>variant!==`${types[Number(map[i])-1]} ${flows[volumes[i]]}`))
+       volumes.some(v=>!Object.prototype.hasOwnProperty.call(filamentFlows,v)) || types.some(v=>!['Direct Drive','Bowden'].includes(v)) ||
+       selectedVariants.some((variant,i)=>variant!==`${types[Number(map[i])-1]} ${filamentFlows[volumes[i]]}`))
       return fail('contradictory selected filament extruder variant mapping');
   }
   const resolved=selectedIds.map((id,index)=>{
@@ -795,5 +797,18 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   }
   if(!commandCount) return fail('selected G-code contains no printable commands');
   if(!used.size) materials.forEach((_,index)=>used.add(index));
+  if(model==='h3c') {
+    // Compare the selected rows with the actual nozzle flow even when the project
+    // has no temperature table. Unused project variants may have other flows.
+    const volumes=headerMap('filament_volume_map',materials.length,0,5);
+    const variants=consistent(metadataValues(headers,['filament_extruder_variant']),value=>{
+      const entries=list(value);return entries.length===materials.length?entries:undefined;
+    },'H3C filament flow variants');
+    for(const index of used) {
+      const flow=volumes && filamentFlows[volumes[index]];
+      if(!flow || variants[index]!==`Direct Drive ${flow}` || flow.toLowerCase().replace(/ /g,'_')!==nozzleFlows![0])
+        fail('H3C selected filament flow contradicts the nozzle flow');
+    }
+  }
   return {model,nozzleDiameters,materials,usedFilamentPositions:[...used].sort((a,b)=>a-b),plateInternalPath,sha256,maxNozzleTemperature,maxBedTemperature,maxChamberTemperature,bedType,selectsAms,nozzleTypes,nozzleFlows,filamentNozzleIndices,...(filamentNozzleGroups?{filamentNozzleGroups}:{}),...(Array.isArray(project.filament_type)?{projectFilaments:projectFilaments(project)}:{})};
 }
