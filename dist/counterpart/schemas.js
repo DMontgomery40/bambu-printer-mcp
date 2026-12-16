@@ -110,6 +110,15 @@ export const PRINT_PROGRESS_OUTPUT_SCHEMA = {
                 required: ["code", "severity", "message"],
             },
         },
+        printAdvisory: {
+            type: "object",
+            description: "Pre-print route or configuration warning derived from live printer status, kept separate from active print problems.",
+            properties: {
+                code: { type: "string" },
+                message: { type: "string" },
+            },
+            required: ["code", "message"],
+        },
     },
     required: ["contract", "observedAt", "state", "problems"],
 };

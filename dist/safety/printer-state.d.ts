@@ -113,4 +113,13 @@ export declare function externalStorageState(raw: unknown): ExternalStorageState
  * Use only a fresh raw report at the caller. Reject malformed flags rather than
  * stripping arbitrary characters as Studio's general-purpose parser does. */
 export declare function internalPrintingSupported(raw: unknown): boolean;
+/**
+ * Whether `raw.fun` has bit 29 (`0x20000000`) set, indicating Bambu
+ * Authorization Control requires signed MQTT commands (Bambu Cloud / Handy
+ * enabled or Developer Mode off). Confirmed against live X2D captures:
+ * `44029FD1B30F9CB7` (firmware 01.03.00.00, Handy/cloud enabled -> bit 29 set)
+ * vs `40029FD1930F9CB7` (LAN Only + Developer Mode -> bit 29 clear).
+ * Returns `undefined` when `fun` is absent or malformed.
+ */
+export declare function mqttSignatureRequired(raw: unknown): boolean | undefined;
 export {};

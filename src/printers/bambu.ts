@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { tableText } from "../counterpart/progress.js";
 import { PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
 import { controlReply, refusedControlMessage, type ControlReply } from "../control-reply.js";
-import { MODEL_IDS, SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, readFreshPrinterStatus } from "../safety/printer-state.js";
+import { MODEL_IDS, SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, mqttSignatureRequired, readFreshPrinterStatus } from "../safety/printer-state.js";
 import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
@@ -1186,6 +1186,7 @@ export class BambuImplementation {
       // V2 extruder temperatures (src/printers/extruders.ts). Display only: never safety evidence.
       const activeNozzle = activeNozzleTemperature(data);
       const nozzles = nozzleTemperatures(data);
+      const signatureRequired = mqttSignatureRequired(data);
 
       return {
         status: data.gcode_state || "UNKNOWN",
@@ -1211,6 +1212,7 @@ export class BambuImplementation {
         },
         ams: data.ams || null,
         ...(toolRack ? { toolRack } : {}),
+        ...(signatureRequired !== undefined ? { mqttSignatureRequired: signatureRequired } : {}),
         model,
         serial,
         raw: data,

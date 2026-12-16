@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { BambuImplementation, TolerantBambuClient, normalizeMqttSequenceIds } from '../../dist/printers/bambu.js';
-import { externalStorageState } from '../../dist/safety/printer-state.js';
+import { externalStorageState, mqttSignatureRequired } from '../../dist/safety/printer-state.js';
 
 // A raw MQTT transport boundary; never contacts hardware.
 test('safety status uses fresh printer report, not configured serial model', async () => {
@@ -630,4 +630,42 @@ test('external storage state follows Bambu Studio: sdcard, then home_flag bits 8
     [{ home_flag: 0x100, aux: 'zz', ...np }, 'normal'],
     [{ home_flag: 0, aux: 'FFFFFFFFFFFF1000', ...np }, 'normal'],
   ]) assert.equal(externalStorageState(raw), expected, JSON.stringify(raw));
+});
+
+test('mqttSignatureRequired reads raw.fun bit 29 (0x20000000) across 64-bit hex strings', () => {
+  for (const [raw, expected] of [
+    [undefined, undefined],
+    [{}, undefined],
+    [{ fun: '' }, undefined],
+    [{ fun: '   ' }, undefined],
+    [{ fun: 'not-hex' }, undefined],
+    [{ fun: 0x20000000 }, undefined],
+    // Live X2D firmware 01.03.00.00 with Bambu Handy/cloud enabled (LAN Only off): bit 29 = 1.
+    [{ fun: '44029FD1B30F9CB7' }, true],
+    // Live X2D in LAN Only + Developer Mode (tests/native.test.mjs): bit 29 = 0.
+    [{ fun: '40029FD1930F9CB7' }, false],
+    // 48-bit X1/H2 style fun strings with bit 29 set vs cleared.
+    [{ fun: '3EC1AFFF9CFF' }, true],
+    [{ fun: '3EC18FFF9CFF' }, false],
+    [{ fun: ' 0x20000000 ' }, true],
+    [{ fun: '0x0' }, false],
+  ]) assert.equal(mqttSignatureRequired(raw), expected, JSON.stringify(raw));
+});
+
+test('getStatus surfaces mqttSignatureRequired only when raw.fun is a valid hex string', async () => {
+  const makeStatus = async fun => {
+    const printer = new EventEmitter();
+    printer.data = { model: 'X2D', gcode_state: 'IDLE', ...(fun !== undefined ? { fun } : {}) };
+    printer.publish = async () => {};
+    const impl = new BambuImplementation();
+    impl.getPrinter = async () => printer;
+    impl.printerStore.waitForInitialReport = async () => printer.data;
+    return impl.getStatus('mock', '20PTEST', 'fake');
+  };
+  const cloudX2d = await makeStatus('44029FD1B30F9CB7');
+  assert.equal(cloudX2d.mqttSignatureRequired, true);
+  const devX2d = await makeStatus('40029FD1930F9CB7');
+  assert.equal(devX2d.mqttSignatureRequired, false);
+  const noFun = await makeStatus(undefined);
+  assert.equal('mqttSignatureRequired' in noFun, false);
 });

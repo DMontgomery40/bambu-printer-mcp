@@ -10,8 +10,8 @@ import { activeExtruder, activeNozzleTemperature, activeRackTray, unsigned32 } f
 import { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES, type HmsText } from "../safety/hms-messages.js";
 import { studioDownloadedText } from "../studio-hms-text.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
-import { finiteNumber, hmsCode, isHiddenNotice } from "../safety/printer-state.js";
-import { COUNTERPART_CONTRACT, type PrintProgress, type PrintState, type Problem, type ProblemSeverity, type Temperature } from "./schemas.js";
+import { finiteNumber, hmsCode, isHiddenNotice, mqttSignatureRequired } from "../safety/printer-state.js";
+import { COUNTERPART_CONTRACT, type PrintAdvisory, type PrintProgress, type PrintState, type Problem, type ProblemSeverity, type Temperature } from "./schemas.js";
 
 /** print_error / fail_reason 0300400C: "The task was canceled." in every bundled Bambu Studio table. */
 export const TASK_CANCELLED = 0x0300400c;
@@ -219,8 +219,44 @@ function job(raw: Record<string, any>, state: PrintState): PrintProgress["job"] 
   return result;
 }
 
+/**
+ * Pre-print route warning from live printer telemetry, kept separate from active
+ * print `problems[]` so idle status reads never trigger print-failure alerts.
+ */
+export function bambuPrintAdvisory(
+  raw: Record<string, any>,
+  options: { connectionMode?: string; platform?: NodeJS.Platform } = {},
+): PrintAdvisory | undefined {
+  if (mqttSignatureRequired(raw) !== true) return undefined;
+  const mode = options.connectionMode?.trim().toLowerCase();
+  const platform = options.platform ?? process.platform;
+  if (mode === "bambu_native" && platform === "darwin") {
+    return {
+      code: "authorization-control-active",
+      message:
+        "This printer has Bambu authorization control active (Bambu Cloud / Handy enabled or Developer Mode off). " +
+        "On macOS, a locally built native helper will be refused (result=-26) and cannot start prints. " +
+        "Turn on LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while active), " +
+        'or keep Cloud/Handy active by sending the sliced 3MF through Bambu Studio or Bambu Connect (connection_mode: "bambu_connect").',
+    };
+  }
+  if (mode === "lan_mqtt_ftps") {
+    return {
+      code: "authorization-control-active",
+      message:
+        "This printer has Bambu authorization control active (Developer Mode is off), which blocks direct LAN MQTT print and control commands. " +
+        "Turn on LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while active), " +
+        "or switch to a supported authenticated route.",
+    };
+  }
+  return undefined;
+}
+
 /** One merged MQTT report and the time it arrived → counterpart/1 progress. */
-export function bambuProgress(raw: Record<string, any>, options: { receivedAt: number; serial: string; model?: string }): PrintProgress {
+export function bambuProgress(
+  raw: Record<string, any>,
+  options: { receivedAt: number; serial: string; model?: string; connectionMode?: string; platform?: NodeJS.Platform },
+): PrintProgress {
   const model = options.model ?? "";
   const state = bambuState(raw);
   const result: PrintProgress = { contract: COUNTERPART_CONTRACT, observedAt: new Date(options.receivedAt).toISOString(), state, problems: [] };
@@ -235,6 +271,8 @@ export function bambuProgress(raw: Record<string, any>, options: { receivedAt: n
   const filament = activeFilament(raw, model);
   if (filament) result.activeFilament = filament;
   result.problems = bambuProblems(raw, options.serial, model);
+  const printAdvisory = bambuPrintAdvisory(raw, options);
+  if (printAdvisory) result.printAdvisory = printAdvisory;
   return result;
 }
 
