@@ -4,6 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PrinterRefusal } from "./refusal.js";
+const BAMBU_NATIVE_SIGNED_ERROR_MESSAGE = "Bambu's networking plug-in refused to sign the local command (result=-26, BAMBU_NETWORK_SIGNED_ERROR) because the locally built native helper is not signed by Bambu Lab. " +
+    "The command was not sent to the printer. On macOS, native printing requires LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while LAN Only Mode is on). " +
+    'To keep Bambu Cloud and Handy active, send the sliced 3MF from Bambu Studio or Bambu Connect (connection_mode: "bambu_connect") instead.';
 function firstExistingExecutable(candidates) {
     return candidates.find((candidate) => {
         try {
@@ -691,6 +695,9 @@ export async function sendCommandWithBambuNative(options, execution) {
         BAMBU_NATIVE_COMMAND_FLAG: String(flag),
     }, 30000, undefined, execution);
     if (result.resultCode !== 0) {
+        if (result.updates.includes("native_command result=-26")) {
+            throw new PrinterRefusal("printer-command-rejected", BAMBU_NATIVE_SIGNED_ERROR_MESSAGE);
+        }
         const detail = [
             ...result.updates,
             ...(result.stderr ? [result.stderr.trim()] : []),
@@ -760,6 +767,9 @@ export async function printWithBambuNative(options, onUpdate, execution) {
         if (result.authorizedAttempts > 0 && (result.updates.includes("native_print result=0") || (result.signal && !explicitRejection))) {
             throw new Error("Bambu native print dispatch is uncertain: the printer may have accepted this job before the helper exited. Check printer status and the job name before retrying; do not automatically resend it.");
         }
+        if (result.updates.includes("native_print result=-26")) {
+            throw new PrinterRefusal("printer-command-rejected", BAMBU_NATIVE_SIGNED_ERROR_MESSAGE);
+        }
         const detail = [
             ...result.updates,
             ...(result.stderr ? [result.stderr.trim()] : []),
@@ -808,6 +818,9 @@ export async function uploadWithBambuNative(options, onUpdate, execution) {
         BAMBU_NATIVE_TIMELAPSE: boolEnv(options.timelapse, false),
     }, 300000, onUpdate, execution);
     if (result.resultCode !== 0) {
+        if (result.updates.includes("native_upload result=-26")) {
+            throw new PrinterRefusal("printer-command-rejected", BAMBU_NATIVE_SIGNED_ERROR_MESSAGE);
+        }
         const detail = [
             ...result.updates,
             ...(result.stderr ? [result.stderr.trim()] : []),

@@ -6,7 +6,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { printWithBambuNative, sendCommandWithBambuNative } from "../dist/bambu-native.js";
+import { printWithBambuNative, sendCommandWithBambuNative, uploadWithBambuNative } from "../dist/bambu-native.js";
+import { PrinterRefusal } from "../dist/refusal.js";
 
 const options = { host: "127.0.0.1", serial: "20PDISPATCH", token: "DUMMY", filePath: "/tmp/dummy.3mf",
   projectName: "test", presetName: "test", plateIndex: 0, bedType: "textured_plate", useAMS: false };
@@ -18,7 +19,7 @@ const hazardousCommands = [
   { command: "clean_print_error", sequence_id: "1" },
 ];
 
-async function helper(t, { attempts = 1, ignoreTerm = false, noRequest = false, legacy = false, crash = false, printResult = 0 } = {}) {
+async function helper(t, { attempts = 1, ignoreTerm = false, noRequest = false, legacy = false, crash = false, printResult = 0, resultPrefix = "native_print" } = {}) {
   const directory = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-native-dispatch-"));
   const events = path.join(directory, "events.jsonl");
   const executable = path.join(directory, "helper.mjs");
@@ -43,7 +44,7 @@ if (['--print-authorized','--command-authorized'].includes(process.argv[2]) && !
     record({kind:'dispatched',attempt});
   }
 }
-console.log('native_print result='+${printResult});
+console.log(${JSON.stringify(resultPrefix)} + ' result='+${printResult});
 if (${crash}) process.kill(process.pid, 'SIGTERM');
 else process.exit(${printResult} === 0 ? 0 : 20);
 `, { mode: 0o755 });
@@ -285,6 +286,23 @@ test('native crash cannot bypass dispatch authorization even with a success rece
 test('explicit native print rejection remains a failure', async t => {
   await helper(t, {printResult:-1});
   await assert.rejects(printWithBambuNative(options, undefined, {beforeDispatch:async()=>{}}), /failed.*20/);
+});
+test('native result=-26 throws structured printer-command-rejected refusal for print, upload, and control', async t => {
+  await helper(t, { printResult: -26, resultPrefix: "native_print" });
+  await assert.rejects(
+    printWithBambuNative(options, undefined, { beforeDispatch: async () => {} }),
+    error => error instanceof PrinterRefusal && error.code === "printer-command-rejected" && /BAMBU_NETWORK_SIGNED_ERROR/.test(error.message) && /LAN Only Mode and Developer Mode/.test(error.message) && /bambu_connect/.test(error.message)
+  );
+  await helper(t, { printResult: -26, resultPrefix: "native_upload" });
+  await assert.rejects(
+    uploadWithBambuNative(options),
+    error => error instanceof PrinterRefusal && error.code === "printer-command-rejected" && /BAMBU_NETWORK_SIGNED_ERROR/.test(error.message)
+  );
+  await helper(t, { printResult: -26, resultPrefix: "native_command" });
+  await assert.rejects(
+    sendCommandWithBambuNative(controlOptions({ command: "pause", sequence_id: "1" })),
+    error => error instanceof PrinterRefusal && error.code === "printer-command-rejected" && /BAMBU_NETWORK_SIGNED_ERROR/.test(error.message)
+  );
 });
 
 test("compiled native command exits cleanly even when plug-in teardown would crash at process exit", { skip: process.platform === "win32" }, async t => {
