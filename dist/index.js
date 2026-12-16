@@ -126,10 +126,10 @@ function resolveConnection(args, model) {
     const mode = String(args?.connection_mode || DEFAULT_BAMBU_CONNECTION_MODE || (model === "x2d" ? "bambu_native" : "lan_mqtt_ftps")).trim().toLowerCase();
     if (!CONNECTION_MODES.includes(mode))
         throw new Error("Unsupported connection_mode.");
-    const type = String(args?.connection_type || DEFAULT_BAMBU_CONNECTION_TYPE || "cloud").trim().toLowerCase();
-    if (!["cloud", "lan"].includes(type))
+    const rawType = String(args?.connection_type || (mode === "bambu_network" ? DEFAULT_BAMBU_CONNECTION_TYPE || "cloud" : "lan")).trim().toLowerCase();
+    if (!["cloud", "lan"].includes(rawType))
         throw new Error('connection_type must be "cloud" or "lan".');
-    return { mode, type };
+    return { mode, type: mode === "bambu_network" ? rawType : "lan" };
 }
 const DEFAULT_BED_TYPE = process.env.BED_TYPE?.trim().toLowerCase() || "textured_plate";
 const DEFAULT_NOZZLE_DIAMETER = process.env.NOZZLE_DIAMETER?.trim() || "0.4";
@@ -1708,7 +1708,7 @@ class BambuPrinterMCPServer {
         if (!Number.isInteger(plateIndex) || plateIndex < 0) {
             throw new Error("plate_index must be a non-negative integer.");
         }
-        const connectionType = resolveConnection(args).type;
+        const connectionType = resolveConnection({ ...args, connection_mode: "bambu_network" }).type;
         // With no method given, a cloud print follows Bambu Studio's order for a cloud-bound printer it can
         // reach on the LAN (PrintJob.cpp): start_local_print_with_record in the cloud session, then start_print.
         // This server always has the printer's IP and access code, which Studio needs for the first.
@@ -1928,8 +1928,11 @@ class BambuPrinterMCPServer {
                 const value = bridgeResult.value;
                 const reported = jobUpdates.filter(update => update.code !== 0 || update.msg).slice(-3)
                     .map(update => `status ${update.status}, code ${update.code}${update.msg ? `: ${update.msg}` : ""}`).join("; ");
-                throw new Error(`FULU BambuNetwork bridge method ${bridgeMethod} returned non-zero result ${value}${describeBambuNetworkPrintError(value)}.` +
-                    (reported ? ` Plug-in reported: ${reported}.` : "") + firstAttempt);
+                const message = `FULU BambuNetwork bridge method ${bridgeMethod} returned non-zero result ${value}${describeBambuNetworkPrintError(value)}.` +
+                    (reported ? ` Plug-in reported: ${reported}.` : "") + firstAttempt;
+                if (value === -26)
+                    throw new PrinterRefusal("printer-command-rejected", message);
+                throw new Error(message);
             }
             assertActive();
             this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false);
@@ -4876,7 +4879,7 @@ class BambuPrinterMCPServer {
                         const directOnly = normalizeModel(routeModel) === "h3c";
                         // The printer's own local route (X2D native by default, or a configured native/Bambu Connect mode),
                         // resolved from the start-up configuration so it survives choosing another route.
-                        const ownLocal = ownLocalOf({ mode: CONFIGURED_CONNECTION.mode || (routeModel === "x2d" ? "bambu_native" : ""), type: CONFIGURED_CONNECTION.type || "lan" });
+                        const ownLocal = ownLocalOf({ mode: CONFIGURED_CONNECTION.mode || (routeModel === "x2d" ? "bambu_native" : ""), type: "lan" });
                         if (args?.route !== undefined) {
                             if (!PRINT_ROUTES.includes(args.route))
                                 throw new Error('route must be "lan", "cloud" or "developer".');

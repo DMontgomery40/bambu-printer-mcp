@@ -179,7 +179,7 @@ export declare const FLIGHT_ASSESS_PROPERTIES: {
     };
     visibility: {
         type: string;
-        enum: ("clear" | "dark" | "unknown" | "occluded" | "out_of_view")[];
+        enum: ("clear" | "unknown" | "dark" | "occluded" | "out_of_view")[];
         description: string;
     };
     footprint_visible: {
@@ -201,7 +201,7 @@ export declare const FLIGHT_ASSESS_PROPERTIES: {
     };
     reference_visibility: {
         type: string;
-        enum: ("clear" | "dark" | "unknown" | "occluded" | "out_of_view")[];
+        enum: ("clear" | "unknown" | "dark" | "occluded" | "out_of_view")[];
         description: string;
     };
     reference_empty: {

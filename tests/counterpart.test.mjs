@@ -431,7 +431,7 @@ test("counterpart_print_route reads the route and changes it in the running serv
 test("counterpart_print_route without FULU's bridge: only Developer Mode can be chosen, and no .env is created", async t => {
   const { client, directory } = await server(t, { ...ROUTE_ENV, BAMBU_DEFAULT_CONNECTION_MODE: "lan_mqtt_ftps" });
   const read = await route(client);
-  assert.deepEqual([read.route, read.mode], ["developer", "lan_mqtt_ftps"]);
+  assert.deepEqual([read.route, read.mode, read.type], ["developer", "lan_mqtt_ftps", "lan"]);
   assert.deepEqual(read.choices, ["developer"]);
   assert.match(read.options.find(option => option.id === "cloud").reason, /BAMBU_NETWORK_BRIDGE_COMMAND/);
   for (const unavailable of ["cloud", "lan"]) {
@@ -464,8 +464,11 @@ test("H3C only offers direct LAN printing even with a bridge and native defaults
 test("counterpart_print_route keeps an X2D native setup as its local network", async t => {
   const { client } = await server(t, { ...ROUTE_ENV, BAMBU_MODEL: "x2d", BAMBU_DEFAULT_CONNECTION_MODE: "bambu_native" });
   const read = await route(client);
-  assert.deepEqual([read.route, read.mode], ["lan", "bambu_native"]);
+  assert.deepEqual([read.route, read.mode, read.type], ["lan", "bambu_native", "lan"]);
   assert.deepEqual(read.choices, ["lan", "developer"]);
+  if (process.platform === "darwin") {
+    assert.match(read.options.find(option => option.id === "lan").controls, /LAN Only and Developer Mode/);
+  }
   assert.equal((await route(client, { route: "lan" })).mode, "bambu_native");
 });
 

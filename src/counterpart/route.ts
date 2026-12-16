@@ -43,10 +43,14 @@ export function ownLocalOf(current: Connection): Connection | undefined {
  */
 export function routeOptions(current: Connection, bridgeConfigured: boolean, ownLocal = ownLocalOf(current)): RouteOption[] {
   const signedControls = "Uses the configured authenticated connection for Print, Pause, Resume and Stop.";
+  const nativeControls = process.platform === "darwin"
+    ? "Uses Bambu Studio's local networking plug-in for Print, Pause, Resume and Stop. On macOS, a locally built helper needs LAN Only and Developer Mode on the printer; Bambu Cloud and Bambu Handy stop working while it is on."
+    : "Uses Bambu Studio's local networking plug-in for Print, Pause, Resume and Stop.";
   const needsBridge = "Needs FULU's BambuNetwork bridge (BAMBU_NETWORK_BRIDGE_COMMAND).";
   const local = bridgeConfigured || ownLocal !== undefined;
+  const localControls = ownLocal?.mode === "bambu_native" ? nativeControls : signedControls;
   return [
-    { id: "lan", label: "Local network", available: local, ...(local ? {} : { reason: needsBridge }), controls: signedControls },
+    { id: "lan", label: "Local network", available: local, ...(local ? {} : { reason: needsBridge }), controls: localControls },
     { id: "cloud", label: "Bambu Cloud", available: bridgeConfigured, ...(bridgeConfigured ? {} : { reason: needsBridge }), controls: signedControls },
     { id: "developer", label: "Local network, Developer Mode", available: true,
       controls: "Pause, Resume and Stop go straight to the printer. Turn on LAN Only and Developer Mode on the printer first; Bambu Cloud and Bambu Handy then stop working for it." },

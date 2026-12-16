@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.122] – 2026-12-16
+
+- Report `BAMBU_NETWORK_SIGNED_ERROR` (`-26`) from Bambu's networking plug-in on native print, upload, and control calls (and FULU bridge prints) as a structured `printer-command-rejected` refusal (`printOutcome: "rejected"`) with an actionable message instead of an uncertain dispatch failure. On macOS, `libbambu_networking.dylib` rejects a locally built helper when the printer requires signed commands (Bambu Cloud / Handy enabled with LAN Only and Developer Mode off), so clients such as Counterpart now show the real cause and options (LAN Only + Developer Mode, or handing off to Bambu Studio / Bambu Connect) instead of marking the job uncertain.
+- Report `type: "lan"` instead of the unused `bambu_network` `"cloud"` fallback on `bambu_native`, `lan_mqtt_ftps`, and `bambu_connect` connections in `counterpart_print_route`, and note the macOS LAN Only + Developer Mode requirement on the native local route.
+- Document the macOS `bambu_native` signature requirement in `README.md`. Thanks to [@fishfisher](https://github.com/fishfisher) for reporting the cloud-connected X2D macOS `native_print result=-26` reproduction and tracing `-26` to `BAMBU_NETWORK_SIGNED_ERROR` in [scan-to-make#904](https://github.com/DMontgomery40/scan-to-make/issues/904).
+- Validation uses offline unit and stdio MCP regressions with mocked native helpers and Bambu Studio v02.09.02.65 header/plug-in references; no physical X2D print was run.
+
 ## [1.1.121] – 2026-12-15
 
 - Add Bambu Lab H3C setup, slicing, camera, progress and checked LAN printing for a direct AMS-3H. Map trays 28–36 to calibrated docks using the selected plate and fresh printer reports. Keep P3C status-only.
