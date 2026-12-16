@@ -15,6 +15,7 @@ export const PROBLEM_SEVERITIES = ["fatal", "error", "warning", "info"] as const
 export type PrintState = typeof PRINT_STATES[number];
 export type ProblemSeverity = typeof PROBLEM_SEVERITIES[number];
 export type Problem = { code: string; severity: ProblemSeverity; message: string; url?: string };
+export type PrintAdvisory = { code: string; message: string };
 export type Temperature = { actual: number; target: number };
 export type PrintProgress = {
   physical?: PhysicalEvidence;
@@ -25,6 +26,7 @@ export type PrintProgress = {
   temps?: { nozzle?: Temperature; bed?: Temperature; chamber?: number };
   activeFilament?: { slot?: string; material?: string; color?: string };
   problems: Problem[];
+  printAdvisory?: PrintAdvisory;
 };
 export type PrinterInfo = {
   contract: typeof COUNTERPART_CONTRACT;
@@ -149,6 +151,15 @@ export const PRINT_PROGRESS_OUTPUT_SCHEMA = {
         },
         required: ["code", "severity", "message"],
       },
+    },
+    printAdvisory: {
+      type: "object",
+      description: "Pre-print route or configuration warning derived from live printer status, kept separate from active print problems.",
+      properties: {
+        code: { type: "string" },
+        message: { type: "string" },
+      },
+      required: ["code", "message"],
     },
   },
   required: ["contract", "observedAt", "state", "problems"],

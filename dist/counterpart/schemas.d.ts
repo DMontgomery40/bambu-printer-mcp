@@ -18,6 +18,10 @@ export type Problem = {
     message: string;
     url?: string;
 };
+export type PrintAdvisory = {
+    code: string;
+    message: string;
+};
 export type Temperature = {
     actual: number;
     target: number;
@@ -48,6 +52,7 @@ export type PrintProgress = {
         color?: string;
     };
     problems: Problem[];
+    printAdvisory?: PrintAdvisory;
 };
 export type PrinterInfo = {
     contract: typeof COUNTERPART_CONTRACT;
@@ -417,6 +422,19 @@ export declare const PRINT_PROGRESS_OUTPUT_SCHEMA: {
                 };
                 required: string[];
             };
+        };
+        printAdvisory: {
+            type: string;
+            description: string;
+            properties: {
+                code: {
+                    type: string;
+                };
+                message: {
+                    type: string;
+                };
+            };
+            required: string[];
         };
     };
     required: string[];

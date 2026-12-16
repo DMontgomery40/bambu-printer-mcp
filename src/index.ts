@@ -162,7 +162,8 @@ const CONNECTION_MODES = ["lan_mqtt_ftps", "bambu_native", "bambu_network", "bam
  * every other model direct LAN MQTT/FTPS.
  */
 function resolveConnection(args: Record<string, unknown> | undefined, model?: string): { mode: string; type: string } {
-  const mode = String(args?.connection_mode || DEFAULT_BAMBU_CONNECTION_MODE || (model === "x2d" ? "bambu_native" : "lan_mqtt_ftps")).trim().toLowerCase();
+  const normalizedModel = normalizeModel(model);
+  const mode = String(args?.connection_mode || DEFAULT_BAMBU_CONNECTION_MODE || (normalizedModel === "x2d" ? "bambu_native" : "lan_mqtt_ftps")).trim().toLowerCase();
   if (!CONNECTION_MODES.includes(mode)) throw new Error("Unsupported connection_mode.");
   const rawType = String(args?.connection_type || (mode === "bambu_network" ? DEFAULT_BAMBU_CONNECTION_TYPE || "cloud" : "lan")).trim().toLowerCase();
   if (!["cloud", "lan"].includes(rawType)) throw new Error('connection_type must be "cloud" or "lan".');
@@ -5607,10 +5608,11 @@ class BambuPrinterMCPServer {
             // FULU's bridge is set up, so the routes through it can be used.
             const bridgeConfigured = Boolean(this.bambuNetwork.resolveBridgeCommand());
             const routeModel = this.displayModel(args, bambuSerial, configuredModel);
-            const directOnly = normalizeModel(routeModel) === "h3c";
+            const normalizedRouteModel = normalizeModel(routeModel);
+            const directOnly = normalizedRouteModel === "h3c";
             // The printer's own local route (X2D native by default, or a configured native/Bambu Connect mode),
             // resolved from the start-up configuration so it survives choosing another route.
-            const ownLocal = ownLocalOf({ mode: CONFIGURED_CONNECTION.mode || (routeModel === "x2d" ? "bambu_native" : ""), type: "lan" });
+            const ownLocal = ownLocalOf({ mode: CONFIGURED_CONNECTION.mode || (normalizedRouteModel === "x2d" ? "bambu_native" : ""), type: "lan" });
             if (args?.route !== undefined) {
               if (!PRINT_ROUTES.includes(args.route as PrintRoute)) throw new Error('route must be "lan", "cloud" or "developer".');
               if (directOnly && args.route !== "developer") throw new Error("H3C printing requires the developer route (lan_mqtt_ftps).");
@@ -5645,9 +5647,12 @@ class BambuPrinterMCPServer {
 
           case "counterpart_print_progress": {
             const report = await this.bambu.readProgressReport(host, bambuSerial, bambuToken);
-            if (report) void this.bambu.flightRecords.sample(flightKey(host,bambuSerial), after => this.bambu.cameraSnapshot(host,bambuSerial,bambuToken,{bambuModel:this.displayModel(args,bambuSerial,configuredModel),timeoutMs:8000,capturedAfter:after})).catch(() => undefined);
+            const progressModel = this.displayModel(args, bambuSerial, configuredModel);
+            const isStatusOnly = Boolean(statusOnlyPrinterName(bambuSerial, configuredModel ?? (typeof report?.raw?.model === "string" ? report.raw.model : undefined)));
+            const progressConnection = isStatusOnly ? undefined : resolveConnection({}, progressModel);
+            if (report) void this.bambu.flightRecords.sample(flightKey(host,bambuSerial), after => this.bambu.cameraSnapshot(host,bambuSerial,bambuToken,{bambuModel:progressModel,timeoutMs:8000,capturedAfter:after})).catch(() => undefined);
             result = report
-              ? bambuProgress(report.raw, { receivedAt: report.receivedAt, serial: bambuSerial, model: this.displayModel(args, bambuSerial, configuredModel) })
+              ? bambuProgress(report.raw, { receivedAt: report.receivedAt, serial: bambuSerial, model: progressModel, connectionMode: progressConnection?.mode })
               : offlineProgress(Date.now());
             const physical=this.bambu.flightRecords.physicalForReport(flightKey(host,bambuSerial),report?.raw);
             result = {...result, physical,problems:[...physicalProblems(physical, result.state === "finished"),...result.problems]};

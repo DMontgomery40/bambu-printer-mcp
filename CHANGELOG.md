@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.123] – 2026-12-16
+
+- Detect Bambu Authorization Control from `raw.fun` bit 29 (`0x20000000`, `MQTT_SIGNATURE_REQUIRED`), surface `mqttSignatureRequired` on `get_printer_status` when `raw.fun` is present, and emit an optional `printAdvisory` (`code: "authorization-control-active"`) on `counterpart_print_progress` when the active route requires unsigned local commands (macOS `bambu_native` or direct `lan_mqtt_ftps`). Kept separate from `problems[]` so idle status checks never trigger live print-failure alerts, and omitted when Developer Mode is enabled (`fun` bit 29 clear), on `bambu_network` / `bambu_connect` / Linux `bambu_native`, on status-only printers, or when `raw.fun` is absent.
+- Normalize case on model names inside `resolveConnection` and `counterpart_print_route` so uppercase display names (such as `"X2D"` inferred from a serial prefix) resolve the X2D native route consistently.
+- Thanks to [@fishfisher](https://github.com/fishfisher) for supplying the live cloud-connected X2D firmware `01.03.00.00` status sample (`raw.fun`, `fun2`, `cfg`, `home_flag`) in [scan-to-make#904](https://github.com/DMontgomery40/scan-to-make/issues/904) confirming `raw.fun` bit 29 against the LAN Only + Developer Mode X2D baseline.
+- Validation uses offline unit and schema-validated MCP regressions against both live X2D `raw.fun` samples; no physical print was run.
+
 ## [1.1.122] – 2026-12-16
 
 - Report `BAMBU_NETWORK_SIGNED_ERROR` (`-26`) from Bambu's networking plug-in on native print, upload, and control calls (and FULU bridge prints) as a structured `printer-command-rejected` refusal (`printOutcome: "rejected"`) with an actionable message instead of an uncertain dispatch failure. On macOS, `libbambu_networking.dylib` rejects a locally built helper when the printer requires signed commands (Bambu Cloud / Handy enabled with LAN Only and Developer Mode off), so clients such as Counterpart now show the real cause and options (LAN Only + Developer Mode, or handing off to Bambu Studio / Bambu Connect) instead of marking the job uncertain.

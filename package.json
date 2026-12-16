@@ -1,10 +1,10 @@
 {
   "name": "bambu-printer-mcp",
-  "version": "1.1.122",
+  "version": "1.1.123",
   "description": "MCP server for Bambu Lab 3D printers with STL manipulation, slicing, and print management",
   "counterpart": {
     "contract": "counterpart/1",
-    "notes": "Reports macOS native plug-in -26 signature refusals cleanly and clarifies LAN Only + Developer Mode vs Bambu Connect.",
+    "notes": "Detects Bambu authorization control from raw.fun bit 29 on get_printer_status and counterpart_print_progress.printAdvisory.",
     "autoUpdate": true
   },
   "main": "dist/index.js",

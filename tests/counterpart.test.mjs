@@ -11,7 +11,7 @@ import JSZip from "jszip";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "./support/stdio.mjs";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
-import { bambuProgress, bambuState, formatHmsCode, hmsUrl, offlineProgress, stageWords, TASK_CANCELLED } from "../dist/counterpart/progress.js";
+import { bambuPrintAdvisory, bambuProgress, bambuState, formatHmsCode, hmsUrl, offlineProgress, stageWords, TASK_CANCELLED } from "../dist/counterpart/progress.js";
 import { bambuPrinterInfo } from "../dist/counterpart/info.js";
 import { makeCounterpart3mf } from "../dist/counterpart/make-3mf.js";
 import { MAKE_3MF_OUTPUT_SCHEMA, PRINT_PROGRESS_OUTPUT_SCHEMA, PRINTER_INFO_OUTPUT_SCHEMA } from "../dist/counterpart/schemas.js";
@@ -698,5 +698,39 @@ test("status-only identities cannot inherit the previous printer's capabilities 
     assert.deepEqual([c.print3mf, c.gcode, c.resume, c.pause, c.filaments], [false, false, false, false, "none"]);
     assert.deepEqual([c.cancel, c.progress, c.layers], [true, true, true]);
     assert.deepEqual(c.slicing, {supports: false, copies: false, orient: false});
+  }
+});
+
+test("counterpart_print_progress emits printAdvisory for authorization-control-active routes without polluting problems", () => {
+  const cloudX2d = { gcode_state: "IDLE", fun: "44029FD1B30F9CB7", fun2: "10000B7B77", cfg: "4810057DA99", home_flag: -1066969960 };
+  const devX2d = { gcode_state: "IDLE", fun: "40029FD1930F9CB7", cfg: "4D10457D299", home_flag: -1066969665 };
+
+  // macOS bambu_native + cloud X2D (fun bit 29 set) emits a clear pre-print advisory and leaves problems[] empty.
+  const macNative = progress(cloudX2d, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_native", platform: "darwin" });
+  assert.equal(macNative.state, "idle");
+  assert.deepEqual(macNative.problems, []);
+  assert.equal(macNative.printAdvisory?.code, "authorization-control-active");
+  assert.match(macNative.printAdvisory?.message ?? "", /result=-26/);
+  assert.match(macNative.printAdvisory?.message ?? "", /LAN Only Mode and Developer Mode/);
+  assert.match(macNative.printAdvisory?.message ?? "", /bambu_connect/);
+
+  // Direct LAN MQTT (lan_mqtt_ftps) + authorization control active emits an advisory on any OS.
+  const lanDirect = progress(cloudX2d, { serial: "01PTEST", model: "P1S", connectionMode: "lan_mqtt_ftps", platform: "linux" });
+  assert.deepEqual(lanDirect.problems, []);
+  assert.equal(lanDirect.printAdvisory?.code, "authorization-control-active");
+  assert.match(lanDirect.printAdvisory?.message ?? "", /direct LAN MQTT/);
+
+  // Developer Mode on (fun bit 29 clear), Linux native, FULU bridge, Bambu Connect, status-only (no mode), or missing fun emit no advisory.
+  for (const [label, raw, opts] of [
+    ["LAN+Dev X2D on macOS native", devX2d, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_native", platform: "darwin" }],
+    ["cloud X2D on Linux native", cloudX2d, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_native", platform: "linux" }],
+    ["cloud X2D on FULU bridge", cloudX2d, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_network", platform: "darwin" }],
+    ["cloud X2D on Bambu Connect", cloudX2d, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_connect", platform: "darwin" }],
+    ["cloud X2D with omitted connectionMode (status-only)", cloudX2d, { serial: "331TEST", model: "P3C", platform: "darwin" }],
+    ["missing fun bitfield", { gcode_state: "IDLE" }, { serial: "20PTEST", model: "X2D", connectionMode: "bambu_native", platform: "darwin" }],
+  ]) {
+    const res = progress(raw, opts);
+    assert.equal(res.printAdvisory, undefined, label);
+    assert.equal(bambuPrintAdvisory(raw, opts), undefined, label);
   }
 });
