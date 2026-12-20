@@ -4,10 +4,10 @@ import { AMS_3H, h3cTrayIndex } from "../ams-rack.js";
 /**
  * Read-only decoding of a tool-rack printer's report, as Bambu Studio reads it, for get_printer_status.
  *
- * Source: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5),
+ * Source: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5) and v02.09.02.62,
  * src/slic3r/GUI/DeviceCore: DevNozzleRack.h/.cpp (ParseRackInfoV1_0), DevNozzleSystem.cpp (ParseV2_0),
  * DevFilaSystem.cpp (ParseAmsInfo), DevDefs.h (DevAmsType) and DevUtil.cpp (get_flag_bits).
- * Compared with a live H3C report, including its nine docks and AMS-3H.
+ * Compared with live H3C (nine docks, AMS-3H) and P3C (seven docks, B-type rack, AMS-B) reports.
  *
  * This only names what the report says. It is never safety evidence: nothing here selects a nozzle, a filament or a
  * spool, and a rack position, a nozzle id, a logical filament and a profile variant stay separate values.
@@ -70,14 +70,24 @@ export interface ToolRackAms {
   remoteDrying?: boolean;
   zones?: RackZone[];
 }
+export type ToolRackModel = "h3c" | "p3c";
 export interface ToolRack {
   source: string;
   holder?: ToolRackHolder;
   nozzles: ToolRackNozzle[];
   rackAms: ToolRackAms[];
+  /** Source nozzle ID from `device.nozzle.src_id`, when reported as a non-negative integer. */
+  sourceId?: number;
+  /** Target nozzle ID from `device.nozzle.tar_id`, when reported as a non-negative integer. */
+  targetId?: number;
 }
 
 const SOURCE = "Bambu Studio 02.09.01.70 field layout (DevNozzleRack, DevNozzleSystem, DevFilaSystem); status fields compared with a live H3C report";
+const P3C_SOURCE = "Bambu Studio 02.09.01.70 / 02.09.02.62 P3C field layout (DevNozzleRack, DevNozzleSystem V2, DevFilaSystem); status fields compared with a live P3C report";
+const RACK_MODEL_CONFIG: Record<ToolRackModel, { source: string; ams3h: boolean }> = {
+  h3c: { source: SOURCE, ams3h: true },
+  p3c: { source: P3C_SOURCE, ams3h: false },
+};
 
 /** An integer field, as Studio's `.get<int>()` reads it: a JSON integer only, never a numeric string. */
 function int(value: unknown): number | undefined {
@@ -124,10 +134,10 @@ function decodeNozzle(entry: Record<string, any>, nozzle: Record<string, any>, r
   const addrId = int(entry.addr_id);
   if (addrId !== undefined && addrId >= 0) {
     decoded.addrId = addrId;
-    if (rack.info2 !== undefined) decoded.dockCalibrated = bits(rack.info2, 5 + addrId) === 1;
+    if (rack.info2 !== undefined && 5 + addrId < 32) decoded.dockCalibrated = bits(rack.info2, 5 + addrId) === 1;
   }
   const exist = int(nozzle.exist);
-  if (exist !== undefined && exist >= 0) decoded.present = bits(exist, id) === 1;
+  if (exist !== undefined && exist >= 0 && id < 32) decoded.present = bits(exist, id) === 1;
   const diameter = typeof entry.diameter === "number" ? entry.diameter : typeof entry.diameter === "string" ? Number(entry.diameter) : undefined;
   if (diameter !== undefined && Number.isFinite(diameter) && diameter > 0) decoded.diameter = diameter;
   if (typeof entry.type === "string" && entry.type) decoded.type = entry.type;
@@ -157,13 +167,13 @@ function amsId(unit: Record<string, any>): number | undefined {
   return id !== undefined && Number.isSafeInteger(id) && id >= 0 ? id : undefined;
 }
 /** AMS units whose `info` (a hex string) names a rack AMS type in bits 0-3, with the trays they report. */
-function rackAmsUnits(raw: Record<string, any>): ToolRackAms[] {
+function rackAmsUnits(raw: Record<string, any>, includeAms3hZones: boolean): ToolRackAms[] {
   return amsUnits(raw).flatMap(unit => {
     const id = amsId(unit);
     if (id === undefined || typeof unit.info !== "string" || !/^[0-9a-f]{1,13}$/i.test(unit.info.trim())) return [];
     const type = RACK_AMS_TYPE[bits(Number.parseInt(unit.info.trim(), 16), 0, 4)];
     if (!type) return [];
-    const zones = id === AMS_3H && type === "AMS-3H" ? rackZones(unit) : undefined;
+    const zones = includeAms3hZones && id === AMS_3H && type === "AMS-3H" ? rackZones(unit) : undefined;
     return [{ id: String(id), type, trays: Array.isArray(unit.tray) ? unit.tray.length : 0,
       ...(zones ? {zones, remoteDrying: remoteDrying(raw) && zones.some(zone => zone.supportsDrying)} : {}),
     }];
@@ -171,8 +181,9 @@ function rackAmsUnits(raw: Record<string, any>): ToolRackAms[] {
 }
 
 /** The tool rack, nozzles and rack AMS units a report describes, or undefined when it describes none of them. */
-export function decodeToolRack(raw: unknown): ToolRack | undefined {
+export function decodeToolRack(raw: unknown, model: ToolRackModel = "h3c"): ToolRack | undefined {
   if (!object(raw)) return undefined;
+  const config = RACK_MODEL_CONFIG[model];
   const decoded = object(raw.device?.holder) ? decodeHolder(raw.device.holder) : undefined;
   const holder = decoded?.holder;
   const rack = { direct: decoded?.directlyConnected === true, info2: decoded?.info2,
@@ -184,12 +195,21 @@ export function decodeToolRack(raw: unknown): ToolRack | undefined {
         return decodedNozzle ? [decodedNozzle] : [];
       })
     : [];
-  const rackAms = rackAmsUnits(raw);
-  if (rackAms.some(unit => unit.id === String(AMS_3H) && unit.zones)) {
+  const rackAms = rackAmsUnits(raw, config.ams3h);
+  if (config.ams3h && rackAms.some(unit => unit.id === String(AMS_3H) && unit.zones)) {
     for (const nozzle of nozzles) {
       if (nozzle.addrId !== undefined) nozzle.dockTray = h3cTrayIndex(AMS_3H, nozzle.addrId);
     }
   }
   if (!holder && nozzles.length === 0 && rackAms.length === 0) return undefined;
-  return { source: SOURCE, ...(holder ? { holder } : {}), nozzles, rackAms };
+  const sourceId = int(nozzle?.src_id);
+  const targetId = int(nozzle?.tar_id);
+  return {
+    source: config.source,
+    ...(holder ? { holder } : {}),
+    nozzles,
+    rackAms,
+    ...(sourceId !== undefined && sourceId >= 0 ? { sourceId } : {}),
+    ...(targetId !== undefined && targetId >= 0 ? { targetId } : {}),
+  };
 }

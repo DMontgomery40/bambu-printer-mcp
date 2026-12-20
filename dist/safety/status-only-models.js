@@ -12,8 +12,9 @@
  * The -V2 strings are subseries labels. Neither is a separate model_id or serial prefix.
  *
  * P3C: Bambu Studio v02.09.02.62 (commit 23a33758933e712c6041e1f8f135f7d6b50004aa), resources/printers/N11.json:
- * display_name "Bambu Lab P3C", model_id "N11", sn_prefix "331". Its seven-nozzle print path and rack status
- * have not been validated here; recognising the name does not enable those workflows.
+ * display_name "Bambu Lab P3C", model_id "N11", sn_prefix "331". Read-only tool-rack status fields are decoded
+ * from a contributor-supplied sanitized live report, while its seven-nozzle print and control paths remain
+ * unvalidated and blocked; recognising the name does not enable those workflows.
  */
 import { modelSpelling } from "./limits.js";
 const STATUS_ONLY_PRINTERS = [

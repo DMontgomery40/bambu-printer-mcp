@@ -2,10 +2,10 @@ import { type RackZone } from "../ams-3h.js";
 /**
  * Read-only decoding of a tool-rack printer's report, as Bambu Studio reads it, for get_printer_status.
  *
- * Source: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5),
+ * Source: Bambu Studio v02.09.01.70 (commit 56a57d00a591360cf41bf21383915ee5bf357be5) and v02.09.02.62,
  * src/slic3r/GUI/DeviceCore: DevNozzleRack.h/.cpp (ParseRackInfoV1_0), DevNozzleSystem.cpp (ParseV2_0),
  * DevFilaSystem.cpp (ParseAmsInfo), DevDefs.h (DevAmsType) and DevUtil.cpp (get_flag_bits).
- * Compared with a live H3C report, including its nine docks and AMS-3H.
+ * Compared with live H3C (nine docks, AMS-3H) and P3C (seven docks, B-type rack, AMS-B) reports.
  *
  * This only names what the report says. It is never safety evidence: nothing here selects a nozzle, a filament or a
  * spool, and a rack position, a nozzle id, a logical filament and a profile variant stay separate values.
@@ -65,12 +65,17 @@ export interface ToolRackAms {
     remoteDrying?: boolean;
     zones?: RackZone[];
 }
+export type ToolRackModel = "h3c" | "p3c";
 export interface ToolRack {
     source: string;
     holder?: ToolRackHolder;
     nozzles: ToolRackNozzle[];
     rackAms: ToolRackAms[];
+    /** Source nozzle ID from `device.nozzle.src_id`, when reported as a non-negative integer. */
+    sourceId?: number;
+    /** Target nozzle ID from `device.nozzle.tar_id`, when reported as a non-negative integer. */
+    targetId?: number;
 }
 /** The tool rack, nozzles and rack AMS units a report describes, or undefined when it describes none of them. */
-export declare function decodeToolRack(raw: unknown): ToolRack | undefined;
+export declare function decodeToolRack(raw: unknown, model?: ToolRackModel): ToolRack | undefined;
 export {};
