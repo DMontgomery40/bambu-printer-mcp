@@ -13,8 +13,9 @@ import { tableText } from "../counterpart/progress.js";
 import { PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
 import { controlReply, refusedControlMessage } from "../control-reply.js";
 import { MODEL_IDS, SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, mqttSignatureRequired, readFreshPrinterStatus } from "../safety/printer-state.js";
-import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel, statusOnlyDisplayNameFromSerial } from "../safety/status-only-models.js";
+import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel, statusOnlyDisplayNameFromSerial, statusOnlyModel } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
+import { decodeP3CNozzles } from "./p3c.js";
 import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot } from "../ams-slot.js";
 import fs from "node:fs/promises";
@@ -1053,6 +1054,7 @@ export class BambuImplementation {
             const model = reportDisplayModel(data, serial, MODEL_IDS, SERIAL_MODELS);
             // Display only. Print checks use the fresh rack and AMS fields directly.
             const toolRack = normalizeModel(model) === "h3c" ? decodeToolRack(data) : undefined;
+            const p3cNozzles = (normalizeModel(model) ?? statusOnlyModel(model)) === "p3c" ? decodeP3CNozzles(data) : undefined;
             // V2 extruder temperatures (src/printers/extruders.ts). Display only: never safety evidence.
             const activeNozzle = activeNozzleTemperature(data);
             const nozzles = nozzleTemperatures(data);
@@ -1081,6 +1083,7 @@ export class BambuImplementation {
                 },
                 ams: data.ams || null,
                 ...(toolRack ? { toolRack } : {}),
+                ...(p3cNozzles ? { p3cNozzles } : {}),
                 ...(signatureRequired !== undefined ? { mqttSignatureRequired: signatureRequired } : {}),
                 model,
                 serial,

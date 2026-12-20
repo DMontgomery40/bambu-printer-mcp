@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.124] – 2026-12-20
+
+- Add read-only P3C nozzle telemetry decoding from the live `device.nozzle.info` report. This keeps P3C status-only while exposing the seven reported nozzle positions, temperatures, presence bits and feeding slots.
+
 ## [1.1.123] – 2026-12-16
 
 - Detect Bambu Authorization Control from `raw.fun` bit 29 (`0x20000000`, `MQTT_SIGNATURE_REQUIRED`), surface `mqttSignatureRequired` on `get_printer_status` when `raw.fun` is present, and emit an optional `printAdvisory` (`code: "authorization-control-active"`) on `counterpart_print_progress` when the active route requires unsigned local commands (macOS `bambu_native` or direct `lan_mqtt_ftps`). Kept separate from `problems[]` so idle status checks never trigger live print-failure alerts, and omitted when Developer Mode is enabled (`fun` bit 29 clear), on `bambu_network` / `bambu_connect` / Linux `bambu_native`, on status-only printers, or when `raw.fun` is absent.

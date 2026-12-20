@@ -96,6 +96,45 @@ test("printer status names an P3C by its reported model id, as a display name on
   }
 });
 
+// The live P3C report observed on 2026-12-20 contained seven device.nozzle.info entries
+// with addr_id 0..6 and a seven-tray AMS unit. Values below are sanitized regression data.
+const P3C_NOZZLE_REPORT = {
+  gcode_state: "IDLE", model_id: "N11",
+  device: {
+    nozzle: {
+      exist: (1 << 0) | (1 << 16) | (1 << 17) | (1 << 18) | (1 << 19) | (1 << 21) | (1 << 22),
+      src_id: 20, tar_id: 20,
+      info: [
+        { id: 16, addr_id: 0, diameter: 0.4, temp: 37, stat: 160, snow: (33 << 8) | 0, sn: "P3C-N0", fila_id: "GFA20" },
+        { id: 17, addr_id: 1, diameter: 0.4, temp: 84, stat: 160, snow: (33 << 8) | 1, sn: "P3C-N1", fila_id: "GFA20" },
+        { id: 18, addr_id: 2, diameter: 0.4, temp: 220 | (220 << 16), stat: 161, snow: (33 << 8) | 2, sn: "P3C-N2", fila_id: "GFA20" },
+        { id: 19, addr_id: 3, diameter: 0.4, temp: 37, stat: 161, snow: (33 << 8) | 3, sn: "P3C-N3", fila_id: "GFA20" },
+        { id: 0, addr_id: 4, diameter: 0.4, temp: 14418140, stat: 176, snow: (33 << 8) | 4, sn: "P3C-N4", fila_id: "GFA20" },
+        { id: 21, addr_id: 5, diameter: 0.4, temp: 35, stat: 1, snow: (250 << 8) | 255, sn: "P3C-N5" },
+        { id: 22, addr_id: 6, diameter: 0.4, temp: 36, stat: 1, snow: (249 << 8) | 255, sn: "P3C-N6" },
+      ],
+    },
+  },
+  ams: { ams: [{ id: "33", tray: [{}, {}, {}, {}, {}, {}, {}] }] },
+};
+
+test("printer status decodes the P3C seven-nozzle report without applying H3C id semantics", async () => {
+  const bambu = new BambuImplementation();
+  bambu.printerStore.waitForInitialReport = async () => P3C_NOZZLE_REPORT;
+  bambu.getPrinter = async () => ({ data: P3C_NOZZLE_REPORT, publish: async () => {} });
+  const { model, toolRack, p3cNozzles } = await bambu.getStatus("127.0.0.1", "331TEST", "TEST_TOKEN");
+  assert.equal(model, "P3C");
+  assert.equal(toolRack, undefined);
+  assert.equal(p3cNozzles.nozzleCount, 7);
+  assert.deepEqual(p3cNozzles.nozzles[0], {
+    index: 0, id: 16, addrId: 0, present: true, diameter: 0.4,
+    temperature: { actual: 37, target: 0 }, status: 160, feedingSlot: { amsId: 33, slotId: 0 },
+    serial: "P3C-N0", filamentId: "GFA20",
+  });
+  assert.deepEqual(p3cNozzles.nozzles[5].feedingSlot, undefined);
+  assert.deepEqual(p3cNozzles.amsUnitIds, ["33"]);
+});
+
 // Synthetic report shaped as Bambu Studio 02.09.01.70 parses it (DevNozzleRack/DevNozzleSystem/DevFilaSystem); no H3C
 // report has been captured. info2 = calibrated (bit 0) | rack type A (bits 1-4 = 1) | docks 0 and 2 calibrated (bits 5, 7).
 const H3C_RACK_REPORT = {
