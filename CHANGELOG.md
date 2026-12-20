@@ -1,8 +1,8 @@
 # Changelog
 
-## [1.1.124] – 2026-12-20
+## Unreleased
 
-- Add read-only P3C nozzle telemetry decoding from the live `device.nozzle.info` report. This keeps P3C status-only while exposing the seven reported nozzle positions, temperatures, presence bits and feeding slots.
+- Decode P3C's live seven-nozzle `device.nozzle.info` report through the shared read-only `toolRack` status shape. Keep P3C status-only and distinguish its calibrated B-type holder and AMS-B unit from H3C's AMS-3H-specific fields.
 
 ## [1.1.123] – 2026-12-16
 

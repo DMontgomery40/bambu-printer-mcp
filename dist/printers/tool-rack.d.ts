@@ -70,7 +70,9 @@ export interface ToolRack {
     holder?: ToolRackHolder;
     nozzles: ToolRackNozzle[];
     rackAms: ToolRackAms[];
+    sourceId?: number;
+    targetId?: number;
 }
 /** The tool rack, nozzles and rack AMS units a report describes, or undefined when it describes none of them. */
-export declare function decodeToolRack(raw: unknown): ToolRack | undefined;
+export declare function decodeToolRack(raw: unknown, model?: string): ToolRack | undefined;
 export {};

@@ -75,9 +75,12 @@ export interface ToolRack {
   holder?: ToolRackHolder;
   nozzles: ToolRackNozzle[];
   rackAms: ToolRackAms[];
+  sourceId?: number;
+  targetId?: number;
 }
 
 const SOURCE = "Bambu Studio 02.09.01.70 field layout (DevNozzleRack, DevNozzleSystem, DevFilaSystem); status fields compared with a live H3C report";
+const P3C_SOURCE = "Bambu Studio P3C device.nozzle.info field layout (DevNozzleSystem V2); status fields compared with a live P3C report";
 
 /** An integer field, as Studio's `.get<int>()` reads it: a JSON integer only, never a numeric string. */
 function int(value: unknown): number | undefined {
@@ -127,7 +130,7 @@ function decodeNozzle(entry: Record<string, any>, nozzle: Record<string, any>, r
     if (rack.info2 !== undefined) decoded.dockCalibrated = bits(rack.info2, 5 + addrId) === 1;
   }
   const exist = int(nozzle.exist);
-  if (exist !== undefined && exist >= 0) decoded.present = bits(exist, id) === 1;
+  if (exist !== undefined && exist >= 0 && id < 32) decoded.present = bits(exist, id) === 1;
   const diameter = typeof entry.diameter === "number" ? entry.diameter : typeof entry.diameter === "string" ? Number(entry.diameter) : undefined;
   if (diameter !== undefined && Number.isFinite(diameter) && diameter > 0) decoded.diameter = diameter;
   if (typeof entry.type === "string" && entry.type) decoded.type = entry.type;
@@ -171,7 +174,7 @@ function rackAmsUnits(raw: Record<string, any>): ToolRackAms[] {
 }
 
 /** The tool rack, nozzles and rack AMS units a report describes, or undefined when it describes none of them. */
-export function decodeToolRack(raw: unknown): ToolRack | undefined {
+export function decodeToolRack(raw: unknown, model?: string): ToolRack | undefined {
   if (!object(raw)) return undefined;
   const decoded = object(raw.device?.holder) ? decodeHolder(raw.device.holder) : undefined;
   const holder = decoded?.holder;
@@ -191,5 +194,15 @@ export function decodeToolRack(raw: unknown): ToolRack | undefined {
     }
   }
   if (!holder && nozzles.length === 0 && rackAms.length === 0) return undefined;
-  return { source: SOURCE, ...(holder ? { holder } : {}), nozzles, rackAms };
+  const source = model === "p3c" ? P3C_SOURCE : SOURCE;
+  const sourceId = int(nozzle?.src_id);
+  const targetId = int(nozzle?.tar_id);
+  return {
+    source,
+    ...(holder ? { holder } : {}),
+    nozzles,
+    rackAms,
+    ...(sourceId !== undefined ? {sourceId} : {}),
+    ...(targetId !== undefined ? {targetId} : {}),
+  };
 }

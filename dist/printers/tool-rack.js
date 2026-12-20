@@ -21,6 +21,7 @@ const RACK_AB_POSITION = { 0: "unknown", 1: "a-top", 2: "b-top", 3: "centre" };
 /** DevDefs.h DevAmsType for the rack AMS units (devAmsTypeUtil::IsRackAms); Studio names ZMULTI_A "AMS-3H". */
 const RACK_AMS_TYPE = { 6: "AMS-3H", 7: "AMS-B" };
 const SOURCE = "Bambu Studio 02.09.01.70 field layout (DevNozzleRack, DevNozzleSystem, DevFilaSystem); status fields compared with a live H3C report";
+const P3C_SOURCE = "Bambu Studio P3C device.nozzle.info field layout (DevNozzleSystem V2); status fields compared with a live P3C report";
 /** An integer field, as Studio's `.get<int>()` reads it: a JSON integer only, never a numeric string. */
 function int(value) {
     return typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;
@@ -70,7 +71,7 @@ function decodeNozzle(entry, nozzle, rack) {
             decoded.dockCalibrated = bits(rack.info2, 5 + addrId) === 1;
     }
     const exist = int(nozzle.exist);
-    if (exist !== undefined && exist >= 0)
+    if (exist !== undefined && exist >= 0 && id < 32)
         decoded.present = bits(exist, id) === 1;
     const diameter = typeof entry.diameter === "number" ? entry.diameter : typeof entry.diameter === "string" ? Number(entry.diameter) : undefined;
     if (diameter !== undefined && Number.isFinite(diameter) && diameter > 0)
@@ -127,7 +128,7 @@ function rackAmsUnits(raw) {
     });
 }
 /** The tool rack, nozzles and rack AMS units a report describes, or undefined when it describes none of them. */
-export function decodeToolRack(raw) {
+export function decodeToolRack(raw, model) {
     if (!object(raw))
         return undefined;
     const decoded = object(raw.device?.holder) ? decodeHolder(raw.device.holder) : undefined;
@@ -150,5 +151,15 @@ export function decodeToolRack(raw) {
     }
     if (!holder && nozzles.length === 0 && rackAms.length === 0)
         return undefined;
-    return { source: SOURCE, ...(holder ? { holder } : {}), nozzles, rackAms };
+    const source = model === "p3c" ? P3C_SOURCE : SOURCE;
+    const sourceId = int(nozzle?.src_id);
+    const targetId = int(nozzle?.tar_id);
+    return {
+        source,
+        ...(holder ? { holder } : {}),
+        nozzles,
+        rackAms,
+        ...(sourceId !== undefined ? { sourceId } : {}),
+        ...(targetId !== undefined ? { targetId } : {}),
+    };
 }
