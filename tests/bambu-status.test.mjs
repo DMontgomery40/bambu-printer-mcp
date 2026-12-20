@@ -92,7 +92,7 @@ test("printer status names an P3C by its reported model id, as a display name on
     bambu.getPrinter = async () => ({ data: reportData, publish: async () => {} });
     const status = await bambu.getStatus("127.0.0.1", serial, "TEST_TOKEN");
     assert.equal(status.model, "P3C");
-    assert.equal(status.toolRack, undefined, "P3C rack parsing has a separate evidence boundary");
+    assert.equal(status.toolRack, undefined, "a sparse P3C report without rack telemetry omits toolRack");
   }
 });
 
@@ -129,13 +129,44 @@ test("printer status decodes the P3C seven-nozzle report through the shared tool
   assert.deepEqual(toolRack.holder, { status: "idle", job: 0, steps: [0], type: "B", calibrated: true });
   assert.equal(toolRack.sourceId, 20);
   assert.equal(toolRack.targetId, 20);
+  assert.equal(toolRack.nozzles.length, 7);
   assert.deepEqual(toolRack.nozzles[0], {
     id: 16, nozzleId: 0, onRack: true, addrId: 0, dockCalibrated: true, present: true,
     diameter: 0.4, type: "HS01", temperature: { actual: 38, target: 0 }, filamentLoaded: true,
     feedingSlot: { amsId: 33, slotId: 0 }, boundAms: [33], serial: "P3C-N0", filamentId: "GFA20",
   });
-  assert.deepEqual(toolRack.nozzles[5].feedingSlot, undefined);
+  assert.deepEqual(toolRack.nozzles[4], {
+    id: 0, nozzleId: 0, onRack: false, addrId: 4, dockCalibrated: true, present: true,
+    diameter: 0.4, type: "HS01", temperature: { actual: 220, target: 220 }, filamentLoaded: true,
+    feedingSlot: { amsId: 33, slotId: 4 }, serial: "P3C-N4", filamentId: "GFA20",
+  });
+  assert.equal(toolRack.nozzles[5].type, "HT01");
+  assert.equal(toolRack.nozzles[5].filamentLoaded, false);
+  assert.equal(toolRack.nozzles[5].feedingSlot, undefined);
+  assert.equal(toolRack.nozzles.every(entry => !Object.hasOwn(entry, "dockTray")), true);
   assert.deepEqual(toolRack.rackAms, [{ id: "33", type: "AMS-B", trays: 7 }]);
+
+  // P3C never emits H3C-only AMS-3H drying zones, remoteDrying, or dockTray mappings even when unit 32 carries zone_info.
+  const { decodeToolRack } = await import("../dist/printers/tool-rack.js");
+  const unit32Report = {
+    fun2: "18F833B7F",
+    device: { nozzle: { info: [{ id: 16, addr_id: 0 }] } },
+    ams: {
+      ams: [{
+        id: "32", info: "e06", tray: [{}, {}, {}],
+        zone_info: [{ zone_id: 0, zone_slots: [5, 7], info: "240002006", dry_time: 0, dry_sf_reason: [], temp: "29.1", humidity_raw: "29" }],
+      }],
+    },
+  };
+  const h3cUnit32 = decodeToolRack(unit32Report, "h3c");
+  assert.equal(h3cUnit32.rackAms[0].remoteDrying, true);
+  assert.equal(h3cUnit32.rackAms[0].zones.length, 1);
+  assert.equal(h3cUnit32.nozzles[0].dockTray, 28);
+  const p3cUnit32 = decodeToolRack(unit32Report, "p3c");
+  assert.deepEqual(p3cUnit32.rackAms, [{ id: "32", type: "AMS-3H", trays: 3 }]);
+  assert.equal(Object.hasOwn(p3cUnit32.rackAms[0], "zones"), false);
+  assert.equal(Object.hasOwn(p3cUnit32.rackAms[0], "remoteDrying"), false);
+  assert.equal(Object.hasOwn(p3cUnit32.nozzles[0], "dockTray"), false);
 });
 
 // Synthetic report shaped as Bambu Studio 02.09.01.70 parses it (DevNozzleRack/DevNozzleSystem/DevFilaSystem); no H3C
@@ -193,8 +224,11 @@ test("tool-rack decoding keeps unknown values unknown and reads an AB rack's pos
   assert.deepEqual(sparse.nozzles, [{ id: 1, nozzleId: 1, onRack: false }], "filament presence is read only on a directly connected rack");
   const virtualExternal = decodeToolRack({ device: { nozzle: { info: [{ id: 16, snow: (255 << 8) | 0 }] } } });
   assert.deepEqual(virtualExternal.nozzles[0].feedingSlot, { amsId: 255, slotId: 0 }, "AMS id 255 is a valid virtual external tray when slot 0 is reported");
-  const wideId = decodeToolRack({ device: { nozzle: { exist: 0xffffffff, info: [{ id: 32 }] } } });
+  const wideId = decodeToolRack({ device: { holder: { info2: 0xffffffff }, nozzle: { exist: 0xffffffff, src_id: -1, tar_id: -1, info: [{ id: 32, addr_id: 27 }] } } });
   assert.equal(Object.hasOwn(wideId.nozzles[0], "present"), false, "presence bits above 31 are not inferred from a 32-bit field");
+  assert.equal(Object.hasOwn(wideId.nozzles[0], "dockCalibrated"), false, "dock calibration bits above 31 are not inferred from a 32-bit field");
+  assert.equal(Object.hasOwn(wideId, "sourceId"), false, "negative src_id sentinels are omitted");
+  assert.equal(Object.hasOwn(wideId, "targetId"), false, "negative tar_id sentinels are omitted");
   assert.deepEqual(decodeToolRack({ ams: { ams: [{ id: "1", info: "zz" }, { info: "6", tray: [{}] }, { id: "2", info: "7", tray: [] }] } }).rackAms,
     [{ id: "2", type: "AMS-B", trays: 0 }], "a unit without an id is skipped");
 });

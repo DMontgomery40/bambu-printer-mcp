@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## [1.1.124] – 2026-12-20
 
-- Decode P3C's live seven-nozzle `device.nozzle.info` report through the shared read-only `toolRack` status shape. Keep P3C status-only and distinguish its calibrated B-type holder and AMS-B unit from H3C's AMS-3H-specific fields.
+- Decode Bambu Lab P3C (`N11`) live seven-nozzle reports through the shared read-only `toolRack` status shape in `get_printer_status`, exposing its calibrated B-type holder, seven nozzle entries, optional non-negative `sourceId`/`targetId` swap IDs, and seven-tray `AMS-B` unit while keeping H3C-only `AMS-3H` drying zones and `dockTray` mappings scoped to H3C. P3C remains status-only (no printing, upload, heating, resume, or AMS writes).
+- Guard 32-bit `nozzle.exist` (`id < 32`) and `holder.info2` (`5 + addr_id < 32`) bit checks in `decodeToolRack` so out-of-range IDs omit `present`/`dockCalibrated` instead of returning `false`, and omit negative `src_id`/`tar_id` sentinels.
+- Thanks to [@Fzhiyu1](https://github.com/Fzhiyu1) for contributing [#226](https://github.com/DMontgomery40/bambu-printer-mcp/pull/226) and the sanitized live P3C status report. Maintainer validation uses offline unit and fixture regressions without a P3C on hand.
 
 ## [1.1.123] – 2026-12-16
 
