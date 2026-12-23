@@ -1,6 +1,6 @@
 import { rackZones, remoteDrying } from "../ams-3h.js";
 import { AMS_3H, h3cDock, h3cTrayLabel, isH3cExternal, isH3cFeed, isH3cTray, rackBits } from "../ams-rack.js";
-import { is285Filament, readFilamentNozzles } from "../h3c-nozzles.js";
+import { filamentDiameter, is285Filament, readFilamentNozzles } from "../h3c-nozzles.js";
 import { PrinterRefusal } from "../refusal.js";
 function flag(value, bit) {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && (value & (1 << bit)) !== 0;
@@ -165,7 +165,8 @@ const TPU285_FILAMENTS = new Set(["GFU06", "GFU97"]);
  */
 export function is285Spool(tray, sliced) {
     const id = String(tray.tray_info_idx ?? "").trim();
-    return !!id && (id === sliced?.trim() || TPU285_FILAMENTS.has(id) || is285Filament(tray.tray_diameter));
+    const diameter = filamentDiameter(tray.tray_diameter);
+    return !!id && (id === sliced?.trim() || TPU285_FILAMENTS.has(id) || (diameter !== undefined && is285Filament(diameter)));
 }
 /** A person sets an external spool's filament, so these are the words for the two ways that can be missing or wrong. */
 export function externalSpoolIssue(raw, trayIndex, sliced) {

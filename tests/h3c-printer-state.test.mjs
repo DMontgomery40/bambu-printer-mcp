@@ -340,6 +340,8 @@ test('an external spool is taken as 2.85 mm only from its filament, never ruled 
   // A person's own preset is known from the file, whose profile was checked, or from a diameter the printer reports.
   accepts({...TPU75A, tray_info_idx: 'P1234567'}, {projectFilaments: [{type: 'TPU', filamentId: 'P1234567', colour: ''}]});
   accepts({...TPU75A, tray_info_idx: 'P1234567', tray_diameter: '2.85'});
+  for (const diameter of ['Infinity', '2.85e12', '0x42', ['2.85'], 'NaN', -2.85])
+    assert.throws(() => accepts({...TPU75A, tray_info_idx: 'P1234567', tray_diameter: diameter}), /isn't known to be 2\.85 mm/);
   assert.throws(() => accepts({...TPU75A, tray_info_idx: 'P1234567'}), /isn't known to be 2\.85 mm/);
 });
 
