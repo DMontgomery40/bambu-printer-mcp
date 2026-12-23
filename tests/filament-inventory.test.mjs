@@ -6,6 +6,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import { PROPOSE_FILAMENTS_OUTPUT_SCHEMA } from "../dist/counterpart/filaments.js";
 import { StdioClientTransport } from "./support/stdio.mjs";
 
 const serverEntry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
@@ -52,9 +54,14 @@ async function inventoryFixture(t, { binary, profiles, slicerType = "bambustudio
     await fs.rm(filamentDir, { recursive: true });
     await fs.writeFile(filamentDir, "not a profile directory");
   }
+  // Read again for every report, so a test can change what the printer says to a running server.
+  const statusPath = path.join(root, "status.json");
+  const report = value => fs.writeFile(statusPath, JSON.stringify(value));
+  await report(status);
   const preload = `
+    import { readFileSync } from "node:fs";
     import { BambuImplementation } from ${JSON.stringify(printerModule)};
-    BambuImplementation.prototype.getSafetyStatus = async () => (${JSON.stringify(status)});
+    BambuImplementation.prototype.getSafetyStatus = async () => JSON.parse(readFileSync(${JSON.stringify(statusPath)}, "utf8"));
     BambuImplementation.prototype.getStatus = ${tool === "counterpart_propose_filaments" || tool === "counterpart_design_context"
       ? 'async () => { throw new Error("display reports are stale"); }'
       : 'BambuImplementation.prototype.getSafetyStatus'};
@@ -82,7 +89,7 @@ async function inventoryFixture(t, { binary, profiles, slicerType = "bambustudio
     assert.notEqual(result.isError, true, result.content?.[0]?.text);
     return JSON.parse(result.content[0].text);
   };
-  return { inventory: await read(), read, expectedProfile, filamentDir, profilesRoot, selectedRoot };
+  return { inventory: await read(), read, client, report, expectedProfile, filamentDir, profilesRoot, selectedRoot };
 }
 
 for (const [name, options] of [
@@ -377,7 +384,7 @@ test("design inventory preserves all nine dock identities, sizes and products in
   raw.ams.tray_exist_bits = "1ff0000000";
   raw.device.nozzle.hc = 511;
   raw.device.nozzle.info = Array.from({length:9},(_,n) => ({...raw.device.nozzle.info[0], id:16+n, addr_id:n, snow:8192+n,
-    diameter:n===0 ? "0.2" : n===2 ? "0.6" : "0.4", type:n===2 ? "HU01" : "HS01", sn:"private-nozzle-"+n})).reverse();
+    diameter:n===0 ? "0.2" : n===2 ? "0.6" : "0.4", type:n===2 ? "HU01" : n===7 ? "HT01" : "HS01", sn:"private-nozzle-"+n})).reverse();
   raw.ams.ams[0].tray = Array.from({length:9},(_,n) => ({id:String(n), state:11, tray_type:n===2?"TPU":"PLA",
     tray_sub_brands:n===8?"PLA Wood":undefined, tray_info_idx:n===8?"GFA16":"GFA00", tray_color:n===8?"3F231CFF":"AB1234FF"}));
   const {inventory} = await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", missing:true, bambuModel:"h3c",
@@ -390,12 +397,19 @@ test("design inventory preserves all nine dock identities, sizes and products in
   assert.equal(inventory.tools[0].diameterMm,0.2);
   assert.equal(inventory.tools[2].diameterMm,0.6);
   assert.equal(inventory.tools[2].flow,"tpuhighflow");
+  assert.equal(inventory.tools[7].flow,"tpu285");
   assert.deepEqual(inventory.slicing,{mixedNozzleDiameters:false,sameFlowRequired:true});
   assert.equal(inventory.loaded.length,9);
   assert.equal(inventory.loaded.at(-1).slot,36);
   assert.equal(inventory.loaded.at(-1).colour,"#3F231C");
   assert.equal(inventory.loaded.at(-1).name,"PLA Wood");
   assert.doesNotMatch(JSON.stringify(inventory),/private-nozzle|32XTEST|profile_path|tokens?|localhost|GFA16|127\.0\.0\.1/i);
+  // info is reversed: entries 0–5 are docks 9–4. Only bits 1–2 (abnormal, unknown) make a tool unknown.
+  for (const [n, stat] of [161, 1, 162, 163, 164, 165].entries()) raw.device.nozzle.info[n].stat = stat;
+  const checked = (await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", missing:true, bambuModel:"h3c",
+    status, tool:"counterpart_design_context", args:{}})).inventory;
+  assert.deepEqual(checked.tools.map(p=>p.dock),[1,2,3,8,9]);
+  assert.equal(checked.loaded.length,9);
 });
 
 test("design context distinguishes an A1 mini with no AMS, a partial report and a stale or mismatched report", async t => {
@@ -469,13 +483,15 @@ test("H3C proposes a separate profile and nozzle for each dock only when the cli
   assert.equal(invalid.mapping,undefined);
   assert.deepEqual(invalid.trays.map(t=>t.slot),[36]);
   tools[2].type = "HS00";
-  tools[0].stat = 1;
-  assert.equal((await read()).mapping,undefined);
+  tools[0].stat = 161;
+  assert.deepEqual(portable(await read()), portable(proposal), "bit 0 is information only");
+  // 1: an empty High Flow hotend, which the AMS-3H can't load for a print.
+  for (tools[0].stat of [1, 162, 164]) assert.equal((await read()).mapping,undefined);
 });
 
 test("H3C checks the dock even for legacy or pre-sliced choices with a valid PETG profile", async t => {
-  const {unverifiedPetg} = await import('./support/h3c.mjs');
-  const status = unverifiedPetg();
+  const {unreadPetg} = await import('./support/h3c.mjs');
+  const status = unreadPetg();
   const name = "Bambu PETG Translucent @BBL H3C";
   const read = async args => (await inventoryFixture(t, {
     binary:"bin/studio", profiles:"profiles", override:true, bambuModel:"h3c", status, rackRules:true,
@@ -486,18 +502,20 @@ test("H3C checks the dock even for legacy or pre-sliced choices with a valid PET
   const choices = [{filaments:[],single:{slot:32}}, {filaments:[],single:{slot:32},per_filament_nozzles:true},
     {filaments:[{index:1,material:"PETG"}],sliced:true},
     {filaments:[{index:1,material:"PETG"}],sliced:true,chosen:[{index:1,slot:32}]}];
+  const tool = status.raw.device.nozzle.info[1];
   for (const args of choices) {
+    tool.stat = 4;
     const pending = await read(args);
     assert.ok(!pending.trays.some(t=>t.slot===32));
     assert.equal(pending.problems[0]?.code,"nozzle-mismatch");
     assert.match(pending.problems[0].message,/dock 5.*Bambu Studio/i);
     assert.equal(pending.mapping,undefined);
-  }
-  status.raw.device.nozzle.info[1].stat=0;
-  for (const args of choices) {
+    tool.stat = 0;
     const verified = await read(args);
     assert.deepEqual(verified.problems,[]);
     assert.ok(verified.trays.some(t=>t.slot===32));
+    tool.stat = 1;
+    assert.deepEqual(portable(await read(args)), portable(verified), "no re-read is needed for bit 0");
   }
 });
 
@@ -506,6 +524,7 @@ test("a dock with the wrong diameter remains visible to the designer but cannot 
   const status=freshH3c();
   const raw=status.raw;
   raw.device.nozzle.info[0].diameter="0.6";
+  for (const tool of raw.device.nozzle.info) tool.fila_id="GFA16";
   raw.ams.ams[0].tray = [8,0].map(id => ({id:String(id),state:11,tray_type:"PLA",tray_info_idx:"GFA16",tray_color:"3F231CFF"}));
   const read=async args => (await inventoryFixture(t, {binary:"bin/studio",profiles:"profiles",override:true,bambuModel:"h3c",status,
     tool:"counterpart_propose_filaments",args,
@@ -538,7 +557,400 @@ test("a dock with the wrong diameter remains visible to the designer but cannot 
   const design=await inventoryFixture(t,{binary:"bin/studio",profiles:"profiles",bambuModel:"h3c",
     status, tool:"counterpart_design_context",args:{}});
   assert.deepEqual(design.inventory.loaded.map(t=>t.slot),[28]);
-  assert.equal(design.inventory.tools.length,2,"a tool stays installed when the spool is removed");
+  assert.deepEqual(design.inventory.tools.map(t=>t.dock),[1,2,9],"a tool stays installed when the spool is removed");
+});
+
+const BLACK = {index: 1, name: "Body", colour: "#000000", material: "PLA"};
+const WHITE = {index: 2, name: "Letters", colour: "#FFFFFF", material: "PLA"};
+const YELLOW = {index: 3, name: "Dial", colour: "#FEC600", material: "PLA"};
+
+/** Nine loaded docks behind the real server. Every reply is checked against the schema tools/list publishes. */
+async function nineDockServer(t, {docks, stat = 4, extraFiles, change = status => status, bambuModel = "h3c"} = {}) {
+  const {nineDocks} = await import("./support/h3c.mjs");
+  const tool = "counterpart_propose_filaments", profile = "Bambu PLA Basic @BBL H3C";
+  const {client, report} = await inventoryFixture(t, {binary: "bin/studio", profiles: "profiles", override: true, rackRules: true,
+    bambuModel, status: change(nineDocks(docks, stat)), tool, args: {filaments: []},
+    extraFiles: extraFiles ?? {[profile + ".json"]: {name: profile, filament_id: "GFA00",
+      compatible_printers: ["Bambu Lab H3C 0.4 nozzle"], filament_extruder_variant: ["Direct Drive Standard"]}}});
+  const published = (await client.listTools()).tools.find(({name}) => name === tool).outputSchema;
+  assert.deepEqual(published, JSON.parse(JSON.stringify(PROPOSE_FILAMENTS_OUTPUT_SCHEMA)));
+  const valid = new AjvJsonSchemaValidator().getValidator(published);
+  const propose = async args => {
+    const reply = await client.callTool({name: tool, arguments: {filaments: [], ...args}});
+    assert.notEqual(reply.isError, true, reply.content?.[0]?.text);
+    assert.deepEqual(JSON.parse(reply.content[0].text), reply.structuredContent);
+    assert.equal(valid(reply.structuredContent).valid, true, valid(reply.structuredContent).errorMessage);
+    return reply.structuredContent;
+  };
+  return {propose, published, valid, report: (docks, edit = status => status, stat = 4) => report(edit(nineDocks(docks, stat)))};
+}
+
+const slots = rows => (rows ?? []).map(row => row.slot);
+/** A reply without the temporary folder its fixture's profiles live in. */
+const portable = answer => JSON.parse(JSON.stringify(answer).replace(/[^"]*bambu-filament-inventory-[^/"]+/g, ""));
+/** Everything in a reply that proposes, selects, maps or slices with a spool. */
+const offered = ({trays, proposal, mapping = [], single = {}}) => [...slots(trays), ...slots(proposal).filter(slot => slot !== undefined),
+  ...slots(mapping), ...[single.proposedSlot, single.selectedSlot].filter(slot => slot !== undefined), ...(single.selection?.amsSlots ?? [])];
+
+test("all nine H3C docks can be chosen when five report unreliable hotend information, as in Bambu Studio", async t => {
+  const every = [28, 29, 30, 31, 32, 33, 34, 35, 36], identity = {colour: "#0A2989", material: "PLA", filamentId: "GFA00"};
+  const nine = Array.from({length: 9}, (_, i) => ({index: i + 1}));
+  const {propose, report} = await nineDockServer(t, {docks: []});
+  const requests = [{}, {single: {}}, {single: {preferredMaterial: "PLA"}, per_filament_nozzles: true}, {single: {slot: 32}},
+    {single: {}, chosen: [{index: 1, slot: 32, ...identity}]}, {filaments: [BLACK, WHITE, YELLOW]}, {filaments: nine}, {filaments: nine, per_filament_nozzles: true},
+    {filaments: [BLACK, WHITE], chosen: [{index: 1, slot: 32, ...identity}, {index: 2, slot: 29}]},
+    {filaments: [BLACK, WHITE, YELLOW], painted: [{index: 4, colour: "#0A2989"}, {index: 5, colour: "#00AE42"}]},
+    {filaments: [BLACK, WHITE], sliced: true}, {filaments: [BLACK], sliced: true, chosen: [{index: 1, slot: 32, ...identity}]}];
+  const reliable = [];
+  for (const args of requests) {
+    const answer = await propose(args);
+    assert.deepEqual(slots(answer.trays), every);
+    assert.deepEqual(answer.problems, [], JSON.stringify(args));
+    reliable.push(answer);
+  }
+  assert.deepEqual(slots(reliable[6].mapping).sort(), every);
+  // Before, these five were refused until each hotend was re-read. An unread hotend may have no serial either.
+  for (const [stat, sn] of [[1, "TEST"], [161, "TEST"], [1, undefined], [161, "N/A"]]) await t.test(`stat ${stat}, serial ${sn}`, async () => {
+    await report([0, 2, 4, 5, 7], status => {
+      for (const tool of status.raw.device.nozzle.info) if (tool.stat === stat) tool.sn = sn;
+      return status;
+    }, stat);
+    for (const [i, args] of requests.entries()) assert.deepEqual(await propose(args), reliable[i], JSON.stringify(args));
+  });
+});
+
+test("a stock H3C rack offers every loaded dock except the TPU285 one, which says why", async t => {
+  const {stockRack} = await import("./support/h3c.mjs");
+  const spools = [["PLA", "GFA00"], ["PLA", "GFA01"], ["PLA", "GFA00"], ["PLA", "GFA01"], ["PETG", "GFG01"], ["TPU-AMS", "GFU02"], ["PETG", "GFG01"], ["PLA", "GFA00"], ["PLA", "GFA16"]];
+  const rack = change => {
+    const status = stockRack(undefined, change);
+    for (const [dock, [tray_type, tray_info_idx]] of spools.entries()) {
+      Object.assign(status.raw.ams.ams[0].tray[dock], {tray_type, tray_info_idx});
+      const tool = status.raw.device.nozzle.info[dock];
+      if (tool.fila_id) tool.fila_id = tray_info_idx;
+    }
+    return status;
+  };
+  const {propose, report} = await nineDockServer(t, {change: () => rack(), extraFiles: Object.fromEntries([...new Set(spools.map(([, id]) => id))].map(id =>
+    [`${id} @BBL H3C.json`, {name: `${id} @BBL H3C`, filament_id: id, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"], filament_extruder_variant: ["Direct Drive Standard", "Direct Drive High Flow"]}]))});
+  const reason = "H3C nozzle at AMS-3H dock 8 is a TPU285 hotend, which only prints 2.85 mm TPU from an external spool. Use another dock for this spool.";
+  const usable = [28, 29, 30, 31, 32, 33, 34, 36], plate = count => Array.from({length: count}, (_, i) => ({index: i + 1}));
+  for (const args of [{}, {single: {}}, {single: {slot: 33}, per_filament_nozzles: true}, {filaments: plate(8)}, {filaments: plate(8), per_filament_nozzles: true}, {filaments: [BLACK], sliced: true}]) {
+    const answer = await propose(args);
+    assert.deepEqual(slots(answer.trays), usable);
+    assert.deepEqual(answer.unavailable.map(row => [row.slot, row.reason]), [[35, reason]]);
+    assert.deepEqual(answer.problems, [], JSON.stringify(args));
+    assert.ok(!offered(answer).includes(35));
+    for (const tray of answer.trays) assert.equal(path.basename(tray.profile), `${spools[tray.slot - 28][1]} @BBL H3C.json`);
+  }
+  assert.deepEqual(slots((await propose({filaments: plate(8), per_filament_nozzles: true})).mapping).sort(), usable);
+  for (const args of [{single: {slot: 35}}, {filaments: plate(9), per_filament_nozzles: true}]) {
+    const {problems, mapping} = await propose(args);
+    assert.deepEqual([problems, mapping], [[{code: "nozzle-mismatch", message: reason}], undefined]);
+  }
+  // With an ordinary hotend in that dock, all nine can be chosen.
+  await report([], () => rack({type: "HS01", base_type: 0, snow: 0xf8ff}));
+  assert.equal((await propose({filaments: plate(9), per_filament_nozzles: true})).mapping.length, 9);
+});
+
+test("five H3C docks with a genuine fault each stay unavailable for their own reason", async t => {
+  const unverified = dock => `H3C nozzle at AMS-3H dock ${dock} is unverified. Re-read that hotend in Bambu Studio, then refresh the spools.`;
+  const {propose} = await nineDockServer(t, {docks: [0, 2, 4, 5, 7], stat: 1, change: status => {
+    const {holder, nozzle} = status.raw.device;
+    nozzle.info[0].stat = 3; // abnormal
+    nozzle.info[2].stat = 5; // unknown
+    holder.info2 &= ~(1 << (5 + 4)); // dock 5 isn't calibrated
+    nozzle.info[5].type = "N/A"; // the type wasn't read
+    nozzle.info[7].diameter = undefined; // nor this size
+    return status;
+  }});
+  const reasons = {28: unverified(1), 30: unverified(3), 32: "H3C nozzle at AMS-3H dock 5 is missing, ambiguous or uncalibrated.",
+    33: "Cannot verify the nozzle at AMS-3H 6. Check its size and flow.", 35: "Cannot verify the nozzle at AMS-3H 8. Check its size and flow."};
+  for (const args of [{}, {single: {}}, {filaments: [BLACK, WHITE]}, {filaments: [BLACK, WHITE], per_filament_nozzles: true}, {filaments: [BLACK, WHITE], sliced: true}]) {
+    const answer = await propose(args);
+    assert.deepEqual(slots(answer.trays), [29, 31, 34, 36]);
+    assert.deepEqual(Object.fromEntries(answer.unavailable.map(({slot, reason}) => [slot, reason])), reasons, JSON.stringify(args));
+    assert.deepEqual(answer.problems, []);
+  }
+  for (const [slot, reason] of Object.entries(reasons)) for (const args of [{single: {slot: +slot}}, {filaments: [{index: 1}], sliced: true, chosen: [{index: 1, slot: +slot}]}]) {
+    const answer = await propose(args);
+    assert.deepEqual([answer.problems[0].code, answer.problems[0].message, answer.mapping], ["nozzle-mismatch", reason, undefined]);
+  }
+});
+
+test("nine loaded H3C docks with five unknown hotends all reach the client, and only the four verified ones can be used", async t => {
+  const {propose, published, valid, report} = await nineDockServer(t);
+  const blocked = [28, 30, 32, 33, 35], usable = [29, 31, 34, 36];
+  const identity = {colour: "#0A2989", material: "PLA", filamentId: "GFA00"};
+  for (const [name, args, problem] of [
+    ["inventory only", {}],
+    ["single", {single: {}}],
+    ["single, preferred material", {single: {preferredMaterial: "PLA"}, per_filament_nozzles: true}],
+    ["explicit single slot", {single: {slot: 32}}, "nozzle-mismatch"],
+    ["explicit single identity", {single: {}, chosen: [{index: 1, slot: 32, ...identity}]}, "nozzle-mismatch"],
+    ["multi", {filaments: [BLACK, WHITE, YELLOW]}],
+    ["multi, a nozzle per filament", {filaments: [BLACK, WHITE, YELLOW], per_filament_nozzles: true}],
+    ["multi, explicit", {filaments: [BLACK, WHITE], chosen: [{index: 1, slot: 32, ...identity}, {index: 2, slot: 29}]}, "nozzle-mismatch"],
+    ["more colours than verified docks", {filaments: [1, 2, 3, 4, 5].map(index => ({index}))}, "nozzle-mismatch"],
+    ["painted", {filaments: [BLACK, WHITE], painted: [{index: 3, colour: "#000000", material: "PLA"}, {index: 4, colour: "#0A2989", material: "PLA"}]}],
+    ["painted, too few docks", {filaments: [BLACK, WHITE, YELLOW], painted: [{index: 4, colour: "#0A2989"}, {index: 5, colour: "#00AE42"}]}, "nozzle-mismatch"],
+    ["pre-sliced", {filaments: [BLACK, WHITE], sliced: true}],
+    ["pre-sliced, explicit", {filaments: [BLACK], sliced: true, chosen: [{index: 1, slot: 32, ...identity}]}, "nozzle-mismatch"],
+  ]) await t.test(name, async () => {
+    const answer = await propose(args);
+    assert.deepEqual(slots(answer.trays), usable);
+    assert.deepEqual(slots(answer.unavailable), blocked);
+    assert.deepEqual(answer.unavailable.find(({slot}) => slot === 32), {slot: 32, label: "AMS-3H 5", name: "PLA Basic", ...identity, feed: "ams",
+      reason: "H3C nozzle at AMS-3H dock 5 is unverified. Re-read that hotend in Bambu Studio, then refresh the spools."});
+    assert.deepEqual(offered(answer).filter(slot => !usable.includes(slot)), []);
+    assert.equal(answer.problems[0]?.code, problem);
+    assert.equal(answer.mapping === undefined, problem !== undefined || name === "inventory only");
+    if (problem) assert.equal(answer.single?.profile, undefined);
+  });
+  await t.test("the published schema lets only an unavailable row leave out what the printer didn't report", async () => {
+    const {trays, unavailable} = published.properties;
+    assert.deepEqual(Object.keys(unavailable.items.properties), ["slot", "label", "name", "colour", "material", "filamentId", "feed", "reason"]);
+    assert.deepEqual(unavailable.items.required, ["slot", "label", "feed", "reason"]);
+    assert.ok(!published.required.includes("unavailable"));
+    const answer = await propose({});
+    const without = (row, field) => Object.fromEntries(Object.entries(row).filter(([key]) => key !== field));
+    for (const field of Object.keys(unavailable.items.properties)) {
+      assert.equal(valid({...answer, unavailable: [without(answer.unavailable[0], field)]}).valid, !unavailable.items.required.includes(field), field);
+      if (field !== "reason") assert.equal(valid({...answer, trays: [without(answer.trays[0], field)]}).valid, false, `a selectable spool needs its ${field}`);
+    }
+    assert.ok(trays.items.required.includes("colour") && trays.items.required.includes("material"));
+  });
+  await t.test("all blocked", async () => {
+    await report([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    for (const args of [{single: {}}, {filaments: [BLACK]}, {filaments: [BLACK, WHITE], painted: [{index: 3}]}, {filaments: [BLACK], sliced: true}]) {
+      const answer = await propose(args);
+      assert.deepEqual(answer.trays, []);
+      assert.deepEqual(slots(answer.unavailable), [28, 29, 30, 31, 32, 33, 34, 35, 36]);
+      assert.deepEqual(offered(answer), []);
+      assert.equal(answer.problems[0].code, "nozzle-mismatch");
+      assert.equal(answer.mapping, undefined);
+    }
+  });
+  await t.test("recovered: the same running server offers a dock once its hotend is read", async () => {
+    await report([4]);
+    assert.deepEqual(slots((await propose({})).unavailable), [32]);
+    await report([]);
+    for (const args of [{single: {slot: 32}}, {single: {}, chosen: [{index: 1, slot: 32, ...identity}]},
+      {filaments: [BLACK], chosen: [{index: 1, slot: 32, ...identity}]}, {filaments: [BLACK], sliced: true, chosen: [{index: 1, slot: 32, ...identity}]}]) {
+      const answer = await propose(args);
+      assert.equal(answer.trays.length, 9);
+      assert.ok(!("unavailable" in answer));
+      assert.deepEqual(answer.problems, []);
+      assert.deepEqual(answer.mapping, [{index: 1, slot: 32}]);
+    }
+  });
+});
+
+test("a pre-sliced file whose material isn't loaded says so, even with every tool blocked", async t => {
+  const {propose} = await nineDockServer(t, {docks: [0, 1, 2, 3, 4, 5, 6, 7, 8]});
+  const PETG = {index: 1, name: "Clip", colour: "#000000", material: "PETG"};
+  const missing = await propose({filaments: [PETG], sliced: true});
+  assert.deepEqual(missing.problems, [{code: "material-not-loaded", index: 1,
+    message: "No PETG spool is loaded for “Clip”, and this file was sliced for PETG. Load one, then try again."}]);
+  assert.equal(missing.mapping, undefined);
+  assert.equal(missing.unavailable.length, 9);
+  // A spool that is loaded but blocked still names its hotend.
+  assert.equal((await propose({filaments: [BLACK, {...PETG, index: 2}], sliced: true})).problems[0].code, "nozzle-mismatch");
+  assert.equal((await propose({filaments: [BLACK], sliced: true})).problems[0].code, "nozzle-mismatch");
+  assert.equal((await propose({filaments: [{index: 1}], sliced: true})).problems[0].code, "nozzle-mismatch", "no material to miss");
+});
+
+test("a loaded spool the printer hasn't described stays visible with only what was reported, and can't be chosen", async t => {
+  // Presence is the feed sensor's tray_exist_bits. `state` and leftover product fields are not evidence of a spool.
+  const {propose, report} = await nineDockServer(t, {docks: [4], change: status => {
+    const {ams} = status.raw, tray = ams.ams[0].tray;
+    Object.assign(tray[0], {tray_color: ""});
+    Object.assign(tray[1], {tray_type: ""});
+    Object.assign(tray[2], {tray_type: "", tray_sub_brands: "", tray_info_idx: "", tray_color: "FFFFFF00"}); // as a cleared slot reports it
+    Object.assign(tray[3], {tray_info_idx: ""});
+    tray[4] = {id: "4"};
+    Object.assign(tray[5], {tray_type: "", tray_color: ""});
+    ams.tray_exist_bits = "1df0000000"; // dock 6 is empty and keeps old product data
+    return status;
+  }});
+  const reason = missing => `The printer reports a spool here but not its ${missing}. Let it finish reading the spool or set the filament in Bambu Studio, then refresh the spools.`;
+  const expected = [
+    {slot: 32, label: "AMS-3H 5", feed: "ams", reason: "H3C nozzle at AMS-3H dock 5 is unverified. Re-read that hotend in Bambu Studio, then refresh the spools. "
+      + reason("material, colour or filament ID")},
+    {slot: 28, label: "AMS-3H 1", feed: "ams", name: "PLA Basic", material: "PLA", filamentId: "GFA00", reason: reason("colour")},
+    {slot: 29, label: "AMS-3H 2", feed: "ams", name: "PLA Basic", colour: "#FFFFFF", filamentId: "GFA00", reason: reason("material")},
+    {slot: 30, label: "AMS-3H 3", feed: "ams", reason: reason("material, colour or filament ID")},
+    {slot: 31, label: "AMS-3H 4", feed: "ams", name: "PLA Basic", colour: "#FEC600", material: "PLA", reason: reason("filament ID")},
+  ].sort((a, b) => a.slot - b.slot);
+  // With a nozzle per filament a verified dock's label also names its nozzle, as it does in trays.
+  const bySlot = rows => rows.map(row => ({...row, label: row.label.split(" · ")[0]})).sort((a, b) => a.slot - b.slot);
+  for (const args of [{}, {single: {}}, {filaments: [WHITE]}, {filaments: [WHITE], per_filament_nozzles: true}, {filaments: [WHITE], painted: [{index: 3}]}, {filaments: [WHITE], sliced: true}]) {
+    const answer = await propose(args);
+    assert.deepEqual(slots(answer.trays), [34, 35, 36], JSON.stringify(args));
+    assert.deepEqual(bySlot(answer.unavailable), expected, JSON.stringify(args));
+    assert.deepEqual(offered(answer).filter(slot => slot < 34), []);
+  }
+  for (const {slot} of expected) for (const args of [{single: {slot}}, {filaments: [WHITE], chosen: [{index: 2, slot}]}, {filaments: [WHITE], sliced: true, chosen: [{index: 2, slot}]}]) {
+    const answer = await propose(args);
+    assert.equal(answer.problems[0].code, "spool-changed");
+    assert.equal(answer.mapping, undefined);
+  }
+  // An undescribed spool may be the material a pre-sliced file needs, so the server can't say none is loaded.
+  assert.equal((await propose({filaments: [{index: 1, name: "Clip", material: "PETG"}], sliced: true})).problems[0].message,
+    "The printer doesn’t report a PETG spool for “Clip”, and this file was sliced for PETG. Load one, or set the filament of a loaded spool that has no material, then try again.");
+  await t.test("only undescribed spools is not an empty rack", async () => {
+    const blank = mask => status => {
+      status.raw.ams.ams[0].tray = Array.from({length: 9}, (_, id) => ({id: String(id), state: 11}));
+      status.raw.ams.tray_exist_bits = mask;
+      return status;
+    };
+    await report([], blank("30000000"));
+    const answer = await propose({filaments: [BLACK]});
+    assert.deepEqual(slots(answer.unavailable), [28, 29]);
+    assert.equal(answer.problems[0].code, "spool-unidentified");
+    // No sensor bit, no mask or an unreadable mask: state 11 alone never becomes a loaded spool.
+    for (const mask of ["0", undefined, "not hex"]) {
+      await report([], blank(mask));
+      const empty = await propose({filaments: [BLACK]});
+      assert.ok(!("unavailable" in empty), String(mask));
+      assert.equal(empty.problems[0].code, "nothing-loaded");
+    }
+  });
+});
+
+test("an undescribed spool in an ordinary AMS or an AMS HT is read from the same presence mask", async t => {
+  const blank = id => ({id, state: 11, tray_type: "", tray_info_idx: "", tray_color: "00000000"});
+  const pla = {id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "FFFFFFFF"};
+  const read = async (raw, args = {filaments: []}) => (await inventoryFixture(t, {binary: "bin/studio", profiles: "profiles", override: true,
+    tool: "counterpart_propose_filaments", args, status: {connected: true, model: "P2S", status: "IDLE", raw}})).inventory;
+  const units = [{id: "0", tray: [pla, blank("1"), blank("2")]}, {id: "129", tray: [blank("0")]}];
+  // Studio's GetTrayId: 4 × unit + tray for an AMS, 16 + (unit − 128) for an AMS HT.
+  const mixed = await read({ams: {ams: units, tray_exist_bits: (1 | 1 << 1 | 1 << 17).toString(16)}});
+  assert.deepEqual(slots(mixed.trays), [0]);
+  assert.deepEqual(mixed.unavailable.map(({slot, label, colour, material, filamentId}) => [slot, label, colour, material, filamentId]),
+    [[1, "A2", undefined, undefined, undefined], [129, "AMS HT B", undefined, undefined, undefined]]);
+  for (const ams of [{ams: units}, {ams: units, tray_exist_bits: "1"},
+    // The bit is set, but the report doesn't say which tray it belongs to.
+    {ams: [{id: "0", tray: [pla, blank("1"), blank("1")]}], tray_exist_bits: "3"}, {ams: [{id: "0", tray: [pla, blank(undefined)]}], tray_exist_bits: "3"}])
+    assert.ok(!("unavailable" in await read({ams})));
+  const missingId = {ams: [{id: "0", tray: [{id: "0", state: 11, tray_type: "PLA", tray_color: "FEC600FF"}]}]};
+  const partial = await read({ams: missingId}, {filaments: [{index: 1, material: "PLA", colour: "#FEC600"}], sliced: true});
+  assert.deepEqual(partial.trays, []);
+  assert.equal(partial.mapping, undefined);
+  assert.equal(partial.unavailable[0].material, "PLA");
+  assert.match(partial.unavailable[0].reason, /filament ID/);
+  assert.ok(!("unavailable" in await read({ams: {...missingId, tray_exist_bits: "0"}})));
+  // An external holder has no sensor. A reported material is the evidence, as it already is for a complete spool.
+  const external = vt_tray => read({ams: {ams: [{id: "0", tray: [pla]}], tray_exist_bits: "1"}, vt_tray});
+  assert.deepEqual((await external({id: "254", tray_type: "PETG", tray_color: ""})).unavailable.map(({slot, material, colour}) => [slot, material, colour]), [[254, "PETG", undefined]]);
+  assert.ok(!("unavailable" in await external({id: "254", tray_type: "", tray_color: "FFFFFF00"})));
+});
+
+test("a spool its sensor sees, with every detail reported, is loaded whatever its state says", async t => {
+  const change = mask => status => {
+    const {ams} = status.raw;
+    delete ams.ams[0].tray[4].state;
+    ams.ams[0].tray[5].state = 0;
+    ams.tray_exist_bits = mask;
+    return status;
+  };
+  const {propose, report} = await nineDockServer(t, {docks: [], change: change("1ff0000000")});
+  for (const args of [{single: {slot: 32}}, {single: {slot: 33}}, {filaments: [{index: 1}], chosen: [{index: 1, slot: 32}]}, {filaments: [{index: 1}], sliced: true, chosen: [{index: 1, slot: 33}]}]) {
+    const answer = await propose(args);
+    assert.equal(answer.trays.length, 9);
+    assert.ok(!("unavailable" in answer));
+    assert.deepEqual(answer.problems, []);
+    assert.equal(answer.mapping.length, 1);
+  }
+  // No bit, no mask or an unreadable one: nothing says a spool is there, so it stays out.
+  for (const mask of ["1cf0000000", undefined, "not hex"]) {
+    await report([], change(mask));
+    const answer = await propose({});
+    assert.ok(![...slots(answer.trays), ...slots(answer.unavailable)].some(slot => slot === 32 || slot === 33), String(mask));
+  }
+});
+
+test("every tool agrees that a spool its sensor sees is loaded, and an incomplete one keeps its state rule", async t => {
+  const pla = {id: "0", tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "FFFFFFFF"};
+  const read = async (tray, tray_exist_bits, ams_id = "0") => (await inventoryFixture(t, {binary: "bin/studio", profiles: "profiles", override: true,
+    status: {connected: true, model: "P2S", status: "IDLE", raw: {ams: {ams: [{id: ams_id, tray: [tray]}], tray_exist_bits}}}})).inventory;
+  for (const [ams_id, mask] of [["0", "1"], ["128", "10000"]]) for (const state of [undefined, 0]) {
+    const inventory = await read({...pla, state}, mask, ams_id);
+    assert.deepEqual([inventory.trays[0].loaded, inventory.summary.loaded_slots, inventory.summary.empty_slots], [true, 1, 0]);
+    assert.ok(inventory.recommended.load_filaments, "slicing uses the same spool");
+    assert.ok(!("present" in inventory.trays[0]));
+  }
+  for (const [tray, mask] of [[pla, "0"], [pla, undefined], [{...pla, tray_color: ""}, "1"], [{...pla, tray_type: ""}, "1"], [{...pla, tray_info_idx: ""}, "1"]])
+    assert.equal((await read(tray, mask)).trays[0].loaded, false);
+  assert.equal((await read({...pla, state: 11}, undefined)).trays[0].loaded, true, "a report without a mask still uses state");
+  // The last spool's details can outlast it. Once its sensor sees nothing, no state or description makes it loaded.
+  for (const ams_id of ["0", "128"]) for (const state of [undefined, 0, 3, 11]) {
+    const inventory = await read({...pla, state}, "0", ams_id);
+    assert.deepEqual([inventory.trays[0].loaded, inventory.summary.loaded_slots, inventory.summary.empty_slots, inventory.recommended], [false, 0, 1, null]);
+    assert.equal(inventory.load_filaments_all, null);
+  }
+});
+
+test("a spool that left the AMS is never offered or listed, however complete its old details are", async t => {
+  const spool = (id, tray_color) => ({id, state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color});
+  const status = mask => ({connected: true, model: "P2S", status: "IDLE", raw: {ams: {tray_now: "0", tray_exist_bits: mask,
+    ams: [{id: "0", tray: [spool("0", "000000FF"), spool("1", "FFFFFFFF")]}]}}});
+  const {client, report} = await inventoryFixture(t, {binary: "bin/studio", profiles: "profiles", override: true, status: status("2"),
+    tool: "counterpart_propose_filaments", args: {filaments: []}});
+  const propose = async args => (await client.callTool({name: "counterpart_propose_filaments", arguments: {filaments: [], ...args}})).structuredContent;
+  for (const args of [{}, {single: {}}, {filaments: [{index: 1, colour: "#000000"}]}, {filaments: [{index: 1, colour: "#000000", material: "PLA"}], sliced: true}]) {
+    const answer = await propose(args);
+    assert.deepEqual([slots(answer.trays), answer.unavailable, answer.problems], [[1], undefined, []], JSON.stringify(args));
+    assert.ok(!offered(answer).includes(0));
+  }
+  // Nor can an earlier choice bring it back.
+  const old = {index: 1, slot: 0, colour: "#000000", material: "PLA", filamentId: "GFL99"};
+  for (const args of [{single: {slot: 0}}, {single: {}, chosen: [old]}, {filaments: [{index: 1}], chosen: [old]}]) {
+    const {problems, mapping} = await propose(args);
+    assert.deepEqual([problems.length, mapping], [1, undefined], JSON.stringify(args));
+  }
+  await report(status("3"));
+  assert.deepEqual(slots((await propose({})).trays), [0, 1]);
+});
+
+test("with no spool usable, the message names the tool or the profiles, whichever is missing", async t => {
+  const other = {"Other PLA @BBL H3C.json": {name: "Other PLA @BBL H3C", filament_id: "GFL99", compatible_printers: ["Bambu Lab H3C 0.4 nozzle"]}};
+  const every = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const requests = [{single: {}}, {single: {}, per_filament_nozzles: true}, {filaments: [BLACK]}, {filaments: [BLACK, WHITE], per_filament_nozzles: true}];
+  const codes = async (propose, expected, message) => {
+    for (const args of requests) {
+      const {problems, mapping, trays} = await propose(args);
+      assert.deepEqual([trays, mapping, problems.length, problems[0].code], [[], undefined, 1, expected], JSON.stringify(args));
+      assert.match(problems[0].message, message, JSON.stringify(args));
+    }
+  };
+  // The server knows the H3C from its report even when no model is configured.
+  for (const bambuModel of ["h3c", ""]) await t.test(`every tool blocked, model "${bambuModel}"`, async t =>
+    codes((await nineDockServer(t, {docks: every, bambuModel})).propose, "nozzle-mismatch", /^H3C nozzle at AMS-3H dock 1 is unverified/));
+  await t.test("no profiles for any verified tool", async t =>
+    codes((await nineDockServer(t, {docks: [], extraFiles: other})).propose, "no-profile", /slicer has no matching filament profiles.*H3C/));
+  await t.test("no profiles, and one tool blocked too", async t =>
+    codes((await nineDockServer(t, {docks: [4], extraFiles: other})).propose, "no-profile", /slicer has no matching filament profiles.*H3C/));
+  await t.test("one tool blocked and the only spool with a profile on it", async t =>
+    codes((await nineDockServer(t, {docks: [4], change: status => {
+      for (const tray of status.raw.ams.ams[0].tray) if (tray.id !== "4") tray.tray_info_idx = "GFX00";
+      return status;
+    }})).propose, "nozzle-mismatch", /dock 5 is unverified/));
+});
+
+test("a pre-sliced H3C plate needs a verified dock but no slicing profile", async t => {
+  const {propose} = await nineDockServer(t, {docks: [4], extraFiles: {"Other PLA @BBL H3C.json": {name: "Other PLA @BBL H3C", filament_id: "GFL99",
+    compatible_printers: ["Bambu Lab H3C 0.4 nozzle"]}}});
+  const sliced = await propose({filaments: [BLACK, WHITE], sliced: true});
+  assert.deepEqual(slots(sliced.trays), [28, 29, 30, 31, 33, 34, 35, 36]);
+  assert.deepEqual(slots(sliced.unavailable), [32]);
+  assert.deepEqual(sliced.mapping, [{index: 1, slot: 28}, {index: 2, slot: 29}]);
+  const editable = await propose({filaments: [BLACK, WHITE]});
+  assert.deepEqual(editable.trays, []);
+  assert.equal(editable.unavailable.length, 9);
+  assert.match(editable.unavailable.find(({slot}) => slot === 28).reason, /^No slicing profile for PLA Basic/);
+  assert.match(editable.unavailable.find(({slot}) => slot === 32).reason, /dock 5 is unverified/);
+  assert.equal(editable.mapping, undefined);
 });
 
 test("dual external holders and active versus parked H2C tools stay distinct in a design pass",async t=>{
@@ -554,4 +966,18 @@ test("dual external holders and active versus parked H2C tools stay distinct in 
   assert.deepEqual(inventory.loaded.map(s=>[s.slot,s.label,s.material]),[[254,"Left external","PETG"],[255,"Right external","TPU"]]);
   assert.deepEqual(inventory.tools.map(t=>[t.id,t.diameterMm,t.flow]),[[0,0.4,"highflow"],[1,0.2,"standard"],[16,0.6,"standard"]]);
   assert.ok(inventory.tools.every(t=>t.slot===undefined),"only a direct rack ties one spool to one dock");
+});
+
+test("an unaddressed row cannot borrow the next spool's sensor or shadow its HT slot", async t => {
+  const tray = {id: "0", state: 0, tray_type: "PLA", tray_info_idx: "GFL99", tray_color: "FFFFFFFF"};
+  const ams = {tray_exist_bits: "10001", ams: [{id: "0", tray: [{}, tray]}, {id: "128", tray: [{}, tray]}]};
+  const status = {connected: true, model: "P1S", status: "IDLE", ams, raw: {ams}};
+  const fixture = {binary: "bin/studio", profiles: "profiles", status, bambuModel: "p1s"};
+  const {inventory} = await inventoryFixture(t, fixture);
+  assert.deepEqual(inventory.trays.map(t => t.slot), [0, 128]);
+  const {inventory: proposal} = await inventoryFixture(t, {...fixture, tool: "counterpart_propose_filaments",
+    args: {filaments: [{index: 1, material: "PLA"}], sliced: true, chosen: [{index: 1, slot: 128}]}});
+  assert.deepEqual(proposal.trays.map(t => t.slot), [0, 128]);
+  assert.equal(proposal.unavailable, undefined);
+  assert.deepEqual(proposal.mapping, [{index: 1, slot: 128}]);
 });

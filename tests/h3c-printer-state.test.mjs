@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { validatePrinterState } from '../dist/safety/printer-state.js';
 import { BambuImplementation } from '../dist/printers/bambu.js';
 
-import { freshH3c as fresh, unverifiedPetg } from './support/h3c.mjs';
+import { freshH3c as fresh, nineDocks, stockRack, unreadPetg } from './support/h3c.mjs';
 
 const job = {
   model: 'h3c', useAMS: true, amsMapping: [36], materials: ['PLA'], usedFilamentPositions: [0],
@@ -60,7 +60,9 @@ test('mixed H3C docks are checked by project position even on a subset plate and
 
 test('H3C auto-feed is only for an idle start with a ready tray and unoccupied matching tool', () => {
   for (const change of [
-    {stat: 1}, {stat: 32}, {stat: 64}, {stat: 128}, {stat: 160}, {stat: 512}, {sn: 'N/A'},
+    {stat: 2}, {stat: 3}, {stat: 4}, {stat: 5}, {stat: 6}, {stat: 7}, {stat: 9}, {stat: 32}, {stat: 33}, {stat: 64}, {stat: 128}, {stat: 129},
+    {stat: 160}, {stat: 161}, {stat: 512}, {stat: 513}, {stat: undefined}, {stat: '1'}, {sn: 'N/A'},
+    {stat: 1, type: 'N/A'}, {stat: 1, diameter: undefined}, {stat: 1, base_type: 1},
     {base_type: 1}, {type: 'HT01'}, {fila_id: 'GFA16'}, {fila_id: undefined},
     {snow: 0xf6ff}, {snow: 0xf700}, {snow: 0x2008}, {snow: undefined},
   ]) {
@@ -161,18 +163,68 @@ test('H3C only accepts verified, explicit, one-to-one plate hotend groups and do
   }
 });
 
-test('H3C identifies the user-facing dock on an unverified hotend and requires a good read before start', () => {
-  const status = unverifiedPetg();
+test('H3C starts from a hotend whose information is marked unreliable, and names the dock of an abnormal or unknown one', () => {
+  const status = unreadPetg();
+  const hotend = status.raw.device.nozzle.info[1];
   const mount = {...job, amsMapping:[32], materials:['PETG']};
-  assert.throws(() => validatePrinterState(status, mount), {code:'printer-not-ready', message:/dock 5.*Bambu Studio/i});
-  status.raw.device.nozzle.info[1].stat = 0;
-  assert.doesNotThrow(() => validatePrinterState(status, mount));
+  const unread = validatePrinterState(status, mount);
+  hotend.stat = 0;
+  assert.deepEqual(unread, validatePrinterState(status, mount));
+  for (hotend.stat of [2, 3, 4, 5, 6, 7])
+    assert.throws(() => validatePrinterState(status, mount), {code:'printer-not-ready', message:/dock 5.*Bambu Studio/i}, String(hotend.stat));
+});
+
+test('H3C stat bit 0 changes nothing for an engaged or an empty tool, with or without a serial', async () => {
+  // A person is asked nothing: this printer has no way to answer, so any prompt would throw.
+  const printer = new BambuImplementation();
+  const picked = {...job, amsMapping: [28]}, all = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const every = {...pair, amsMapping: all.map(dock => 28 + dock), materials: all.map(() => 'PLA'), usedFilamentPositions: all,
+    filamentNozzleIndices: all.map(() => 0), filamentNozzleGroups: all, rackAutoFeedPositions: all};
+  for (const [reliable, unreliable] of [[160, 161], [0, 1]]) {
+    const expected = validatePrinterState(nineDocks(all, reliable), every);
+    assert.equal(expected.reportedNozzles.length, 9);
+    for (const sn of ['TEST', undefined, '', 'N/A']) {
+      const status = nineDocks(all, unreliable);
+      for (const tool of status.raw.device.nozzle.info) tool.sn = sn;
+      assert.deepEqual(validatePrinterState(status, every), expected, `${unreliable} ${sn}`);
+      printer.assertPrintPreflight(status, await printer.confirmPrintPreflight(status.serial, status, {...every, maxNozzleTemperature: 220}));
+      // Picked up, the tool moves to id 0 and keeps its dock address.
+      status.raw.device.nozzle.info[0].id = 0;
+      status.raw.device.nozzle.exist = 0x1fe0001;
+      assert.equal(validatePrinterState(status, picked).reportedNozzles[0].index, 16);
+    }
+  }
+  const paused = nineDocks(all, 161);
+  paused.raw.gcode_state = 'PAUSE';
+  assert.equal(validatePrinterState(paused, {...picked, requireIdle: false}).reportedNozzles[0].index, 16);
+});
+
+test('H3C prints from every dock of a stock rack but the TPU285 one, for its own reason', () => {
+  const spools = [['PLA', 'GFA00'], ['PLA', 'GFA01'], ['PLA', 'GFA00'], ['PLA', 'GFA01'], ['PETG', 'GFG01'], ['TPU-AMS', 'GFU02'], ['PETG', 'GFG01'], ['PLA', 'GFA00'], ['PLA', 'GFA16']];
+  const rack = change => {
+    const status = stockRack(undefined, change);
+    for (const [dock, [tray_type, tray_info_idx]] of spools.entries()) {
+      Object.assign(status.raw.ams.ams[0].tray[dock], {tray_type, tray_info_idx});
+      const tool = status.raw.device.nozzle.info[dock];
+      if (tool.fila_id) tool.fila_id = tray_info_idx;
+    }
+    return status;
+  };
+  const on = dock => ({...job, amsMapping: [27 + dock], materials: [spools[dock - 1][0]]});
+  for (const dock of [1, 2, 3, 4, 5, 6, 7, 9])
+    assert.deepEqual(validatePrinterState(rack(), on(dock)).reportedNozzles.map(({index, flow}) => [index, flow]), [[15 + dock, 'standard']]);
+  // Read or unread, engaged, even faulty: re-reading it can't help, so the message never asks for that. A TPU285 job can't use this feed either.
+  for (const change of [{}, {stat: 0}, {stat: 160}, {stat: 161}, {stat: 3}, {base_type: 0}, {type: 'HT00'}, {snow: 0xf8ff}, {snow: 0x2007, stat: 160, fila_id: 'GFA00'}])
+    for (const nozzleFlows of [['standard'], ['tpu285']])
+      assert.throws(() => validatePrinterState(rack(change), {...on(8), nozzleFlows}), /H3C nozzle at AMS-3H dock 8 is a TPU285 hotend, which only prints 2\.85 mm TPU from an external spool\./, JSON.stringify(change));
+  // Another hotend can take its place.
+  assert.equal(validatePrinterState(rack({type: 'HS01', base_type: 0, snow: 0xf8ff}), on(8)).reportedNozzles[0].index, 23);
 });
 
 test('H3C rejects missing, conflicting or unreliable hardware even if legacy scalar metadata matches', () => {
   for (const change of [
-    {id: 23}, {addr_id: 0}, {sn: ''}, {sn: 'N/A'}, {stat: 161}, {stat: 162}, {stat: 164}, {stat: 32},
-    {stat: 96}, {stat: 672}, {snow: 8192}, {fila_id: ''}, {fila_id: 'GFB00'}, {type: 'HT01'},
+    {id: 23}, {addr_id: 0}, {sn: ''}, {sn: 'N/A'}, {stat: 162}, {stat: 163}, {stat: 164}, {stat: 165}, {stat: 166}, {stat: 167}, {stat: 32}, {stat: 33},
+    {stat: 96}, {stat: 97}, {stat: 672}, {stat: 673}, {stat: 161, fila_id: 'GFB00'}, {stat: 161, type: 'N/A'}, {stat: 161, diameter: 0.6}, {snow: 8192}, {fila_id: ''}, {fila_id: 'GFB00'}, {type: 'HT01'},
     {type: 'HH01'}, {type: 'HS01?'}, {diameter: '0.4mm'}, {diameter: 0.6},
   ]) {
     const status = fresh();

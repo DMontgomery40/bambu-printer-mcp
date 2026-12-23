@@ -89,6 +89,16 @@ export function h3cFeeds(raw: Record<string, any>, job: PrinterStateRequirements
   return feeds;
 }
 
+/**
+ * An H3C hotend's `stat` without bit 0, or undefined unless bits 1–2 report a normal state (1 is abnormal, 2 unknown).
+ * Bit 0 marks the reported information as unreliable. Bambu Studio 2.9.2.65 (7aff212e) ignores it when it picks, maps or
+ * feeds a dock (DevicePageAmsMappingHotendVM.cpp:600–608, DevMapping.cpp:83–105) and only warns before a print, with Send
+ * still enabled (SelectMachine.cpp:2330, 6642). The reported size and type are still checked against the job.
+ */
+export function h3cHotendStat(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0x1ff && (value & 6) === 0 ? value & ~1 : undefined;
+}
+
 /** A spool may be visible even if its dock cannot be used. Check the same hardware before selection and dispatch. */
 export function checkedH3cDock(raw: Record<string, any>, trayIndex: number) {
   const {nozzle: rack, holder} = raw.device ?? {};
@@ -103,31 +113,55 @@ export function checkedH3cDock(raw: Record<string, any>, trayIndex: number) {
       !flag(rack.exist, nozzle.id) || !flag(rack.hc, slot_id) || !flag(holder?.info2, 5 + slot_id)) {
     throw new PrinterRefusal("printer-not-ready", `H3C nozzle at AMS-3H dock ${slot_id + 1} is missing, ambiguous or uncalibrated.`);
   }
-  // stat bits 0–2 must be reliable and normal. Bits 5 and 6–8 indicate filament and engagement.
-  const stat = nozzle.stat;
-  if (!Number.isInteger(stat) || stat < 0 || stat > 0x1ff || (stat & 7) !== 0 ||
-      typeof nozzle.sn !== "string" || !nozzle.sn.trim() || nozzle.sn.trim().toUpperCase() === "N/A") {
+  // Studio 7aff212e gives a TPU285 hotend on this rack the external spool 255 - addr_id instead of its AMS-3H slot
+  // (DevNozzleSystem.cpp:1055, snow 0xF800 at dock 8, where it is stock) and matches it only with 2.85 mm filament
+  // (FilamentGroup.cpp:43, filaments_blacklist.json). The AMS-3H's 1.75 mm spool can't print there, whatever `stat` says.
+  if (/^HT\d\d/i.test(String(nozzle.type))) {
+    throw new PrinterRefusal("printer-not-ready", `H3C nozzle at AMS-3H dock ${slot_id + 1} is a TPU285 hotend, which only prints 2.85 mm TPU from an external spool. Use another dock for this spool.`);
+  }
+  // Bits 5 and 6–8 indicate filament and engagement. A hotend with bit 0 set may not have its serial yet, which Studio
+  // never asks for. One reported as reliable must have it.
+  const stat = h3cHotendStat(nozzle.stat);
+  const serial = typeof nozzle.sn === "string" ? nozzle.sn.trim().toUpperCase() : "";
+  if (stat === undefined || (stat === nozzle.stat && (!serial || serial === "N/A"))) {
     throw new PrinterRefusal("printer-not-ready", `H3C nozzle at AMS-3H dock ${slot_id + 1} is unverified. Re-read that hotend in Bambu Studio, then refresh the spools.`);
   }
-  return {nozzle, entries, index, slot_id};
+  return {nozzle, entries, index, slot_id, stat};
+}
+
+/**
+ * `engaged`: the hotend holds this tray's spool. `empty`: it can load it, if the file does so and the AMS is idle.
+ * Studio 2.9.2 DevMapping::QuerySlotFeedBlock permits the motorized AMS-3H to load an empty inlet. On 01.01.03.00 the
+ * empty slot byte is FF and the upper byte is 255 - addr_id. A partially loaded tool is neither state.
+ */
+function dockFeed(raw: Record<string, any>, trayIndex: number, tray: Record<string, any>,
+                  {nozzle, entries, slot_id, stat}: ReturnType<typeof checkedH3cDock>): "engaged" | "empty" | undefined {
+  const source = (AMS_3H << 8) | slot_id;
+  if ((stat & 32) !== 0 && (stat >> 6) === 2 && nozzle.snow === source) return "engaged";
+  if (stat === 0 && nozzle.base_type === 0 && /^HS(00|01|05)$/.test(nozzle.type) &&
+      nozzle.fila_id === "" && nozzle.snow === (((255 - slot_id) << 8) | 255) &&
+      !entries.some(item => item?.snow === source) && tray.print_status === 0 && [1.75, "1.75"].includes(tray.tray_diameter) &&
+      ((rackBits(raw.ams?.tray_read_done_bits) ?? 0n) & (1n << BigInt(trayIndex))) !== 0n) return "empty";
+}
+
+/** The same rule before a spool is offered. The AMS being busy for now doesn't rule a dock out, but another filament in its hotend does. */
+export function h3cFeed(raw: Record<string, any>, trayIndex: number, dock: ReturnType<typeof checkedH3cDock>): "engaged" | "empty" | undefined {
+  const find = (entries: unknown, id: number) => Array.isArray(entries) ? entries.find(item => String(item?.id) === String(id)) : undefined;
+  const tray = find(find(raw.ams?.ams, AMS_3H)?.tray, dock.slot_id) ?? {};
+  const feed = dockFeed(raw, trayIndex, tray, dock);
+  // A spool the printer hasn't described yet has its own reason.
+  return feed === "engaged" && tray.tray_info_idx && dock.nozzle.fila_id !== tray.tray_info_idx ? undefined : feed;
 }
 
 function checkedFeed(trayIndex: number, trayBits: bigint, ams: Record<string, any>, raw: Record<string, any>,
                      autoFeed: boolean, position: number): RackFeed {
   if (!(trayBits & (1n << BigInt(trayIndex)))) throw new Error(`H3C AMS-3H tray ${trayIndex} is empty.`);
-  const {nozzle, entries, index, slot_id} = checkedH3cDock(raw, trayIndex);
-  const tray = byId(ams.tray, slot_id);
-  const stat = nozzle.stat;
-  const source = (AMS_3H << 8) | slot_id;
-  const engaged = (stat & 32) !== 0 && (stat >> 6) === 2 && nozzle.snow === source;
-  // Studio 2.9.2 DevMapping::QuerySlotFeedBlock permits the motorized AMS-3H
-  // to load an empty inlet. On 01.01.03.00 the empty slot byte is FF and the
-  // upper byte is 255 - addr_id. A partially loaded tool is neither state.
-  if (!engaged && !(autoFeed && stat === 0 && nozzle.base_type === 0 && /^HS(00|01|05)$/.test(nozzle.type) &&
-      nozzle.fila_id === "" && nozzle.snow === (((255 - slot_id) << 8) | 255) &&
-      !entries.some(item => item?.snow === source) && raw.ams_status === 0 && tray.print_status === 0 &&
-      [1.75, "1.75"].includes(tray.tray_diameter) && hexBits(raw.ams.tray_reading_bits) === 0n &&
-      (hexBits(raw.ams.tray_read_done_bits) & (1n << BigInt(trayIndex))) !== 0n)) {
+  const dock = checkedH3cDock(raw, trayIndex);
+  const {nozzle, index} = dock;
+  const tray = byId(ams.tray, dock.slot_id);
+  const feed = dockFeed(raw, trayIndex, tray, dock);
+  const engaged = feed === "engaged";
+  if (!engaged && !(autoFeed && feed === "empty" && raw.ams_status === 0 && hexBits(raw.ams.tray_reading_bits) === 0n)) {
     throw new Error(`H3C nozzle ${index} must be engaged with AMS-3H tray ${trayIndex} or verified ready to load it.`);
   }
   if (typeof tray.tray_info_idx !== "string" || !tray.tray_info_idx.trim() || (engaged && nozzle.fila_id !== tray.tray_info_idx) ||

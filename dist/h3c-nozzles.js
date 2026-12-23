@@ -1,3 +1,24 @@
+const key = (value = "") => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+/** Without a sliced nozzle there is nothing to match. An unverified tool never fits one. */
+export function dockFits(tool, nozzle) {
+    return !nozzle || (!!tool?.flow && Math.abs(tool.diameterMm - nozzle.diameter) <= 0.0001 && tool.flow === key(nozzle.flow)
+        && (nozzle.type === undefined || tool.type === key(nozzle.type)) && (!tool.empty || !!nozzle.autoFeed));
+}
+/** Why a dock with the right tool still can't print this part: its hotend is empty and the file doesn't load it. */
+export function unloadedDock(label, tool, nozzle) {
+    return tool?.empty && !dockFits(tool, nozzle) && dockFits({ ...tool, empty: false }, nozzle)
+        ? `The hotend at ${label} is empty, and this sliced file doesn’t load it. Load its spool on the printer, then try again.` : undefined;
+}
+/** Which of two equal docks to use. A loaded hotend needs nothing from the AMS, so it goes first, unless a part the file doesn't load may need it. */
+export function dockOrder(nozzles) {
+    const first = nozzles.every(nozzle => nozzle?.autoFeed) ? 1 : -1;
+    return (a, b) => first * (Number(!!a?.empty) - Number(!!b?.empty));
+}
+export function nozzleWords(diameter, flow, type) {
+    const words = { highflow: "high flow", tpuhighflow: "TPU high flow", e3dhighflow: "E3D high flow",
+        stainlesssteel: "stainless steel", hardenedsteel: "hardened steel", tungstencarbide: "tungsten carbide" };
+    return [`${diameter} mm`, ...[flow, type].flatMap(value => value ? words[key(value)] ?? key(value) : [])].join(" ");
+}
 export const FILAMENT_NOZZLE_SCHEMA = {
     type: "object", additionalProperties: false, required: ["diameter", "flow"],
     properties: {

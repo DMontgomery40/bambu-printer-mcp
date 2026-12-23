@@ -97,7 +97,7 @@ export function packageMcpb({ root = ROOT, outputPath = path.join(root, "bambu-p
     fs.mkdirSync(path.join(staging, "scripts"));
     copyReleaseInput(path.join(root, "scripts/install-patches.mjs"), path.join(staging, "scripts/install-patches.mjs"));
     fs.mkdirSync(path.join(staging, "native"));
-    copyReleaseInput(path.join(root, "native/bambu-native-print.cpp"), path.join(staging, "native/bambu-native-print.cpp"));
+    for (const name of ["native/bambu-native-print.cpp", "native/bambu-native-mac.cpp"]) copyReleaseInput(path.join(root, name), path.join(staging, name));
     copyReleaseInput(path.join(root, "scripts/build-bambu-native.sh"), path.join(staging, "scripts/build-bambu-native.sh"));
     copyReleaseInput(path.join(root, "scripts/setup-bambu-native.mjs"), path.join(staging, "scripts/setup-bambu-native.mjs"));
     for (const name of ["CONTRIBUTORS", "CONTRIBUTORS.md"]) {

@@ -193,7 +193,7 @@ export function nozzleTypeAndFlow(value) {
     if (/^H[A-Z]\d\d/i.test(text)) {
         // BambuStudio DeviceCore/DevNozzleSystem.cpp s_parse_nozzle_type.
         const types = { "00": "stainlesssteel", "01": "hardenedsteel", "05": "tungstencarbide" };
-        const flows = { S: "standard", A: "standard", X: "standard", H: "highflow", E: "highflow", U: "tpuhighflow", B: "e3dhighflow" };
+        const flows = { S: "standard", A: "standard", X: "standard", H: "highflow", E: "highflow", U: "tpuhighflow", T: "tpu285", B: "e3dhighflow" };
         return { type: types[text.slice(2, 4)], flow: flows[text[1].toUpperCase()] };
     }
     const type = token(value);

@@ -2,6 +2,38 @@
  * and a separate, ordered hotend choice for each project filament. */
 export type FilamentNozzle = { diameter: number; flow: "standard" | "high_flow" };
 
+/**
+ * The nozzle a sliced file needs, in the file's words, and the tool a dock reports, in the printer's. `type` is there only
+ * when the file declares one. An `empty` hotend prints only from a file that loads it (`autoFeed`).
+ */
+export type SlicedNozzle = { diameter: number; flow: string; type?: string; autoFeed?: boolean };
+export type DockTool = { diameterMm: number; flow?: string; type?: string; empty?: boolean };
+const key = (value = "") => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** Without a sliced nozzle there is nothing to match. An unverified tool never fits one. */
+export function dockFits(tool: DockTool | undefined, nozzle: SlicedNozzle | undefined): boolean {
+  return !nozzle || (!!tool?.flow && Math.abs(tool.diameterMm - nozzle.diameter) <= 0.0001 && tool.flow === key(nozzle.flow)
+    && (nozzle.type === undefined || tool.type === key(nozzle.type)) && (!tool.empty || !!nozzle.autoFeed));
+}
+
+/** Why a dock with the right tool still can't print this part: its hotend is empty and the file doesn't load it. */
+export function unloadedDock(label: string | null, tool: DockTool | undefined, nozzle: SlicedNozzle | undefined): string | undefined {
+  return tool?.empty && !dockFits(tool, nozzle) && dockFits({ ...tool, empty: false }, nozzle)
+    ? `The hotend at ${label} is empty, and this sliced file doesn’t load it. Load its spool on the printer, then try again.` : undefined;
+}
+
+/** Which of two equal docks to use. A loaded hotend needs nothing from the AMS, so it goes first, unless a part the file doesn't load may need it. */
+export function dockOrder(nozzles: (SlicedNozzle | undefined)[]): (a: DockTool | undefined, b: DockTool | undefined) => number {
+  const first = nozzles.every(nozzle => nozzle?.autoFeed) ? 1 : -1;
+  return (a, b) => first * (Number(!!a?.empty) - Number(!!b?.empty));
+}
+
+export function nozzleWords(diameter: number, flow?: string, type?: string): string {
+  const words: Record<string, string> = { highflow: "high flow", tpuhighflow: "TPU high flow", e3dhighflow: "E3D high flow",
+    stainlesssteel: "stainless steel", hardenedsteel: "hardened steel", tungstencarbide: "tungsten carbide" };
+  return [`${diameter} mm`, ...[flow, type].flatMap(value => value ? words[key(value)] ?? key(value) : [])].join(" ");
+}
+
 export const FILAMENT_NOZZLE_SCHEMA = {
   type: "object", additionalProperties: false, required: ["diameter", "flow"],
   properties: {

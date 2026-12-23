@@ -24,7 +24,7 @@ import {
   uploadWithBambuNative,
   validateBambuNativeControlMessage,
 } from "../dist/bambu-native.js";
-import { UNPINNED_PLUGIN_ENV, createFakeNativeHome } from "./fixtures/native-home.mjs";
+import { UNPINNED_PLUGIN_ENV, createFakeNativeHome, macNativeEnv } from "./fixtures/native-home.mjs";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF } from "../dist/3mf_parser.js";
 import { BambuImplementation, cameraFrameParser } from "../dist/printers/bambu.js";
 import { BambuNetworkBridge, LOCAL_PRINT_TIMING, linuxPluginLibraryEnv } from "../dist/bambu-network-bridge.js";
@@ -313,6 +313,7 @@ test("X2D public task and AMS tools dispatch through the native helper, includin
       BAMBU_MODEL: "x2d",
       BAMBU_NATIVE_HELPER: helperPath,
       BAMBU_NATIVE_HOME: createFakeNativeHome(tempDir),
+      ...(process.platform === "darwin" ? macNativeEnv(path.join(tempDir, "native-home")) : {}),
       ...UNPINNED_PLUGIN_ENV,
     },
     stderr: "pipe",
@@ -411,17 +412,16 @@ test("native upload forwards helper progress before returning the final result",
   );
   fs.chmodSync(helperPath, 0o755);
 
-  const previousHelper = process.env.BAMBU_NATIVE_HELPER;
-  const previousHome = process.env.BAMBU_NATIVE_HOME;
-  process.env.BAMBU_NATIVE_HELPER = helperPath;
-  process.env.BAMBU_NATIVE_HOME = createFakeNativeHome(tempDir);
-  process.env.BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN = "1";
+  const nativeHome = createFakeNativeHome(tempDir);
+  const nativeEnv = { BAMBU_NATIVE_HELPER: helperPath, BAMBU_NATIVE_HOME: nativeHome, ...UNPINNED_PLUGIN_ENV,
+    ...(process.platform === "darwin" ? macNativeEnv(nativeHome) : {}) };
+  const previousEnv = Object.fromEntries(Object.keys(nativeEnv).map(name => [name, process.env[name]]));
+  Object.assign(process.env, nativeEnv);
   t.after(() => {
-    delete process.env.BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN;
-    if (previousHelper === undefined) delete process.env.BAMBU_NATIVE_HELPER;
-    else process.env.BAMBU_NATIVE_HELPER = previousHelper;
-    if (previousHome === undefined) delete process.env.BAMBU_NATIVE_HOME;
-    else process.env.BAMBU_NATIVE_HOME = previousHome;
+    for (const [name, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -462,6 +462,7 @@ test("native upload forwards helper progress before returning the final result",
       BAMBU_MODEL: "x2d",
       BAMBU_NATIVE_HELPER: helperPath,
       BAMBU_NATIVE_HOME: createFakeNativeHome(tempDir),
+      ...(process.platform === "darwin" ? macNativeEnv(path.join(tempDir, "native-home")) : {}),
       ...UNPINNED_PLUGIN_ENV,
     },
     stderr: "pipe",

@@ -29,4 +29,5 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm run build:native
+      - run: npm run build:native:release
       - run: npm test

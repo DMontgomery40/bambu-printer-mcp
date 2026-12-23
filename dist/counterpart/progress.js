@@ -232,7 +232,7 @@ export function bambuPrintAdvisory(raw, options = {}) {
         return {
             code: "authorization-control-active",
             message: "This printer has Bambu authorization control active (Bambu Cloud / Handy enabled or Developer Mode off). " +
-                "On macOS, a locally built native helper will be refused (result=-26) and cannot start prints. " +
+                "On macOS, the native helper will be refused (result=-26) and cannot start prints. " +
                 "Turn on LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while active), " +
                 'or keep Cloud/Handy active by sending the sliced 3MF through Bambu Studio or Bambu Connect (connection_mode: "bambu_connect").',
         };

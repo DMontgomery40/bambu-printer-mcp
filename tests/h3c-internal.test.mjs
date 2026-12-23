@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import JSZip from "jszip";
 import { isBambuNativePlatform } from "../dist/bambu-native.js";
-import { createFakeNativeHome, UNPINNED_PLUGIN_ENV } from "./fixtures/native-home.mjs";
+import { createFakeNativeHome, macNativeEnv, UNPINNED_PLUGIN_ENV } from "./fixtures/native-home.mjs";
 import { freshH3c, job, mixedJob, mixedProject } from "./support/h3c.mjs";
 import { trackedMkdtemp } from "./support/temp.mjs";
 
@@ -14,7 +14,7 @@ const supported = { skip: !isBambuNativePlatform() };
 
 // Exercise real 3MF inspection, fresh-state checks and native authorization. Only the
 // helper and the printer's network endpoints are stand-ins.
-async function fixture(t, { storage = {}, atDispatch, beforeTransfer, response = "success", mixed = false } = {}) {
+async function fixture(t, { storage = {}, atDispatch, beforeTransfer, response = "success", mixed = false, unread = false } = {}) {
   const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-h3c-internal-"));
   const filePath = path.join(dir, "rack.gcode.3mf");
   const zip = new JSZip();
@@ -57,11 +57,13 @@ console.log("native_print result=0");
 process.exit(0);
 `, { mode: 0o755 });
 
+  const nativeHome = createFakeNativeHome(dir);
   const env = {
     HOME: dir, BAMBU_STUDIO_CONFIG: "", BAMBU_RESUME_STATE_DIR: path.join(dir, "resume"),
     COUNTERPART_RECORD_DIR: path.join(dir, "records"), BAMBU_DISPATCH_CHECK_MS: "0",
-    BAMBU_NATIVE_HOME: createFakeNativeHome(dir), BAMBU_NATIVE_HELPER: helper, ...UNPINNED_PLUGIN_ENV,
+    BAMBU_NATIVE_HOME: nativeHome, BAMBU_NATIVE_HELPER: helper, ...UNPINNED_PLUGIN_ENV,
     BAMBU_NATIVE_PLUGIN: "", BAMBU_NATIVE_CERT_DIR: "", BAMBU_NATIVE_CERT_FILE: "", BAMBU_NATIVE_CONFIG_DIR: "",
+    ...(process.platform === "darwin" ? macNativeEnv(nativeHome) : {}),
   };
   const previous = Object.fromEntries(Object.keys(env).map(name => [name, process.env[name]]));
   t.after(() => {
@@ -87,6 +89,7 @@ process.exit(0);
     Object.assign(tray[2], { tray_info_idx: "GFA16", tray_color: "3F231CFF" });
     status.raw.device.nozzle.info[0].fila_id = "GFA16";
     tray[0].tray_color = "161616FF";
+    if (unread) for (const tool of status.raw.device.nozzle.info) Object.assign(tool, { stat: tool.stat | 1, sn: undefined });
     if ((await events()).length) atDispatch?.(status.raw);
     else {
       if (reads === 2) beforeTransfer?.(status.raw);
@@ -124,6 +127,25 @@ test("H3C without USB hands the selected plate, checked bytes and both rack mapp
   ]);
   assert.equal(start.nozzleMapping, "");
   assert.equal(start.nozzles, "[]");
+});
+
+test("H3C sends the same job from hotends whose information is marked unreliable", supported, async t => {
+  const sent = async options => {
+    const run = await fixture(t, options);
+    await run.print();
+    assert.deepEqual(run.direct, []);
+    const [{ file, config, ...start }, authorized] = await run.events();
+    assert.equal(authorized.authorized, true);
+    return start;
+  };
+  assert.deepEqual(await sent({ unread: true }), await sent({}));
+});
+
+test("H3C stops before native dispatch when a hotend turns abnormal", supported, async t => {
+  const run = await fixture(t, { unread: true, atDispatch: raw => { raw.device.nozzle.info[2].stat |= 2; } });
+  await assert.rejects(run.print(), /dock 1 is unverified/);
+  assert.equal((await run.events()).some(event => event.authorized), false);
+  assert.deepEqual(run.direct, []);
 });
 
 test("mixed H3C file keeps both physical mappings through native authorization", supported, async t => {

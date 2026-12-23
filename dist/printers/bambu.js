@@ -260,7 +260,7 @@ export function ftpsRefusalHint(error, model) {
     if (normalizeModel(model) === "x1c") {
         return ' X1C firmware 01.12.00.00 has been seen refusing every direct FTPS upload this way. ' +
             'Retry with connection_mode: "bambu_native", which uploads through Bambu Studio\'s networking plug-in ' +
-            '(on macOS, first run npm run build:native in the package directory; on Linux, bambu-printer-mcp-native-setup).';
+            '(the npm package includes its macOS helper; in a source checkout or the desktop extension, first run npm run build:native; on Linux, bambu-printer-mcp-native-setup).';
     }
     if (error?.[SUPPRESS_STORAGE_HINT])
         return "";

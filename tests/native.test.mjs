@@ -10,7 +10,7 @@ import JSZip from "jszip";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "./support/stdio.mjs";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { UNPINNED_PLUGIN_ENV, createFakeNativeHome } from "./fixtures/native-home.mjs";
+import { UNPINNED_PLUGIN_ENV, createFakeNativeHome, macNativeEnv } from "./fixtures/native-home.mjs";
 
 const entry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const printerModule = new URL("../dist/printers/bambu.js", import.meta.url).href;
@@ -130,6 +130,7 @@ if (${printResult} !== 0) process.exit(20);
         observation:{source:'mqtt',requestedAt:Date.now()-1,receivedAt:Date.now(),identitySource:'report'} };
     };
   `;
+  const nativeHome = installedPlugin ? createFakeNativeHome(dir, { tunnelLibrary }) : path.join(dir, "empty-native-home");
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["--import", `data:text/javascript,${encodeURIComponent(preload)}`, entry], cwd: dir,
@@ -137,7 +138,7 @@ if (${printResult} !== 0) process.exit(20);
       BAMBU_PRINTER_HOST: "127.0.0.1", BAMBU_PRINTER_SERIAL: x1c ? "00MTEST" : "20PTEST", BAMBU_PRINTER_ACCESS_TOKEN: "DUMMY",
       // An empty private home keeps a developer's real Linux setup out of the test.
       BAMBU_NATIVE_HELPER: installedHelper ? helper : "",
-      BAMBU_NATIVE_HOME: installedPlugin ? createFakeNativeHome(dir, { tunnelLibrary }) : path.join(dir, "empty-native-home"),
+      BAMBU_NATIVE_HOME: nativeHome, ...(platform === "darwin" ? macNativeEnv(nativeHome) : {}),
       ...(unpinnedOptIn ? UNPINNED_PLUGIN_ENV : { BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN: "" }),
       BAMBU_DEFAULT_CONNECTION_MODE: "", BAMBU_EMERGENCY_MQTT_TIMEOUT_MS: "500", BAMBU_NATIVE_TRY_EMMC_PRINT: undefined,
       // Each server keeps its own resume records: a job another test started must never be resumable here.

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PrinterRefusal } from "./refusal.js";
-const BAMBU_NATIVE_SIGNED_ERROR_MESSAGE = "Bambu's networking plug-in refused to sign the local command (result=-26, BAMBU_NETWORK_SIGNED_ERROR) because the locally built native helper is not signed by Bambu Lab. " +
+const BAMBU_NATIVE_SIGNED_ERROR_MESSAGE = "Bambu's networking plug-in refused to sign the local command (result=-26, BAMBU_NETWORK_SIGNED_ERROR) because the native helper is not signed by Bambu Lab. " +
     "The command was not sent to the printer. On macOS, native printing requires LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while LAN Only Mode is on). " +
     'To keep Bambu Cloud and Handy active, send the sliced 3MF from Bambu Studio or Bambu Connect (connection_mode: "bambu_connect") instead.';
 function firstExistingExecutable(candidates) {
@@ -68,6 +68,9 @@ export function bambuNativeManagedPaths(env = process.env) {
 }
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const BAMBU_NATIVE_SOURCE = path.join(PACKAGE_ROOT, "native", "bambu-native-print.cpp");
+/** The universal helper macOS CI builds for the npm package. A local build:native writes MAC_LOCAL_HELPER instead. */
+const MAC_PACKAGED_HELPER = path.join(PACKAGE_ROOT, "native", "macos-universal", "bambu-native-print");
+const MAC_LOCAL_HELPER = path.join(PACKAGE_ROOT, "native", "bambu-native-print");
 export function sha256Hex(data) {
     return createHash("sha256").update(data).digest("hex");
 }
@@ -128,18 +131,64 @@ function isRegularFile(file) {
     }
 }
 /**
+ * Studio's own plug-in, settings folder and certificates on macOS; each has a setting that replaces it. Mirrors the
+ * defaults in native/bambu-native-print.cpp, including its preference for an installed Bambu Connect's plug-in.
+ */
+export function bambuNativeMacPaths(env = process.env, isFile = isRegularFile) {
+    const studio = path.posix.join(env.HOME || os.homedir(), "Library/Application Support/BambuStudio");
+    const connectPlugin = "/Applications/Bambu Connect.app/Contents/Resources/app.asar.unpacked/plugins/plugins-mac/libbambu_networking.dylib";
+    return {
+        plugin: env.BAMBU_NATIVE_PLUGIN || (isFile(connectPlugin) ? connectPlugin : path.posix.join(studio, "plugins/libbambu_networking.dylib")),
+        configDir: env.BAMBU_NATIVE_CONFIG_DIR || studio,
+        certDir: env.BAMBU_NATIVE_CERT_DIR || "/Applications/BambuStudio.app/Contents/Resources/cert",
+        certFile: env.BAMBU_NATIVE_CERT_FILE || BAMBU_NATIVE_CERTIFICATES[0],
+    };
+}
+/**
+ * `sendsFile`: a print or upload needs every piece in place before it starts. Controls are only told where the files
+ * should be, because on macOS a stop or heater-off has no other route to take. The helper itself checks the version of
+ * the plug-in it loads (native/bambu-native-mac.cpp).
+ */
+function resolveMacInstall(sendsFile) {
+    const configured = process.env.BAMBU_NATIVE_HELPER?.trim();
+    const helper = firstExistingExecutable([configured, MAC_PACKAGED_HELPER, MAC_LOCAL_HELPER].filter((value) => Boolean(value)));
+    if (sendsFile && configured && helper !== configured) {
+        throw new Error(`BAMBU_NATIVE_HELPER is ${configured}, which is not an executable file. Correct it, or remove it to use this package's own helper.`);
+    }
+    if (!helper) {
+        throw new Error("The native helper is missing from this copy of bambu-printer-mcp. Reinstall the npm package. " +
+            "In a source checkout or the desktop extension, run `npm run build:native` in its directory.");
+    }
+    const { plugin, configDir, certDir, certFile } = bambuNativeMacPaths();
+    if (sendsFile) {
+        if (!isRegularFile(plugin)) {
+            throw new Error(`Bambu's networking plug-in is not installed at ${plugin}. Install Bambu Studio and its network plug-in, or set BAMBU_NATIVE_PLUGIN.`);
+        }
+        for (const certificate of new Set([certFile, ...BAMBU_NATIVE_CERTIFICATES.slice(1)])) {
+            if (!isRegularFile(path.join(certDir, certificate))) {
+                throw new Error(`Bambu certificate ${certificate} is missing from ${certDir}. Install Bambu Studio in Applications, or set BAMBU_NATIVE_CERT_DIR.`);
+            }
+        }
+        // The plug-in aborts when the folder it logs to does not exist.
+        if (!fs.statSync(configDir, { throwIfNoEntry: false })?.isDirectory()) {
+            throw new Error(`Bambu Studio's settings folder ${configDir} does not exist. Open Bambu Studio once, or set BAMBU_NATIVE_CONFIG_DIR.`);
+        }
+    }
+    return { helper, env: { BAMBU_NATIVE_PLUGIN: plugin, BAMBU_NATIVE_CERT_DIR: certDir, BAMBU_NATIVE_CONFIG_DIR: configDir } };
+}
+/**
  * Resolve a complete native installation. On Linux the helper, the pinned
  * plug-in and both certificates must be present before any native route is
  * chosen, and their resolved paths are handed to the helper so server and
  * helper can never disagree about which plug-in is loaded.
  */
-function resolveNativeInstall() {
+function resolveNativeInstall(sendsFile = true) {
     if (!isBambuNativePlatform()) {
         throw new Error("Bambu native transport requires macOS or x86-64 Linux and Bambu's networking plug-in.");
     }
-    const helper = resolveNativeHelper();
-    if (process.platform !== "linux")
-        return { helper, env: {} };
+    if (process.platform === "darwin")
+        return resolveMacInstall(sendsFile);
+    const helper = resolveLinuxHelper();
     const managed = bambuNativeManagedPaths();
     const plugin = process.env.BAMBU_NATIVE_PLUGIN || managed.plugin;
     const certDir = process.env.BAMBU_NATIVE_CERT_DIR || managed.certDir;
@@ -214,19 +263,14 @@ export function bambuNativeUnavailableReason() {
         return error instanceof Error ? error.message : String(error);
     }
 }
-function resolveNativeHelper() {
+function resolveLinuxHelper() {
     const configured = process.env.BAMBU_NATIVE_HELPER?.trim();
     // Linux uses only the setup-managed helper, whose receipt proves it matches
     // this package; a package-local build could be stale after an update.
-    const candidates = [
-        configured,
-        process.platform === "linux" ? bambuNativeManagedPaths().helper : path.resolve(PACKAGE_ROOT, "native/bambu-native-print"),
-    ].filter((value) => Boolean(value));
+    const candidates = [configured, bambuNativeManagedPaths().helper].filter((value) => Boolean(value));
     const helper = firstExistingExecutable(candidates);
     if (!helper) {
-        throw new Error(process.platform === "linux"
-            ? `Bambu native helper is not installed. ${linuxSetupHint()} Alternatively set BAMBU_NATIVE_HELPER.`
-            : "Bambu native helper is not installed. Build native/bambu-native-print with clang++ or set BAMBU_NATIVE_HELPER.");
+        throw new Error(`Bambu native helper is not installed. ${linuxSetupHint()} Alternatively set BAMBU_NATIVE_HELPER.`);
     }
     return helper;
 }
@@ -267,7 +311,7 @@ function runNativeHelper(mode, env, timeoutMs, onUpdate, execution = {}) {
     if (needsAuthorization && typeof execution.beforeDispatch !== "function") {
         throw new Error("Native dispatch requires a beforeDispatch fresh-state check.");
     }
-    const install = resolveNativeInstall();
+    const install = resolveNativeInstall(mode === "--print-authorized" || mode === "--upload");
     return new Promise((resolve, reject) => {
         const child = spawn(install.helper, [mode], {
             env: { ...env, ...install.env },
