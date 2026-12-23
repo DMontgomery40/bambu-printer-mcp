@@ -27,8 +27,8 @@ import { inspectPrintFile } from "../safety/print-file.js";
 import { isDualNozzleModel, normalizeModel, validateTemperature } from "../safety/limits.js";
 import { checkedDryingStart, checkRackSlot, h3cFeeds, idleZone, rackUnit } from "../safety/h3c.js";
 import { rackDryingCommand, rackZones } from "../ams-3h.js";
-import { AMS_3H, h3cRackSlot, h3cTrayIndex, isH3cTray } from "../ams-rack.js";
-import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, studioAmsMapping, studioAmsMappingInfo } from "../ams-mapping.js";
+import { AMS_3H, h3cRackSlot, h3cTrayIndex, h3cTrayLabel, isH3cExternal, isH3cFeed } from "../ams-rack.js";
+import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, h3cUseAms, studioAmsMapping, studioAmsMappingInfo } from "../ams-mapping.js";
 import { describeHmsKey, finiteNumber, hmsCode, hiddenHmsKeys, hiddenHmsNotices, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements } from "../safety/printer-state.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRemotePath, cancelPendingPrinterOperations } from "../safety/artifact.js";
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
@@ -783,11 +783,11 @@ function checkRackSpools(fresh, expected) {
     for (const [index, spool] of expected) {
         const actual = fresh.get(index);
         if (!actual || actual.filamentId !== spool.filamentId || (spool.rgb !== undefined && actual.rgb !== spool.rgb)) {
-            throw new Error(`The AMS-3H ${h3cRackSlot(index).slot_id + 1} spool changed or could not be verified. Check the loaded spools and choose again.`);
+            throw new Error(`The ${h3cTrayLabel(index)} spool changed or could not be verified. Check the loaded spools and choose again.`);
         }
     }
     if (fresh.size !== expected.size)
-        throw new Error("The mapped AMS-3H spools changed. Check the loaded spools and choose again.");
+        throw new Error("The mapped H3C spools changed. Check the loaded spools and choose again.");
 }
 export { cameraFrameParser } from "./camera-wire.js";
 export class BambuImplementation {
@@ -1172,8 +1172,8 @@ export class BambuImplementation {
         const isA1 = model === "a1" || model === "a1mini";
         const rack = model === "h3c";
         const usesH2ProjectFile = isH2 || isP2S || rack;
-        if (rack && (options.useAMS === false || (!options.amsMapping?.length && !options.amsSlots?.length)))
-            throw new Error("H3C printing requires an explicit AMS-3H mapping.");
+        if (rack && !options.amsMapping?.length && !options.amsSlots?.length)
+            throw new Error("H3C printing requires an explicit AMS-3H mapping, or the external spool of a TPU285 hotend.");
         const remoteProjectPath = isH2 || isA1 || rack ? remoteFileName : `cache/${remoteFileName}`;
         const remoteUploadPath = `/${remoteProjectPath}`;
         const projectUrl = rack ? `ftp://${remoteProjectPath}` : usesH2ProjectFile
@@ -1224,7 +1224,7 @@ export class BambuImplementation {
         const externalTrays = dualNozzle ? [254, 255] : [254];
         const validateTrayValue = (v, label) => {
             if (rack) {
-                if (v !== -1 && (typeof v !== "number" || !isH3cTray(v)))
+                if (v !== -1 && (typeof v !== "number" || !isH3cFeed(v)))
                     throw new Error(`${label} values must be in ${describeAmsTrayRange({ ams3h: true })}.`);
                 return;
             }
@@ -1282,8 +1282,9 @@ export class BambuImplementation {
             if (baseMapping[position] === undefined || baseMapping[position] < 0) {
                 throw new Error(`Missing physical filament mapping for project filament ${position}.`);
             }
-            if (options.useAMS === false && !externalTrays.includes(baseMapping[position])) {
-                throw new Error(`External-spool printing requires external spool mapping (${externalTrays.join(" or ")}).`);
+            if (options.useAMS === false && !(rack ? isH3cExternal(baseMapping[position]) : externalTrays.includes(baseMapping[position]))) {
+                throw new Error(rack ? "This H3C plate maps an AMS-3H tray, so it can't be sent with use_ams: false. Leave use_ams out, or map only external spools (247–255)."
+                    : `External-spool printing requires external spool mapping (${externalTrays.join(" or ")}).`);
             }
         }
         const legacyContainer = options.filePath.toLowerCase().endsWith(".gcode.3mf") && !usesH2ProjectFile && !isA1;
@@ -1297,7 +1298,8 @@ export class BambuImplementation {
                 throw new Error("Legacy gcode_file printing requires a single plate_1.gcode. Export only the selected plate or use a .3mf project_file export.");
             }
         }
-        let requirements = { ...inspection, amsMapping: baseMapping, useAMS: options.useAMS !== false };
+        // An H3C plate is always checked against its mapping. use_ams on the wire follows from it.
+        let requirements = { ...inspection, amsMapping: baseMapping, useAMS: rack || options.useAMS !== false };
         options.signal?.throwIfAborted();
         const initialStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
@@ -1329,12 +1331,18 @@ export class BambuImplementation {
             validatePrinterState(confirmedStatus, requirements);
         this.assertPrintPreflight(confirmedStatus, preflight);
         checkStorage(confirmedStatus.raw);
+        const feeds = rack ? h3cFeeds(confirmedStatus.raw, requirements) : undefined;
+        const useAMS = rack ? h3cUseAms(amsMapping, confirmedStatus.raw) : options.useAMS !== false;
+        const wireMapping = amsMapping.map(value => bridgeAmsMappingValue(value, dualNozzle || rack));
+        // Studio warns of the same thing and still sends (SelectMachine.cpp CheckWarningSlotNotLoaded).
+        const manualFeedSlots = [...feeds ?? []].filter(([, feed]) => feed.handFeed).map(([index]) => index);
+        const handFeed = manualFeedSlots.length ? { manualFeedSlots } : {};
+        const handFeedNote = manualFeedSlots.map(index => ` The external spool ${h3cTrayLabel(index)} isn't in its hotend yet, so the printer may pause until you load it.`).join("");
         assertActive();
         options.signal?.throwIfAborted();
         if (storage === "internal") {
             const plateIndex = options.plateIndex ?? 0;
             const checkedName = remoteFileName.replace(/(?:\.gcode)?\.3mf$/i, "");
-            const feeds = h3cFeeds(confirmedStatus.raw, requirements);
             const filaments = inspection.projectFilaments;
             if (!filaments?.length || amsMapping.length !== filaments.length)
                 throw new Error("H3C internal printing requires a complete sliced project filament table.");
@@ -1344,8 +1352,8 @@ export class BambuImplementation {
             const result = await printWithBambuNative({
                 host, serial, token, filePath: options.filePath, projectName: checkedName,
                 presetName: `${checkedName}_plate_${plateIndex + 1}`, remoteName: remoteFileName, plateIndex,
-                bedType: options.bedType ?? inspection.bedType ?? "auto", useAMS: true, externalStorage: false,
-                amsMapping: JSON.stringify(amsMapping), amsMapping2: JSON.stringify(amsMapping2),
+                bedType: options.bedType ?? inspection.bedType ?? "auto", useAMS, externalStorage: false,
+                amsMapping: JSON.stringify(wireMapping), amsMapping2: JSON.stringify(amsMapping2),
                 amsMappingInfo: JSON.stringify(info), nozzlesInfo: "[]",
                 bedLeveling: studio.task_bed_leveling, flowCalibration: studio.task_flow_cali,
                 vibrationCalibration: studio.task_vibration_cali, layerInspect: studio.task_layer_inspect,
@@ -1365,8 +1373,8 @@ export class BambuImplementation {
                 } });
             assertActive();
             this.recordCheckedJob(host, serial, remoteFileName, requirements, resumeFile, false);
-            return { ...result, projectName: checkedName, subtaskName: checkedName, plateIndex, useAMS: true, amsMapping,
-                platePath: inspection.plateInternalPath, md5 };
+            return { ...result, projectName: checkedName, subtaskName: checkedName, plateIndex, useAMS, amsMapping,
+                platePath: inspection.plateInternalPath, md5, ...handFeed, ...(handFeedNote ? { message: `${result.message ?? ""}${handFeedNote}`.trim() } : {}) };
         }
         try {
             await this.ftpUpload(host, token, options.filePath, remoteUploadPath, options.onUploadProgress);
@@ -1438,7 +1446,7 @@ export class BambuImplementation {
                     flow_cali: b(studio.task_flow_cali),
                     vibration_cali: b(studio.task_vibration_cali),
                     layer_inspect: b(studio.task_layer_inspect),
-                    use_ams: options.useAMS !== false,
+                    use_ams: useAMS,
                     cfg: "0",
                     extrude_cali_flag: 0,
                     extrude_cali_manual_mode: studio.extruder_cali_manual_mode,
@@ -1448,7 +1456,7 @@ export class BambuImplementation {
                     project_id: submissionId,
                     subtask_id: submissionId,
                     task_id: submissionId,
-                    ams_mapping: amsMapping.map(value => bridgeAmsMappingValue(value, dualNozzle)),
+                    ams_mapping: wireMapping,
                     ams_mapping2: amsMapping2,
                 },
             };
@@ -1495,10 +1503,11 @@ export class BambuImplementation {
             status: "success",
             calibration,
             dispatch,
-            message: dispatch === "started"
+            message: (dispatch === "started"
                 ? `The printer accepted and started the checked 3MF print: ${options.projectName}`
                 : `Uploaded the checked 3MF and sent the print command for ${options.projectName}; the printer has not reported starting yet. ` +
-                    "Check get_printer_status before assuming it is printing.",
+                    "Check get_printer_status before assuming it is printing.") + handFeedNote,
+            ...handFeed,
             remoteProjectPath,
             plateFile: projectMetadata.plateFileName,
             platePath: projectMetadata.plateInternalPath,

@@ -21,7 +21,7 @@ import { BAMBU_STAGES, BAMBU_STAGES_SOURCE } from "../dist/printers/bambu-stages
 import { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES } from "../dist/safety/hms-messages.js";
 import { HIDDEN_HMS_SOURCE } from "../dist/safety/hidden-hms.js";
 import { validatePrinterState } from "../dist/safety/printer-state.js";
-import { freshH3c } from "./support/h3c.mjs";
+import { externalSpools, freshH3c, TPU75A } from "./support/h3c.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const validator = new AjvJsonSchemaValidator();
@@ -787,6 +787,12 @@ test("H3C progress follows the active dock through a colour change", () => {
   assert.deepEqual(current(8192), {slot: "28", material: "PLA", color: "#000000"});
   assert.equal(current(0xffff), undefined);
   assert.equal(current(8201), undefined);
+  // An external spool is known by its dock, set or not. The slot byte 0xff means none is in.
+  raw.vir_slot = externalSpools({248: TPU75A});
+  assert.deepEqual(current(0xf800), {slot: "248", material: "TPU", color: "#84C4E3"});
+  assert.deepEqual(current(0xff00), {slot: "255"});
+  assert.equal(current(0xf8ff), undefined);
+  assert.equal(current(0xf600), undefined);
 });
 
 test("V2 reports take the active extruder's packed temperature and loaded filament, with the legacy fallback", () => {

@@ -2,6 +2,7 @@ import { PrinterRefusal } from "../refusal.js";
 import { studioDownloadedText } from "../studio-hms-text.js";
 import { h3cFeeds } from "./h3c.js";
 import type { FilamentNozzle } from "../h3c-nozzles.js";
+import type { ProjectFilament } from "../ams-mapping.js";
 import { trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import type { BambuClient } from "bambu-node";
@@ -134,6 +135,8 @@ export interface PrinterStateRequirements {
   /** Selected H3C plate's logical hotend group per filament. Each group binds one AMS-3H dock. */
   filamentNozzleGroups?: number[];
   filamentNozzles?: FilamentNozzle[];
+  /** The sliced file's own filaments. An H3C external spool with the same ID is the 2.85 mm one the plate was checked for. */
+  projectFilaments?: ProjectFilament[];
   /** Material positions with an inspected Studio feed sequence on this H3C plate. */
   rackAutoFeedPositions?: number[];
   amsMapping?: number[];
@@ -514,6 +517,8 @@ export function validatePrinterState(status: any, requirements: PrinterStateRequ
   if (indices.length !== expectedDiameters.length || (!requirements.usedNozzleIndices && nozzles.length !== expectedDiameters.length)) {
     throw new Error("Nozzle selection is missing or ambiguous; specify each used nozzle and verify its reported diameter.");
   }
+  // Only the H3C's own checks verify the 2.85 mm external spool that a TPU285 hotend needs.
+  const rackFlows = rack ? ["tpu285"] : [];
   expectedDiameters.forEach((diameter,position) => {
     const nozzle = nozzles.find(value => value.index === indices[position]);
     if (!Number.isFinite(diameter) || diameter <= 0 || !nozzle || Math.abs(nozzle.diameter - diameter) > 0.0001) throw new Error(`Printer nozzle ${indices[position]} diameter does not match the job (${diameter} mm).`);
@@ -522,7 +527,7 @@ export function validatePrinterState(status: any, requirements: PrinterStateRequ
     if (requirements.nozzleTypes !== undefined && (!["stainlesssteel","hardenedsteel","tungstencarbide","brass"].includes(expectedType) || expectedType !== nozzle.type)) {
       throw new Error(`Printer nozzle ${indices[position]} type is unknown or does not match the job.`);
     }
-    if ((tools || requirements.nozzleFlows !== undefined) && (!["standard","highflow","tpuhighflow","e3dhighflow"].includes(expectedFlow) || expectedFlow !== nozzle.flow)) {
+    if ((tools || requirements.nozzleFlows !== undefined) && (!["standard","highflow","tpuhighflow","e3dhighflow",...rackFlows].includes(expectedFlow) || expectedFlow !== nozzle.flow)) {
       throw new Error(`Printer nozzle ${indices[position]} flow variant is unknown or does not match the job.`);
     }
   });
@@ -533,7 +538,8 @@ export function validatePrinterState(status: any, requirements: PrinterStateRequ
     const positions = requirements.usedFilamentPositions ?? materials.map((_, index) => index);
     // 255 is the right/main nozzle external spool only on dual-nozzle printers.
     const dualNozzle = isDualNozzleModel(model);
-    const maxTray = dualNozzle ? 255 : 254;
+    // It is dock 1's on an H3C, whose feeds are already checked against its docks.
+    const maxTray = dualNozzle || rack ? 255 : 254;
     if (!positions.length) throw new Error("A declared material is required for each used filament or external spool.");
     for (const position of positions) {
       const material = normalizeMaterial(materials[position]);

@@ -1,3 +1,4 @@
+import { isH3cExternal } from "../ams-rack.js";
 import { decodeToolRack } from "../printers/tool-rack.js";
 import { h3cHotendStat } from "../safety/h3c.js";
 import { isDualNozzleModel, MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
@@ -70,7 +71,7 @@ export function designContext(model: string | undefined, observation?: {
     const slot = t.ams_id !== null && t.ams_id >= 128 ? t.ams_id : t.slot;
     const material = bounded(t.tray_type), name = bounded(t.spool_name), label = bounded(t.label);
     const colour = /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(t.tray_color?.trim() ?? "")?.[1]?.toUpperCase();
-    return [{slot, feed:slot >= 254 ? "external" : "ams", ...(label ? {label} : {}),
+    return [{slot, feed:slot >= 254 || (key === "h3c" && isH3cExternal(slot)) ? "external" : "ams", ...(label ? {label} : {}),
       ...(material ? {material} : {}), ...(name && name !== material ? {name} : {}), ...(colour ? {colour:"#"+colour} : {})}];
   }).slice(0,64);
   return {...base, observedAt:new Date(receivedAt).toISOString(), inventory:feed.known ? "reported" : "partial",

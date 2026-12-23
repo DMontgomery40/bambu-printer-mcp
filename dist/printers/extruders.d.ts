@@ -19,7 +19,7 @@ export declare function packedTemperature(value: unknown): {
  * hold a unique entry for that id.
  */
 export declare function activeExtruder(raw: Record<string, any> | undefined): Record<string, any> | undefined;
-/** H3C tray_now can lag behind a tool change. A reported unload also supersedes it. */
+/** The AMS-3H tray or external spool in use. H3C tray_now can lag behind a tool change. A reported unload also supersedes it. */
 export declare function activeRackTray(raw: Record<string, any>): number | undefined;
 /** Active extruder's packed current and target temperature, if reported cleanly. */
 export declare function activeNozzleTemperature(raw: Record<string, any> | undefined): {

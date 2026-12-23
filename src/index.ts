@@ -72,9 +72,10 @@ import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, F
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake, type BlenderAddonHandshake } from "./design-app-setup.js";
 import type { RackDryingOptions } from "./ams-3h.js";
 import { activeRackTray } from "./printers/extruders.js";
-import { AMS_3H, h3cTrayIndex, isH3cTray, rackBits } from "./ams-rack.js";
-import { checkedH3cDock, h3cZoneReady, h3cFeed, h3cDockPrinting } from "./safety/h3c.js";
-import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, matchDocks, nozzleWords, readFilamentNozzles, studioFlow, supportedNozzle, unloadedDock, type DockTool, type FilamentNozzle, type SlicedNozzle } from "./h3c-nozzles.js";
+import { decodeToolRack } from "./printers/tool-rack.js";
+import { AMS_3H, h3cTrayIndex, h3cTrayLabel, isH3cExternal, isH3cFeed, rackBits } from "./ams-rack.js";
+import { checkedH3cDock, externalSpoolIssue, h3cExternalSpool, h3cZoneReady, h3cFeed, h3cDockPrinting, is285Spool } from "./safety/h3c.js";
+import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, matchDocks, nozzleWords, readFilamentNozzles, studioFlow, supportedNozzle, unloadedDock, type FilamentNozzle, type SlicedNozzle } from "./h3c-nozzles.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF, extractBambuTemplateSettings, getCollarCharmRolePolicy, hasBambuProjectSettings, hasSlicerSettingsFile, parse3MF, withExtractedSettingsCleanup } from './3mf_parser.js';
 import type { ThreeMFAmsRequirements } from "./types.js";
@@ -98,7 +99,7 @@ import { DISCOVER_OUTPUT_SCHEMA, discoverBambu } from "./counterpart/discovery.j
 import { SETUP_FIELDS_OUTPUT_SCHEMA, bambuSetupFields, slicerSetup, type SlicerSetup } from "./counterpart/setup.js";
 import { trayIdNumber, trayPresent } from "./counterpart/tray-presence.js";
 import type { IncompleteSpool } from "./counterpart/unavailable-spools.js";
-import { inspectSlicedPlate, readSlicedProject, slicedNozzle } from "./counterpart/sliced-plate.js";
+import { inspectSlicedPlate, readSlicedProject, slicedNozzle, type RackTool } from "./counterpart/sliced-plate.js";
 import { PROPOSE_FILAMENTS_INPUT_PROPERTIES, PROPOSE_FILAMENTS_OUTPUT_SCHEMA, bambuTrayLabel, loadColourNames, proposeFilaments, spoolName, type ColourNames, type ProposalTray } from "./counterpart/filaments.js";
 import { DESIGN_PROMPTS, FDM_CAPABILITY_GUIDANCE, FDM_CAPABILITY_RESOURCE, FDM_CAPABILITY_URI, FDM_FIT_GUIDANCE, FDM_FIT_RESOURCE, FDM_FIT_URI, FDM_SLICING_PROMPT, SERVER_INSTRUCTIONS, slicingGuidance } from "./design-guidance.js";
 import { bambuProgress, offlineProgress } from "./counterpart/progress.js";
@@ -458,7 +459,7 @@ type PrinterFilamentInventory = {
     /** Hardware uncertainty applies even if the plate already supplies slicing settings. */
     hardwareIssue?: string;
     /** The verified tool fixed at an H3C dock, observed in a fresh report. */
-    tool?: DockTool;
+    tool?: RackTool;
     nozzle?: FilamentNozzle;
     profile_candidates: string[];
   }>;
@@ -906,6 +907,18 @@ function externalSpools(status: any, profiles: FilamentProfiles, bambuModel?: st
   const raw = status?.raw ?? status ?? {};
   const virtual: any[] = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
   const dual = isDualNozzleModel(normalizeModel(status?.model) ?? bambuModel);
+  // An H3C reports an external spool for each of its nine docks, and only a TPU285 hotend prints from one. Nothing senses
+  // whether a spool is there, so one without a filament set is listed too: a person has to set it before it can print.
+  if ((normalizeModel(status?.model) ?? bambuModel) === "h3c") {
+    const slots = new Set(decodeToolRack(raw)?.nozzles.flatMap(({ dockTray }) => dockTray !== undefined && isH3cExternal(dockTray) ? [dockTray] : []));
+    return [...slots].flatMap((slot) => {
+      const tray = h3cExternalSpool(raw, slot);
+      if (!tray) return [];
+      const known = [tray.tray_type, tray.tray_info_idx].every(value => typeof value === "string" && value.trim() !== "");
+      return [{ ...trayEntry(profiles, tray, { amsId: slot, trayId: 0, slot, state: known ? 1 : 0, label: h3cTrayLabel(slot) }, bambuModel, nozzleDiameter),
+        loaded: known, present: true }];
+    });
+  }
   // X1C 01.12 can label its only virtual spool 255 even though tray_now and
   // print_3mf both use 254. Never borrow a legacy tray for a missing nozzle.
   if (!dual && virtual.length > 1) return [];
@@ -975,18 +988,21 @@ function normalizePrinterFilamentInventory(
   const emptySlots = trays.filter((tray) => !tray.loaded).length;
   const resolvedProfileSlots = loadedTrays.filter((tray) => tray.resolved_profile_path).length;
 
+  // An H3C has an external spool per dock, so its slot is worth naming. Other printers' only one stays implied.
+  const rackExternal = rack && trayNow !== null && isH3cExternal(trayNow);
+  const currentSlot = trayNow !== null && (rackExternal || (trayNow >= 0 && trayNow < 254)) ? trayNow : null;
+  const currentSource = rackExternal || trayNow === 254 ? "external" : currentSlot !== null ? "ams" : null;
+
   return {
-    current_slot: trayNow !== null && trayNow >= 0 && trayNow < 254 ? trayNow : null,
-    current_source:
-      trayNow === 254 ? "external" : trayNow !== null && trayNow >= 0 && trayNow < 254 ? "ams" : null,
+    current_slot: currentSlot,
+    current_source: currentSource,
     summary: {
       loaded_slots: loadedTrays.length,
       resolved_profile_slots: resolvedProfileSlots,
       unresolved_loaded_slots: loadedTrays.length - resolvedProfileSlots,
       empty_slots: emptySlots,
-      current_slot: trayNow !== null && trayNow >= 0 && trayNow < 254 ? trayNow : null,
-      current_source:
-        trayNow === 254 ? "external" : trayNow !== null && trayNow >= 0 && trayNow < 254 ? "ams" : null,
+      current_slot: currentSlot,
+      current_source: currentSource,
       recommended_slot: recommendedTray?.slot ?? null,
       recommended_reason: recommendedReason,
     },
@@ -2576,7 +2592,7 @@ class BambuPrinterMCPServer {
     }
     if (freshSpools) for (const tray of inventory.trays) tray.present = trayPresent(status.raw?.ams ?? status.ams, tray.ams_id, tray.tray_id);
     // Even an empty external slot can precede the AMS report.
-    if (freshSpools && model !== "h3c") inventory.trays.push(...externalSpools(status, profiles, model, nozzleDiameter));
+    if (freshSpools) inventory.trays.push(...externalSpools(status, profiles, model, nozzleDiameter));
     if (freshSpools && model === "h3c") {
       const raw = status.raw ?? {};
       const diameter = Number(normalizeFilamentNozzleDiameter(nozzleDiameter));
@@ -2584,7 +2600,7 @@ class BambuPrinterMCPServer {
       const expected = flow === "High Flow" ? "highflow" : "standard";
       const tools = reportedTools(raw, model);
       for (const tray of inventory.trays) {
-        if (tray.slot === null || !isH3cTray(tray.slot)) {
+        if (tray.slot === null || !isH3cFeed(tray.slot)) {
           tray.hardwareIssue = "H3C needs a verified AMS-3H dock.";
           continue;
         }
@@ -2600,7 +2616,8 @@ class BambuPrinterMCPServer {
           tray.hardwareIssue = `Cannot verify the nozzle at ${tray.label}. Check its size and flow.`;
           continue;
         }
-        if (!h3cZoneReady(raw, tray.slot)) {
+        const external = isH3cExternal(tray.slot);
+        if (!external && !h3cZoneReady(raw, tray.slot)) {
           tray.hardwareIssue = `The drying zone for ${tray.label} is busy or hasn't reported an idle state. Choose another zone or refresh the spools when drying is done.`;
           continue;
         }
@@ -2611,7 +2628,12 @@ class BambuPrinterMCPServer {
             : `The hotend at ${tray.label} is neither loaded with this spool nor empty and ready to load it. Load this spool into it on the printer, then refresh the spools.`;
           continue;
         }
-        tray.tool = feed === "empty" ? { ...tool, empty: true } : tool;
+        const spool = external ? h3cExternalSpool(raw, tray.slot) : undefined;
+        if (spool && !tray.loaded) {
+          tray.hardwareIssue = externalSpoolIssue(raw, tray.slot);
+          continue;
+        }
+        tray.tool = { ...tool, ...(feed === "empty" ? { empty: true } : {}), ...(spool && is285Spool(spool) ? { spool285: true } : {}) };
         if (perFilamentNozzles) {
           const nozzle = supportedNozzle(tool.diameterMm, tool.flow === "highflow" ? "high_flow" : tool.flow);
           if (!nozzle) {
@@ -3912,12 +3934,12 @@ class BambuPrinterMCPServer {
                 use_ams: { type: "boolean", description: "Whether to use the AMS (default: auto-detect from 3MF)" },
                 ams_mapping: {
                   type: "array",
-                  description: "H3C uses AMS-3H trays 28–36. Project-level AMS mapping array. Position = project filament index, value = absolute AMS tray. Positions the selected plate does not print are sent as -1, as Bambu Studio sends them, whatever is passed there (0-3=AMS 0, 4-7=AMS 1, 8-11=AMS 2, 128+=AMS-HT, 254=external, -1=unused). On dual-nozzle printers (H2D, H2D Pro, H2C, X2D) 254 is the LEFT/deputy nozzle external spool and 255 the RIGHT/main nozzle external spool, matching Bambu Studio's virtual tray ids; the gcode header's filament_map (1=left, 2=right) says which nozzle each filament was sliced for. Prefer ams_slots unless you know the project-level layout.",
+                  description: "H3C uses AMS-3H trays 28–36, and 247–255 for the external spool of a TPU285 hotend (256 minus its dock number, so dock 8 is 248). Project-level AMS mapping array. Position = project filament index, value = absolute AMS tray. Positions the selected plate does not print are sent as -1, as Bambu Studio sends them, whatever is passed there (0-3=AMS 0, 4-7=AMS 1, 8-11=AMS 2, 128+=AMS-HT, 254=external, -1=unused). On dual-nozzle printers (H2D, H2D Pro, H2C, X2D) 254 is the LEFT/deputy nozzle external spool and 255 the RIGHT/main nozzle external spool, matching Bambu Studio's virtual tray ids; the gcode header's filament_map (1=left, 2=right) says which nozzle each filament was sliced for. Prefer ams_slots unless you know the project-level layout.",
                   items: { type: "number" }
                 },
                 ams_slots: {
                   type: "array",
-                  description: "Preferred AMS input: H3C uses AMS-3H trays 28–36. Supply one absolute tray index per USED filament in plate order, e.g. [1] for a single-filament print pulling from AMS 0 slot 1. Use 254 for the external spool (on dual-nozzle printers: 254 = left/deputy nozzle external, 255 = right/main nozzle external). Expanded to project-level ams_mapping automatically from the 3MF's plate_N.json and gcode header.",
+                  description: "Preferred AMS input: H3C uses AMS-3H trays 28–36, and 247–255 for the external spool of a TPU285 hotend (256 minus its dock number, so dock 8 is 248). One job may use both. Supply one absolute tray index per USED filament in plate order, e.g. [1] for a single-filament print pulling from AMS 0 slot 1. Use 254 for the external spool (on dual-nozzle printers: 254 = left/deputy nozzle external, 255 = right/main nozzle external). Expanded to project-level ams_mapping automatically from the 3MF's plate_N.json and gcode header.",
                   items: { type: "number" }
                 },
                 auto_match_ams: {
@@ -5503,7 +5525,10 @@ class BambuPrinterMCPServer {
                   .join(", ")}`;
                 // A dock that can't be used now may hold the missing spool: keep the reason and code the dispatch check gives.
                 const blocked = hotends ? inventory.trays.flatMap((tray) => {
-                  const needs = tray.loaded ? resolved.missing.filter((missing) => missing.tray_info_idx === tray.tray_info_idx) : [];
+                  // An external spool with no filament set can't be matched, and may be the one this plate needs.
+                  const unset = !tray.loaded && tray.slot !== null && isH3cExternal(tray.slot);
+                  const needs = resolved.missing.filter((missing) => unset ? hotends(missing.filament_position).nozzle.flow === "tpu285"
+                    : tray.loaded && missing.tray_info_idx === tray.tray_info_idx);
                   return (needs.length ? tray.hardwareIssue : undefined)
                     ?? needs.map((missing) => unloadedDock(tray.label, tray.tool, hotends(missing.filament_position).nozzle)).find(Boolean) ?? [];
                 }) : [];
@@ -5515,7 +5540,7 @@ class BambuPrinterMCPServer {
               if (hotends) {
                 matchedRack = new Map(resolved.matches.map(match => {
                   const rgb = normalizeRgbColor(match.matched_color);
-                  if (!rgb) throw new Error("The matched AMS-3H spool has no verified colour. Check the loaded spools and choose again.");
+                  if (!rgb) throw new Error(`The matched ${h3cTrayLabel(match.slot)} spool has no verified colour. Check the loaded spools and choose again.`);
                   return [match.slot, { filamentId: match.tray_info_idx, rgb: rgb.toUpperCase() }];
                 }));
               }
@@ -5532,7 +5557,7 @@ class BambuPrinterMCPServer {
             ) {
               const requirements = await analyze3MFAmsRequirements(threeMFPath, plateIndex);
               if (requirements.usedFilamentPositions.length > 0) {
-                if (printModel === "h3c") throw new Error("H3C requires AMS-3H slots 28–36 in ams_slots or ams_mapping, or auto_match_ams: true.");
+                if (printModel === "h3c") throw new Error("H3C requires AMS-3H slots 28–36, or 247–255 for the external spool of a TPU285 hotend, in ams_slots or ams_mapping, or auto_match_ams: true.");
                 throw new Error(
                   `H2 ${printModel.toUpperCase()} pre-sliced jobs with declared filaments require ams_slots, ams_mapping, or auto_match_ams: true. Plate uses project filament positions ${JSON.stringify(requirements.usedFilamentPositions)}; pass one physical tray per used filament, for example ams_slots: [0] for AMS 0 slot 0 or [1] for AMS 0 slot 1.`
                 );
@@ -5745,7 +5770,7 @@ class BambuPrinterMCPServer {
                     receivedAt > Date.now() || Date.now() - receivedAt > 30_000) break;
                 const profiles = filamentProfiles();
                 const {trays} = normalizePrinterFilamentInventory(status, profiles, seen);
-                if (seen !== "h3c") trays.push(...externalSpools(status, profiles, seen));
+                trays.push(...externalSpools(status, profiles, seen));
                 result = designContext(seen, {raw:status.raw, receivedAt, trays}, rackSlicing);
               } catch { /* Offline or slow design read keeps the configured limits and unknown inventory. */ }
               finally { clearTimeout(timer); }
@@ -5765,6 +5790,8 @@ class BambuPrinterMCPServer {
             const inventory = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, normalizedModel,
               String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER), true, profiles, args?.nozzle_volume_type, perTool);
             const incomplete: IncompleteSpool[] = [];
+            const printerModel = inventory.observedModel ?? normalizedModel;
+            const feedOf = (slot: number) => slot >= 254 || (printerModel === "h3c" && isH3cExternal(slot)) ? "external" : "ams";
             const trays: ProposalTray[] = inventory.trays.flatMap(tray => {
               const colour = normalizeRgbColor(tray.tray_color);
               if (tray.slot === null || !tray.label) return [];
@@ -5776,22 +5803,21 @@ class BambuPrinterMCPServer {
                 const name = tray.spool_name || tray.tray_sub_brands;
                 // An unset slot reports a fully transparent placeholder (set_ams_slot's own clear sends FFFFFF00), not a paint.
                 const placeholder = !tray.tray_type && /^#?[0-9a-f]{6}00$/i.test(tray.tray_color ?? "");
-                incomplete.push({ slot, label: tray.label, feed: slot >= 254 ? "external" : "ams", ...(name ? { name } : {}),
+                incomplete.push({ slot, label: tray.label, feed: feedOf(slot), ...(name ? { name } : {}),
                   ...(colour && !placeholder ? { colour: `#${colour.toUpperCase()}` } : {}), ...(tray.tray_type ? { material: tray.tray_type } : {}),
                   ...(tray.tray_info_idx ? { filamentId: tray.tray_info_idx } : {}), ...(tray.hardwareIssue ? { nozzleIssue: tray.hardwareIssue } : {}) });
                 return [];
               }
               const nozzleIssue = tray.hardwareIssue ?? (args?.sliced === true ? undefined : tray.nozzleIssue);
               return [{ slot, label: tray.label, name: tray.spool_name ?? tray.tray_type, colour: `#${colour.toUpperCase()}`,
-                material: tray.tray_type, filamentId: tray.tray_info_idx ?? "", feed: slot >= 254 ? "external" : "ams",
+                material: tray.tray_type, filamentId: tray.tray_info_idx ?? "", feed: feedOf(slot),
                 sliceable: !nozzleIssue && Boolean(tray.resolved_profile_path), ...(nozzleIssue ? {nozzleIssue} : {}),
                 ...(tray.nozzle ? {nozzle:tray.nozzle} : {}),
                 ...(tray.resolved_profile_path ? { profile: tray.resolved_profile_path } : {}) }];
             });
-            const printerModel = inventory.observedModel ?? normalizedModel;
             const slicedPlate = slicedProject && await inspectSlicedPlate(slicedProject, printerModel ?? "",
               new Map(inventory.trays.flatMap(tray => tray.tool && tray.slot !== null ? [[tray.slot, tray.tool] as const] : [])));
-            result = proposeFilaments({ trays, incomplete, ...(slicedPlate ? { slicedPlate } : {}), single: args?.single, printerModel, currentSlot: inventory.current_source === "external" ? 254 : inventory.current_slot ?? undefined, filaments: Array.isArray(args?.filaments) ? args.filaments : [],
+            result = proposeFilaments({ trays, incomplete, ...(slicedPlate ? { slicedPlate } : {}), single: args?.single, printerModel, currentSlot: inventory.current_slot ?? (inventory.current_source === "external" ? 254 : undefined), filaments: Array.isArray(args?.filaments) ? args.filaments : [],
               ...(Array.isArray(args?.painted) ? { painted: args.painted } : {}), ...(Array.isArray(args?.chosen) ? { chosen: args.chosen } : {}),
               sliced: args?.sliced === true, names: profiles.names });
             break;

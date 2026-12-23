@@ -86,6 +86,8 @@ type Match = {
  * One match per filament, in order; undefined where nothing can serve it. Several filaments of one colour may share a
  * spool. With `requireMaterial` (an already-sliced file) only spools of the asked-for material qualify. Automatic matches
  * never mix feeds: the first feed listed (the AMS) is preferred, another feed only when it alone serves every colour.
+ * `mixedFeeds` (an H3C, whose docks each have their own feed) lifts that, but an external spool there is 2.85 mm TPU, so it
+ * is matched only to a part that asks for its material, never by colour alone.
  */
 export declare function matchColours(model: Array<{
     index?: number;
@@ -95,6 +97,7 @@ export declare function matchColours(model: Array<{
     requireMaterial?: boolean;
     distinct?: boolean;
     externalByIndex?: Map<number, number>;
+    mixedFeeds?: boolean;
 }): (Match | undefined)[];
 /** The colour names Bambu Studio itself uses for its filaments (profiles/BBL/filament/filaments_color_codes.json). */
 export type ColourNames = {

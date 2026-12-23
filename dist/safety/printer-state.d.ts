@@ -1,4 +1,5 @@
 import type { FilamentNozzle } from "../h3c-nozzles.js";
+import type { ProjectFilament } from "../ams-mapping.js";
 import type { BambuClient } from "bambu-node";
 export declare const MODEL_IDS: Record<string, string>;
 export declare const SERIAL_MODELS: Record<string, string>;
@@ -16,6 +17,8 @@ export interface PrinterStateRequirements {
     /** Selected H3C plate's logical hotend group per filament. Each group binds one AMS-3H dock. */
     filamentNozzleGroups?: number[];
     filamentNozzles?: FilamentNozzle[];
+    /** The sliced file's own filaments. An H3C external spool with the same ID is the 2.85 mm one the plate was checked for. */
+    projectFilaments?: ProjectFilament[];
     /** Material positions with an inspected Studio feed sequence on this H3C plate. */
     rackAutoFeedPositions?: number[];
     amsMapping?: number[];

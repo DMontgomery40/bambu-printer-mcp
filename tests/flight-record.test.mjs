@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { FlightRecords } from "../dist/counterpart/flight-record.js";
 import { geometryFromGcode } from "../dist/counterpart/print-geometry.js";
+import { externalSpools, TPU75A } from "./support/h3c.mjs";
 const hash = "a".repeat(64);
 function setup(t, options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "flight-test-"));
@@ -540,4 +541,17 @@ test("arc-only extrusion footprints include full-circle and swept cardinal extre
   for (const commands of ["G0 X20 Y10\nG2 X20 Y10 R10 E1","G18\nG0 X20 Y10\nG2 X10 Y20 I-10 J0 E1"]) {
     assert.deepEqual(geometryFromGcode("M83\n; Z_HEIGHT: 0.2\n"+commands),{layers:[]});
   }
+});
+
+test("a record keeps the external spool of every H3C dock", (t) => {
+  const { store } = setup(t);
+  store.begin("p", { ...dispatch, mapping: [-1, 248] });
+  store.observe(
+    "p",
+    report(1, { vir_slot: externalSpools({ 248: TPU75A, 255: TPU75A }) }),
+  );
+  const { record } = store.read("p", { includeEvidence: true });
+  assert.deepEqual(record.dispatch.mapping, [-1, 248]);
+  const text = JSON.stringify(record);
+  for (const id of [247, 248, 255]) assert.match(text, new RegExp(`"id":"${id}"`));
 });
