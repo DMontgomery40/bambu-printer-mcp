@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.1.125] – 2026-12-23
 
 - Slice H3C assemblies and plates with different nozzle sizes (0.2, 0.4, 0.6 and 0.8 mm) and Standard or High Flow tools in the same job, and use the selected dock's size and flow for single STLs and single-spool plates. Match each filament profile to its dock (including inherited flow support), scale Draft and Fine layer heights for the smallest chosen nozzle, verify the selected plate's nozzle tables and flush diameters, and recheck every mapped tool before dispatch.
 - Send checked H3C jobs to internal storage through Bambu Studio’s networking plug-in when the printer reports internal printing and no USB drive, keeping FTPS for a ready drive. Recheck storage, the selected tools and the exact project before dispatch; treat a missing native receipt as uncertain and never repeat a submission automatically.

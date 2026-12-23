@@ -276,8 +276,9 @@ async function writeAssemblies(objects, outPath, application, transforms = plate
 }
 /**
  * Usable plate area per printable Bambu model in bed coordinates (mm), from Bambu Studio 02.09.02.65
- * machine presets (`printable_area`, `printable_height`, `bed_exclude_area`, and dual-extruder overlap
- * of `extruder_printable_area`). Never a thermal or print-safety limit.
+ * machine presets (`printable_area`, `bed_exclude_area`, dual-extruder X/Y overlap of
+ * `extruder_printable_area`, and `printable_height` capped by `MACHINE_LIMITS.height`).
+ * Never a thermal or print-safety limit.
  */
 export const PLATE_AREAS = {
     p1p: { x: 18, y: 0, width: 238, depth: 256, height: 250 },

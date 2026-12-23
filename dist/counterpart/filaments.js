@@ -291,16 +291,22 @@ export function proposeFilaments(input) {
     // On an unsliced H3C plate every logical filament needs its own dock tray.
     const fillerPool = menu.filter(tray => feed === primary ? tray.feed === feed : chosenSlots.has(tray.slot));
     const usedSlots = new Set(mapping.values());
-    for (const painted of input.painted ?? []) {
+    const paintedSlots = [
+        ...(input.painted ?? []).filter(painted => painted.prints !== false),
+        ...(input.painted ?? []).filter(painted => painted.prints === false),
+    ];
+    for (const painted of paintedSlots) {
         if (mapping.has(painted.index))
             continue;
-        const pool = distinct ? fillerPool.filter(tray => !usedSlots.has(tray.slot)) : fillerPool;
+        const distinctPainted = distinct && painted.prints !== false;
+        const pool = distinctPainted ? fillerPool.filter(tray => !usedSlots.has(tray.slot)) : fillerPool;
         const [match] = matchColours([painted], pool, { requireMaterial: sliced });
         if (match) {
             mapping.set(painted.index, match.slot);
-            usedSlots.add(match.slot);
+            if (distinctPainted)
+                usedSlots.add(match.slot);
         }
-        else if (distinct) {
+        else if (distinctPainted) {
             problems.push({ code: "insufficient-spools", index: painted.index, message: "Each colour on this H3C plate needs its own spool with a matching profile. Load more spools or group projects that share a colour in Print Together." });
         }
         else if (sliced && painted.material && painted.prints !== false)

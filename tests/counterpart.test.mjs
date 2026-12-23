@@ -339,7 +339,7 @@ test("Print Together handles nine independent tools and shared groups. An unsafe
   const p1sModel = (await readModel(p1sOut)).model;
   for (const match of p1sModel.matchAll(/<item objectid="\d+" transform="([^"]+)"/g)) {
     const x = Number(match[1].split(" ")[9]);
-    assert.ok(x >= 18 + 6 - 10, `P1S plate keeps clear of 18 mm front-left exclude strip (got x=${x})`);
+    assert.ok(x >= 18 + 6, `P1S plate keeps clear of 18 mm front-left exclude strip plus margin (got x=${x})`);
   }
   await assert.rejects(attempt([item]), /two projects/);
   await assert.rejects(attempt([item,{...item,filament:3}]), /gaps/);
@@ -418,6 +418,18 @@ test("H3C unsliced proposal never reuses an assigned tray for painted slots", as
   });
   assert.equal(shortage.mapping, undefined);
   assert.equal(shortage.problems[0]?.code, "insufficient-spools");
+
+  const unusedPainted = proposeFilaments({
+    trays, printerModel: "h3c",
+    filaments: [{ index: 1, name: "Body", colour: "#000000", material: "PLA" }],
+    painted: [
+      { index: 2, colour: "#FFFFFF", material: "PLA", prints: false },
+      { index: 3, colour: "#FFFFFF", material: "PLA", prints: true },
+    ],
+  });
+  assert.equal(unusedPainted.problems.length, 0);
+  assert.deepEqual(unusedPainted.mapping?.find(row => row.index === 1), { index: 1, slot: 28 });
+  assert.deepEqual(unusedPainted.mapping?.find(row => row.index === 3), { index: 3, slot: 29 });
 });
 
 test("counterpart_make_3mf refuses overwrites, missing directories, bad parts and unknown arguments", async t => {
