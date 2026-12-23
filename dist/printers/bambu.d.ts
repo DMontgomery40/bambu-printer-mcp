@@ -1,7 +1,8 @@
 import { FlightRecords, type PrintGeometry } from "../counterpart/flight-record.js";
 import { CameraStreams, type FrameOptions } from "./camera-stream.js";
+import { type BambuNativeUpdateCallback } from "../bambu-native.js";
 import { type AmsSlotRequest } from "../ams-slot.js";
-import { inspectPrintFile, type PrintFileInspection } from "../safety/print-file.js";
+import { type PrintFileInspection } from "../safety/print-file.js";
 import { type RackDryingOptions } from "../ams-3h.js";
 import { type PrinterStateRequirements } from "../safety/printer-state.js";
 import { BambuClient } from "bambu-node";
@@ -22,6 +23,7 @@ export declare function normalizeMqttSequenceIds<T>(payload: T): T;
 export declare function ftpsRefusalHint(error: unknown, model: string | undefined): string;
 export declare function assertDirectPrintSupported(model: string | undefined, serial?: string): void;
 interface BambuPrintOptionsInternal {
+    onNativeUpdate?: BambuNativeUpdateCallback;
     /** Bytes sent to the printer so far over FTPS, and the file's size (LAN route). */
     onUploadProgress?: (sent: number, total: number) => void;
     signal?: AbortSignal;
@@ -105,11 +107,19 @@ export type CheckedFile = {
 export declare function defaultResumeStateDir(env?: NodeJS.ProcessEnv): string;
 /** What a resume needs to know about a started file (filePath, the inspected snapshot): its bytes, printed plate, limits and used materials. */
 export declare function checkedFile(inspection: PrintFileInspection, filePath: string): Promise<CheckedFile>;
+declare function rackSpools(raw: Record<string, any>, job: PrinterStateRequirements): Map<number, {
+    filamentId: string;
+    rgb?: string;
+}>;
 export type PrintPreflight = {
     finishedJob?: string;
     serial: string;
     model: string;
     notices: string[];
+    rack?: {
+        job: PrinterStateRequirements;
+        spools: ReturnType<typeof rackSpools>;
+    };
 };
 export { cameraFrameParser } from "./camera-wire.js";
 export declare class BambuImplementation {
@@ -141,8 +151,8 @@ export declare class BambuImplementation {
      * Record the current job and notices during preflight so a changed printer state
      * is detected before dispatch.
      */
-    confirmPrintPreflight(serial: string, status: any, inspection: Awaited<ReturnType<typeof inspectPrintFile>>): Promise<PrintPreflight>;
-    /** Stop a print whose confirmed situation changed: a newly finished job, or a hidden HMS notice the preflight did not name. */
+    confirmPrintPreflight(serial: string, status: any, inspection: PrintFileInspection, job?: PrinterStateRequirements): Promise<PrintPreflight>;
+    /** Recheck the finished job, selected rack spools and any hidden HMS notices before upload and dispatch. */
     assertPrintPreflight(status: any, preflight: PrintPreflight): void;
     private getPrinter;
     /**

@@ -463,7 +463,7 @@ const MODEL_LABELS = {
 // Keep these notes in step with docs/SETUP.md and docs/SLICING.md whenever
 // model support changes.
 const MODEL_NOTES = {
-  h3c: 'Direct LAN printing with AMS-3H in Developer Mode. Use hotends with the same diameter and flow.',
+  h3c: 'LAN printing with AMS-3H in Developer Mode. Studio can mix nozzle sizes and Standard or High Flow tools per filament. Internal storage needs the native helper and Studio networking plug-in.',
   x1c: 'Direct LAN printing; optional native printing (connection_mode bambu_native) when the firmware refuses FTPS uploads.',
   x2d: 'Status and slicing; optional native printing on macOS or x86-64 Linux with a locally built helper.',
 };

@@ -12,7 +12,8 @@ import { createHash } from "node:crypto";
 import { tableText } from "../counterpart/progress.js";
 import { PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
 import { controlReply, refusedControlMessage } from "../control-reply.js";
-import { MODEL_IDS, SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, mqttSignatureRequired, readFreshPrinterStatus } from "../safety/printer-state.js";
+import { MODEL_IDS, SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, mqttSignatureRequired, readFreshPrinterStatus, reportedExternalStorageState, internalPrintingSupported } from "../safety/printer-state.js";
+import { assertBambuNativeAvailable, interruptNativeOperations, printWithBambuNative } from "../bambu-native.js";
 import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel, statusOnlyDisplayNameFromSerial, statusOnlyModel } from "../safety/status-only-models.js";
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
@@ -24,10 +25,10 @@ import os from "node:os";
 import { readSafe3mfArchive } from "../safety/archive.js";
 import { inspectPrintFile } from "../safety/print-file.js";
 import { isDualNozzleModel, normalizeModel, validateTemperature } from "../safety/limits.js";
-import { checkedDryingStart, checkRackSlot, idleZone, rackUnit } from "../safety/h3c.js";
+import { checkedDryingStart, checkRackSlot, h3cFeeds, idleZone, rackUnit } from "../safety/h3c.js";
 import { rackDryingCommand, rackZones } from "../ams-3h.js";
 import { AMS_3H, h3cRackSlot, h3cTrayIndex, isH3cTray } from "../ams-rack.js";
-import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, studioAmsMapping } from "../ams-mapping.js";
+import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, studioAmsMapping, studioAmsMappingInfo } from "../ams-mapping.js";
 import { describeHmsKey, finiteNumber, hmsCode, hiddenHmsKeys, hiddenHmsNotices, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements } from "../safety/printer-state.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRemotePath, cancelPendingPrinterOperations } from "../safety/artifact.js";
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
@@ -745,6 +746,39 @@ function reportedJobName(raw) {
         return subtask;
     return typeof raw.gcode_file === "string" ? path.posix.basename(raw.gcode_file.replace(/\\/g, "/").replace(/^\d+:/, "")) || undefined : undefined;
 }
+// H3C exposes its USB drive through FTPS. Studio's internal storage path is a
+// different protocol (PrintJob.cpp, v02.09.02.65). Decide before any upload.
+function h3cPrintStorage(raw) {
+    if (mqttSignatureRequired(raw) === true)
+        throw new PrinterRefusal("printer-not-ready", "H3C authorization control is active. Direct LAN printing requires LAN Only and Developer Mode. No print was sent.");
+    const storage = reportedExternalStorageState(raw);
+    if (storage === undefined) {
+        // Retain FTPS for older reports without storage fields. Never infer eMMC
+        // support or a ready drive if the storage report disappears mid-flight.
+        if (!("sdcard" in raw || "home_flag" in raw || "aux" in raw))
+            return "unreported";
+        throw new PrinterRefusal("printer-not-ready", "Could not read the H3C USB storage state.");
+    }
+    if (storage === "normal")
+        return "usb";
+    if (storage !== "none")
+        throw new PrinterRefusal("printer-not-ready", "H3C USB storage is read-only or abnormal. Check the drive before printing.");
+    if (!internalPrintingSupported(raw))
+        throw new PrinterRefusal("printer-not-ready", "H3C reports no ready USB drive and internal printing could not be verified.");
+    return "internal";
+}
+// The plate can deliberately use a substitute for its project filament. Bind the
+// actual selected trays by value before any confirmation or upload can yield.
+function rackSpools(raw, job) {
+    const spools = new Map();
+    for (const [index, { tray }] of h3cFeeds(raw, job)) {
+        const rgb = typeof tray.tray_color === "string"
+            ? /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(tray.tray_color.trim())?.[1].toUpperCase()
+            : undefined;
+        spools.set(index, { filamentId: tray.tray_info_idx, rgb });
+    }
+    return spools;
+}
 export { cameraFrameParser } from "./camera-wire.js";
 export class BambuImplementation {
     constructor(confirm, options = {}) {
@@ -785,7 +819,8 @@ export class BambuImplementation {
      * Record the current job and notices during preflight so a changed printer state
      * is detected before dispatch.
      */
-    async confirmPrintPreflight(serial, status, inspection) {
+    async confirmPrintPreflight(serial, status, inspection, job = inspection) {
+        const rack = inspection.model === "h3c" ? { job, spools: rackSpools(status.raw, job) } : undefined;
         const finishedJob = this.finishedJobIdentity(status);
         const cleared = this.clearedErrors.get(serial);
         const notices = hiddenHmsNotices(status?.raw, serial, inspection.model);
@@ -799,14 +834,23 @@ export class BambuImplementation {
                 `${notices.length === 1 ? "it does" : "they do"} not block printing.` : "") +
             (unchipped.length ? ` Printer ${unchipped.length === 1 ? `nozzle ${unchipped[0]} reports` : `nozzles ${unchipped.join(" and ")} report`} no identity chip, ` +
                 `so ${unchipped.length === 1 ? "its" : "their"} diameter and type are the printer's configured settings; confirm they match the installed ${unchipped.length === 1 ? "hotend" : "hotends"}.` : ""), !!cleared);
-        return { finishedJob, serial, model: inspection.model, notices };
+        return { finishedJob, serial, model: inspection.model, notices, ...(rack ? { rack } : {}) };
     }
-    /** Stop a print whose confirmed situation changed: a newly finished job, or a hidden HMS notice the preflight did not name. */
+    /** Recheck the finished job, selected rack spools and any hidden HMS notices before upload and dispatch. */
     assertPrintPreflight(status, preflight) {
         const current = this.finishedJobIdentity(status);
         if ((preflight.finishedJob !== undefined && printJobIdentity(status.raw) !== preflight.finishedJob)
             || (current !== undefined && preflight.finishedJob === undefined)) {
             throw new Error("Printer job changed during preflight. Review the current printer status and retry.");
+        }
+        if (preflight.rack) {
+            const fresh = rackSpools(status.raw, preflight.rack.job);
+            for (const [index, expected] of preflight.rack.spools) {
+                const actual = fresh.get(index);
+                if (!actual || actual.filamentId !== expected.filamentId || (expected.rgb !== undefined && actual.rgb !== expected.rgb)) {
+                    throw new Error(`The AMS-3H ${h3cRackSlot(index).slot_id + 1} spool changed or could not be verified. Check the loaded spools and choose again.`);
+                }
+            }
         }
         // An X2D raises its hidden camera notice about 15 seconds after boot, so it
         // can appear after the preflight. Never pass a notice the preflight did not name.
@@ -1255,16 +1299,68 @@ export class BambuImplementation {
             requirements = this.validateLoadedGcodeState(initialStatus, inspection);
         else
             validatePrinterState(initialStatus, requirements);
+        const storage = rack ? h3cPrintStorage(initialStatus.raw) : undefined;
+        if (storage === "internal") {
+            try {
+                assertBambuNativeAvailable();
+            }
+            catch (error) {
+                const reason = error instanceof Error ? error.message : String(error);
+                throw new PrinterRefusal("printer-upload-failed", "This H3C has no USB drive. Internal storage requires Bambu Studio's networking plug-in and the native helper. " + reason);
+            }
+        }
+        const checkStorage = (raw) => {
+            if (storage && h3cPrintStorage(raw) !== storage)
+                throw new PrinterRefusal("printer-not-ready", "H3C storage changed during preflight. Check the printer and start again.");
+        };
         options.signal?.throwIfAborted();
-        const preflight = await this.confirmPrintPreflight(serial, initialStatus, inspection);
+        const preflight = await this.confirmPrintPreflight(serial, initialStatus, inspection, requirements);
         const confirmedStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
             requirements = this.validateLoadedGcodeState(confirmedStatus, inspection);
         else
             validatePrinterState(confirmedStatus, requirements);
         this.assertPrintPreflight(confirmedStatus, preflight);
+        checkStorage(confirmedStatus.raw);
         assertActive();
         options.signal?.throwIfAborted();
+        if (storage === "internal") {
+            const plateIndex = options.plateIndex ?? 0;
+            const checkedName = remoteFileName.replace(/(?:\.gcode)?\.3mf$/i, "");
+            const feeds = h3cFeeds(confirmedStatus.raw, requirements);
+            const filaments = inspection.projectFilaments;
+            if (!filaments?.length || amsMapping.length !== filaments.length)
+                throw new Error("H3C internal printing requires a complete sliced project filament table.");
+            const info = studioAmsMappingInfo(filaments, amsMapping, index => feeds.get(index)?.tray.tray_color);
+            // The Studio plug-in owns the transfer and project_file submission.
+            // There is no FTPS retry, including after an uncertain helper result.
+            const result = await printWithBambuNative({
+                host, serial, token, filePath: options.filePath, projectName: checkedName,
+                presetName: `${checkedName}_plate_${plateIndex + 1}`, remoteName: remoteFileName, plateIndex,
+                bedType: options.bedType ?? inspection.bedType ?? "auto", useAMS: true, externalStorage: false,
+                amsMapping: JSON.stringify(amsMapping), amsMapping2: JSON.stringify(amsMapping2),
+                amsMappingInfo: JSON.stringify(info), nozzlesInfo: "[]",
+                bedLeveling: studio.task_bed_leveling, flowCalibration: studio.task_flow_cali,
+                vibrationCalibration: studio.task_vibration_cali, layerInspect: studio.task_layer_inspect,
+                autoBedLeveling: studio.auto_bed_leveling, autoFlowCali: studio.auto_flow_cali,
+                autoOffsetCali: studio.auto_offset_cali, extruderCaliManualMode: studio.extruder_cali_manual_mode,
+                timelapse: options.timelapse,
+            }, options.onNativeUpdate, { signal: options.signal, assertActive, beforeDispatch: async () => {
+                    assertActive();
+                    const dispatchStatus = await this.getSafetyStatus(host, serial, token);
+                    validatePrinterState(dispatchStatus, requirements);
+                    this.assertPrintPreflight(dispatchStatus, preflight);
+                    checkStorage(dispatchStatus.raw);
+                    assertActive();
+                    options.signal?.throwIfAborted();
+                    this.recordFlightDispatch(host, serial, remoteFileName, requirements, resumeFile);
+                    markPrintCommandSent();
+                } });
+            assertActive();
+            this.recordCheckedJob(host, serial, remoteFileName, requirements, resumeFile, false);
+            return { ...result, projectName: checkedName, subtaskName: checkedName, plateIndex, useAMS: true, amsMapping,
+                platePath: inspection.plateInternalPath, md5 };
+        }
         try {
             await this.ftpUpload(host, token, options.filePath, remoteUploadPath, options.onUploadProgress);
         }
@@ -1280,6 +1376,7 @@ export class BambuImplementation {
         else
             validatePrinterState(dispatchStatus, requirements);
         this.assertPrintPreflight(dispatchStatus, preflight);
+        checkStorage(dispatchStatus.raw);
         const printer = await this.getPrinter(host, serial, token);
         assertActive();
         options.signal?.throwIfAborted();
@@ -1407,6 +1504,10 @@ export class BambuImplementation {
     async cancelJob(host, serial, token, dispatch) {
         cancelPendingPrinterOperations(host, serial);
         this.checkedJobs.delete(`${host}\n${serial}`);
+        // H3C controls still go over MQTT. An authorized internal transfer must
+        // have exited before the stop, or its later project_file could undo it.
+        if (SERIAL_MODELS[serial.trim().toUpperCase().slice(0, 3)] === "H3C")
+            await interruptNativeOperations(serial);
         const printer = dispatch ? undefined : await this.getPrinter(host, serial, token);
         try {
             if (dispatch)
@@ -1821,6 +1922,8 @@ export class BambuImplementation {
         };
         if (targetTemperature === 0) {
             cancelPendingPrinterOperations(host, serial);
+            if (SERIAL_MODELS[serial.trim().toUpperCase().slice(0, 3)] === "H3C")
+                await interruptNativeOperations(serial);
             return send(() => undefined);
         }
         return withPrinterOperation(host, serial, send);
@@ -1922,6 +2025,7 @@ export class BambuImplementation {
         if (!start) {
             // Heater-off must bypass pending uploads and invalidate queued starts.
             cancelPendingPrinterOperations(host, serial);
+            await interruptNativeOperations(serial);
             return send(() => undefined);
         }
         return withPrinterOperation(host, serial, send);

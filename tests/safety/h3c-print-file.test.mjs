@@ -7,7 +7,7 @@ import JSZip from 'jszip';
 import { inspectPrintFile } from '../../dist/safety/print-file.js';
 import { trackedMkdtemp } from '../support/temp.mjs';
 
-import { header, startup, job } from '../support/h3c.mjs';
+import { header, startup, job, mixedJob, mixedProject } from '../support/h3c.mjs';
 
 async function inspect(text, project, model='h3c') {
   const dir=await trackedMkdtemp(path.join(os.tmpdir(),'bambu-h3c-'));
@@ -39,13 +39,32 @@ test('H3C binds hotend groups and variant temperatures to the selected plate, no
   assert.deepEqual(result.usedFilamentPositions,[0,1]);
   assert.deepEqual(result.filamentNozzleIndices,[0,0]);
   assert.deepEqual(result.filamentNozzleGroups,[1,0]);
+  assert.deepEqual(result.rackAutoFeedPositions,[0,1]);
   assert.equal(result.maxNozzleTemperature,240);
   assert.equal(result.maxBedTemperature,55);
   await assert.rejects(inspect(job.replace('220,220','230,220'),project),/contradict/i);
   await assert.rejects(inspect(job.replace('filament_nozzle_map = 1,0',''),project),/map/i);
 });
 
-test('H3C rejects incomplete, mixed and conflicting rack declarations',async()=>{
+test('H3C auto-feed requires matched selections in a sliced project starting in the machine block', async () => {
+  assert.equal((await inspect(job)).rackAutoFeedPositions, undefined);
+  for (const edit of [
+    job.replace('M620 S0A','M620 S0'), job.replace('M621 S0A','M621 S0'),
+    job.replace('M620 S0A','M620 S1A'), job.replace('M621 S0A','M621 S1A'),
+    job.replace('\nT0\n','\nT1\n'), job.replace('\nT0\n','\n'), job.replace('\nT0\n','\nT0\nT0\n'),
+  ]) {
+    assert.equal((await inspect(edit, {})).rackAutoFeedPositions, undefined);
+  }
+  assert.deepEqual((await inspect(job.replace('M621 S1A','M621 S0A'), {})).rackAutoFeedPositions, [0]);
+  for (const earlier of ['T1\nG1 X30 Y30 E9', 'M620 S1A\nT1\nM621 S0A', 'M620 S1A\nT1', 'M621 S1A']) {
+    const before = job.replace('M104 I1', earlier + '\nM104 I1');
+    assert.deepEqual((await inspect(before, {})).rackAutoFeedPositions, [0], earlier);
+  }
+  assert.equal((await inspect(job.replace('M620 S0A','T0\nM620 S0A'), {})).rackAutoFeedPositions, undefined);
+  assert.deepEqual((await inspect(job + 'M620 S1A\nT1\nM621 S1A\n', {})).rackAutoFeedPositions, [0,1]);
+});
+
+test('H3C rejects incomplete and conflicting rack declarations',async()=>{
   for(const [from,to] of [
     ['filament_nozzle_map = 1,0','filament_nozzle_map = 1'],
     ['filament_nozzle_map = 1,0','filament_nozzle_map = 1,9'],
@@ -63,6 +82,44 @@ test('H3C rejects incomplete, mixed and conflicting rack declarations',async()=>
     {extruder_nozzle_diameter:[...Array(8).fill('0.4'),'0.6']},
     {extruder_nozzle_volume_type:[...Array(8).fill('Standard'),'High Flow']},
   ]) await assert.rejects(inspect(job,project),/uniform/i);
+});
+
+test('H3C verifies a mixed rack, outgoing and incoming flush diameters and every heater ceiling',async()=>{
+  const result = await inspect(mixedJob,mixedProject);
+  assert.deepEqual(result.filamentNozzles,[{diameter:0.4,flow:'standard'},{diameter:0.6,flow:'high_flow'}]);
+  assert.deepEqual(result.nozzleDiameters,[0.4]);
+  for (const [from,to] of [
+    ['L0 H0.4','L0 H0.6'], ['L0 H0.6','L0 H0.4'], ['L0 H0.6','L0'],
+    ['L0 H0.6 T240','L0 H0.6 T360'], ['L0 H0.6 T240 P220','L0 H0.6 T240 P270'],
+    ['M104 I1 S220','M104 I1 S261'], ['filament_volume_map = 0,1','filament_volume_map = 0,0'],
+    ['Direct Drive High Flow','Direct Drive Standard'], ['filament_diameter_map = 0.4;0.6','filament_diameter_map = 0.6;0.4'],
+    ['nozzle_volume_type = Standard','nozzle_volume_type = Unknown'],
+    ['extruder_nozzle_count = 2','extruder_nozzle_count = 1'], ['filament_nozzle_map = 0,1','filament_nozzle_map = 0,0'],
+  ]) {
+    assert.ok(mixedJob.includes(from),from);
+    await assert.rejects(inspect(mixedJob.replace(from,to),mixedProject),/Print safety/,to);
+  }
+  for (const change of [
+    {filament_nozzle_map:['0']}, {extruder_nozzle_volume_type:['High Flow','Standard']},
+    {extruder_nozzle_diameter:['0.6','0.4']}, {multi_nozzle_diameter_mode:undefined},
+    {filament_diameter_map:['0.4','0.4']}, {filament_volume_map:['0','0']}, {extruder_nozzle_slot:['8','0']},
+  ]) await assert.rejects(inspect(mixedJob,{...mixedProject,...change}),/H3C/);
+  await assert.rejects(inspect(mixedJob),/H3C/);
+  await assert.rejects(inspect(mixedJob.replaceAll('0.6','0.2'),{
+    ...mixedProject,filament_diameter_map:['0.4','0.2'],extruder_nozzle_diameter:['0.4','0.2']}),/unsupported H3C diameter/);
+});
+
+test('H3C accepts an empty selected diameter list only for a uniform size with a complete flow map',async()=>{
+  const project = {...mixedProject, multi_nozzle_diameter_mode:undefined, extruder_nozzle_diameter:['0.4','0.4'],
+    filament_diameter_map:['0.4','0.4']};
+  const text = mixedJob.replace('; multi_nozzle_diameter_mode = 1\n','')
+    .replace('filament_diameter_map = 0.4;0.6','filament_diameter_map = ;')
+    .replace('extruder_nozzle_diameter = 0.4,0.6','extruder_nozzle_diameter = 0.4,0.4')
+    .replace('L0 H0.6','L0 H0.4');
+  assert.deepEqual((await inspect(text,project)).filamentNozzles,
+    [{diameter:0.4,flow:'standard'},{diameter:0.4,flow:'high_flow'}]);
+  await assert.rejects(inspect(text.replace('filament_diameter_map = ;','filament_diameter_map = ;0.4'),project),/diameter map/);
+  await assert.rejects(inspect(text,{...project,filament_volume_map:['0','0']}),/filament_volume_map/);
 });
 
 test('H3C setup, probing and hotend changes retain independent heater and filament checks',async()=>{

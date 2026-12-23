@@ -1,3 +1,4 @@
+import { type FilamentNozzle } from "../h3c-nozzles.js";
 import * as THREE from 'three';
 import { EventEmitter } from 'events';
 import { type ProcessOverrides } from '../slicer/process-overrides.js';
@@ -43,6 +44,7 @@ export interface BambuSliceOptions {
     bedType?: string;
     nozzleType?: string;
     nozzleVolumeType?: 'Standard' | 'High Flow';
+    filamentNozzles?: FilamentNozzle[];
     enableTimelapse?: boolean;
     allowMixTemp?: boolean;
     scale?: number;

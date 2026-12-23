@@ -1,12 +1,15 @@
 import { rackZones, remoteDrying } from "../ams-3h.js";
-import { AMS_3H, h3cRackSlot, isH3cTray } from "../ams-rack.js";
+import { AMS_3H, h3cRackSlot, isH3cTray, rackBits } from "../ams-rack.js";
+import { readFilamentNozzles } from "../h3c-nozzles.js";
+import { PrinterRefusal } from "../refusal.js";
 function flag(value, bit) {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && (value & (1 << bit)) !== 0;
 }
 function hexBits(value) {
-    if (typeof value !== "string" || !/^[0-9a-f]{1,16}$/i.test(value))
+    const bits = rackBits(value);
+    if (bits === undefined)
         throw new Error("H3C AMS bit field is missing or malformed.");
-    return BigInt("0x" + value);
+    return bits;
 }
 function byId(entries, id) {
     const matches = Array.isArray(entries) ? entries.filter(item => item?.id === id || item?.id === String(id)) : [];
@@ -23,7 +26,7 @@ export function h3cFeeds(raw, job) {
         throw new Error("H3C requires a sliced project with explicit AMS-3H filament mappings.");
     }
     if (job.nozzleDiameters.length !== 1 || job.usedNozzleIndices || job.nozzleFlows?.length !== 1) {
-        throw new Error("H3C requires a single inspected nozzle diameter and flow for the selected AMS-3H docks.");
+        throw new Error("H3C requires a single inspected nozzle diameter and flow for the primary extruder.");
     }
     checkRackController(raw, job.requireIdle !== false);
     const holder = raw.device?.holder;
@@ -32,14 +35,21 @@ export function h3cFeeds(raw, job) {
         throw new Error("H3C needs an idle, calibrated type A tool rack.");
     }
     const rack = raw.device?.nozzle;
-    // DevNozzleSystem::IsIdle reads the low four bits of state while hotend data is refreshing.
-    if (!rack || !Number.isSafeInteger(rack.state) || rack.state < 0 || (rack.state & 15) !== 0) {
+    // Studio checks both IsIdle (low nibble) and the number of pending reads (next nibble).
+    if (!rack || !Number.isSafeInteger(rack.state) || rack.state < 0 || (rack.state & 0xff) !== 0) {
         throw new Error("H3C nozzle status is missing, invalid or refreshing.");
+    }
+    if (Array.isArray(rack.info) && rack.info.some((tool) => Number.isInteger(tool?.addr_id) && tool.addr_id >= 0 && tool.addr_id < 9 && flag(rack.hc, tool.addr_id) &&
+        (!Number.isInteger(tool.id) || tool.id < 0 || tool.id >= 32 || !flag(rack.exist, tool.id)))) {
+        throw new Error("H3C nozzle is missing from the tool rack or extruder.");
     }
     const ams = rackUnit(raw);
     const zones = rackZones(ams);
     const trayBits = hexBits(raw.ams.tray_exist_bits);
     const feeds = new Map();
+    const tools = job.filamentNozzles && readFilamentNozzles(job.filamentNozzles);
+    if (tools && tools.length !== job.materials.length)
+        throw new Error("Incomplete H3C nozzle mapping.");
     const groups = new Map();
     for (const position of job.usedFilamentPositions ?? job.materials.map((_, i) => i)) {
         const trayIndex = job.amsMapping[position];
@@ -55,36 +65,55 @@ export function h3cFeeds(raw, job) {
         if (!zone || !idleZone(zone))
             throw new Error("Selected AMS-3H tray has a busy or unknown drying zone.");
         groups.set(group, trayIndex);
-        if (!feeds.has(trayIndex))
-            feeds.set(trayIndex, checkedFeed(trayIndex, trayBits, ams, rack, holder));
+        const autoFeed = job.requireIdle !== false && job.rackAutoFeedPositions?.includes(position) === true;
+        const prior = feeds.get(trayIndex);
+        if (tools && prior && (tools[prior.position].diameter !== tools[position].diameter || tools[prior.position].flow !== tools[position].flow))
+            throw new Error("An H3C hotend group cannot use different diameters or flows.");
+        feeds.set(trayIndex, checkedFeed(trayIndex, trayBits, ams, raw, autoFeed, position));
     }
     return feeds;
 }
-function checkedFeed(trayIndex, trayBits, ams, rack, holder) {
-    const { ams_id, slot_id } = h3cRackSlot(trayIndex);
-    if (!(trayBits & (1n << BigInt(trayIndex))))
-        throw new Error(`H3C AMS-3H tray ${trayIndex} is empty.`);
-    const tray = byId(ams.tray, slot_id);
+/** A spool may be visible even if its dock cannot be used. Check the same hardware before selection and dispatch. */
+export function checkedH3cDock(raw, trayIndex) {
+    const { nozzle: rack, holder } = raw.device ?? {};
+    const { slot_id } = h3cRackSlot(trayIndex);
     const index = 16 + slot_id;
-    const entries = Array.isArray(rack.info) ? rack.info : [];
+    const entries = Array.isArray(rack?.info) ? rack.info : [];
     const selected = entries.filter(item => item?.addr_id === slot_id);
     const nozzle = selected[0];
     // A picked nozzle moves to id 0 but retains its dock address. The existence bit follows its id.
     if (selected.length !== 1 || (nozzle.id !== index && nozzle.id !== 0) ||
         entries.filter(item => item?.id === nozzle.id || item?.snow === nozzle.snow).length !== 1 ||
-        !flag(rack.exist, nozzle.id) || !flag(rack.hc, slot_id) || !flag(holder.info2, 5 + slot_id)) {
-        throw new Error(`H3C nozzle at dock ${slot_id} is missing, ambiguous or uncalibrated.`);
+        !flag(rack.exist, nozzle.id) || !flag(rack.hc, slot_id) || !flag(holder?.info2, 5 + slot_id)) {
+        throw new PrinterRefusal("printer-not-ready", `H3C nozzle at AMS-3H dock ${slot_id + 1} is missing, ambiguous or uncalibrated.`);
     }
     // stat bits 0–2 must be reliable and normal. Bits 5 and 6–8 indicate filament and engagement.
     const stat = nozzle.stat;
     if (!Number.isInteger(stat) || stat < 0 || stat > 0x1ff || (stat & 7) !== 0 ||
         typeof nozzle.sn !== "string" || !nozzle.sn.trim() || nozzle.sn.trim().toUpperCase() === "N/A") {
-        throw new Error(`H3C nozzle ${index} has unreliable, unknown or abnormal hardware information.`);
+        throw new PrinterRefusal("printer-not-ready", `H3C nozzle at AMS-3H dock ${slot_id + 1} is unverified. Re-read that hotend in Bambu Studio, then refresh the spools.`);
     }
-    if ((stat & 32) === 0 || (stat >> 6) !== 2 || nozzle.snow !== ((ams_id << 8) | slot_id)) {
-        throw new Error(`H3C nozzle ${index} must report an engaged filament from AMS-3H tray ${trayIndex}.`);
+    return { nozzle, entries, index, slot_id };
+}
+function checkedFeed(trayIndex, trayBits, ams, raw, autoFeed, position) {
+    if (!(trayBits & (1n << BigInt(trayIndex))))
+        throw new Error(`H3C AMS-3H tray ${trayIndex} is empty.`);
+    const { nozzle, entries, index, slot_id } = checkedH3cDock(raw, trayIndex);
+    const tray = byId(ams.tray, slot_id);
+    const stat = nozzle.stat;
+    const source = (AMS_3H << 8) | slot_id;
+    const engaged = (stat & 32) !== 0 && (stat >> 6) === 2 && nozzle.snow === source;
+    // Studio 2.9.2 DevMapping::QuerySlotFeedBlock permits the motorized AMS-3H
+    // to load an empty inlet. On 01.01.03.00 the empty slot byte is FF and the
+    // upper byte is 255 - addr_id. A partially loaded tool is neither state.
+    if (!engaged && !(autoFeed && stat === 0 && nozzle.base_type === 0 && /^HS(00|01|05)$/.test(nozzle.type) &&
+        nozzle.fila_id === "" && nozzle.snow === (((255 - slot_id) << 8) | 255) &&
+        !entries.some(item => item?.snow === source) && raw.ams_status === 0 && tray.print_status === 0 &&
+        [1.75, "1.75"].includes(tray.tray_diameter) && hexBits(raw.ams.tray_reading_bits) === 0n &&
+        (hexBits(raw.ams.tray_read_done_bits) & (1n << BigInt(trayIndex))) !== 0n)) {
+        throw new Error(`H3C nozzle ${index} must be engaged with AMS-3H tray ${trayIndex} or verified ready to load it.`);
     }
-    if (typeof nozzle.fila_id !== "string" || !nozzle.fila_id.trim() || nozzle.fila_id !== tray.tray_info_idx ||
+    if (typeof tray.tray_info_idx !== "string" || !tray.tray_info_idx.trim() || (engaged && nozzle.fila_id !== tray.tray_info_idx) ||
         typeof tray.tray_type !== "string" || !tray.tray_type.trim()) {
         throw new Error(`H3C nozzle ${index} and tray ${trayIndex} report missing or different filaments.`);
     }
@@ -93,7 +122,7 @@ function checkedFeed(trayIndex, trayBits, ams, rack, holder) {
     if (!Number.isFinite(diameter) || diameter <= 0 || typeof nozzle.type !== "string" || !/^H[SAHEXUB](00|01|05)$/.test(nozzle.type)) {
         throw new Error(`H3C nozzle ${index} diameter or hotend type is unknown.`);
     }
-    return { index, diameter, type: nozzle.type, tray };
+    return { position, index, diameter, type: nozzle.type, tray };
 }
 /** The same live unit and presence bits gate printing, slot edits and drying. */
 export function rackUnit(raw) {

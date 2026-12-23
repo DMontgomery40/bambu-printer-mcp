@@ -28,6 +28,7 @@ export const TOOL_ANNOTATIONS = {
     counterpart_print_assess: hints(false, false, true, false),
     counterpart_discover_printers: READ_OUTSIDE, // listens for the printers' own SSDP announcements
     counterpart_propose_filaments: READ_OUTSIDE, // reads the live AMS inventory
+    counterpart_design_context: READ_OUTSIDE, // optional live tool and spool inventory
     // connect: true starts the bridge agent, which writes its configuration and device identity and can replace certificates.
     bambu_network_bridge_status: hints(false, true, true, true),
     camera_frame: READ_OUTSIDE,

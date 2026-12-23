@@ -1,10 +1,10 @@
 {
   "name": "bambu-printer-mcp",
-  "version": "1.1.124",
+  "version": "1.1.125",
   "description": "MCP server for Bambu Lab 3D printers with STL manipulation, slicing, and print management",
   "counterpart": {
     "contract": "counterpart/1",
-    "notes": "Decodes read-only Bambu Lab P3C seven-nozzle, B-type rack, and AMS-B status telemetry through toolRack while keeping P3C status-only.",
+    "notes": "Adds H3C mixed nozzle sizes and Standard/High Flow slicing, internal-storage LAN printing, Print Together multi-project 3MF plate layout, counterpart_design_context, unverified-nozzle dock diagnostics, and macOS build123d disk-renumber recovery.",
     "autoUpdate": true
   },
   "main": "dist/index.js",

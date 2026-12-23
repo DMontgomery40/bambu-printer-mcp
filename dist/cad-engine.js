@@ -233,18 +233,16 @@ export class CadEngine {
         }), { mode: 0o600 });
     }
     /**
-     * Re-verifies without installing when only the engine's own sources changed since the last proof (#609): the
-     * marker matches this platform, build123d and data device, its engine fingerprint differs, and the installed
-     * runtime still matches requirements.lock exactly with the same interpreter. Anything else, including a changed
-     * lock, still needs cad_setup with install: true. A failed re-verification is reported, not retried, until the
-     * engine changes again or setup runs.
+     * An engine update or a changed macOS device number can invalidate a proof even with the same installed
+     * interpreter and packages. Recheck the storage and the confined round trip before trusting the new marker.
+     * A changed lock or interpreter still needs cad_setup with install: true.
      */
     async ensureReady(signal, deadline) {
         const status = await this.status();
         if (status.ready || !status.configured)
             return status;
         const fingerprint = await this.fingerprint();
-        if (!(await this.onlyEngineChanged(fingerprint)))
+        if (!(await this.canReverify(fingerprint)))
             return status;
         if (this.reverifyFailure?.fingerprint === fingerprint)
             return { ...status, error: this.reverifyFailure.error };
@@ -252,7 +250,7 @@ export class CadEngine {
         // A cad_run or cad_check_fit passes its own deadline: the re-check, its waiting included, stays inside timeout_ms.
         const outOfTime = {
             ...status,
-            error: "The automatic re-check after this MCP's update did not finish within this call's timeout_ms; the next call runs it again.",
+            error: "The automatic CAD re-check did not finish within this call's timeout_ms. The next call runs it again.",
         };
         if (deadline !== undefined && deadline - started < 1)
             return outOfTime;
@@ -261,7 +259,10 @@ export class CadEngine {
         const recheck = () => this.exclusive(async () => {
             if ((await this.status()).ready)
                 return;
+            if (!(await this.canReverify(fingerprint)))
+                return;
             const env = this.environment(this.dataDir);
+            await this.requireSupportedStorage(env, bounded);
             await fs.mkdir(env.TMPDIR, { recursive: true });
             const previous = await fs
                 .readFile(path.join(this.dataDir, "ready.json"), "utf8")
@@ -305,7 +306,7 @@ export class CadEngine {
             const reason = e instanceof Error ? e.message : String(e);
             this.reverifyFailure = {
                 fingerprint,
-                error: `The automatic re-check after this MCP's update failed (${reason.slice(0, 300)}). Run cad_setup with install: true.`,
+                error: `The automatic re-check of the CAD runtime failed (${reason.slice(0, 300)}). Run cad_setup with install: true.`,
             };
             return { ...(await this.status()), error: this.reverifyFailure.error };
         }
@@ -313,18 +314,24 @@ export class CadEngine {
         return after.ready
             ? {
                 ...after,
-                reverified: `Re-checked automatically after an update to the engine (${Math.round((performance.now() - started) / 1000)} s): the installed runtime was unchanged; confined import, build, STL and STEP round trip passed.`,
+                reverified: `The installed runtime was unchanged. Confined import, build, STL and STEP checks passed in ${Math.round((performance.now() - started) / 1000)} s.`,
             }
             : after;
     }
-    async onlyEngineChanged(fingerprint) {
+    async canReverify(fingerprint) {
         try {
             const marker = JSON.parse(await fs.readFile(path.join(this.dataDir, "ready.json"), "utf8"));
             if (marker.build123d !== BUILD123D ||
                 marker.platform !== this.system.platform ||
-                marker.dataDevice !== (await fs.stat(this.dataDir)).dev ||
-                typeof marker.fingerprint !== "string" ||
-                marker.fingerprint === fingerprint)
+                !Number.isSafeInteger(marker.dataDevice) ||
+                typeof marker.fingerprint !== "string")
+                return false;
+            const deviceChanged = marker.dataDevice !== (await fs.stat(this.dataDir)).dev;
+            if (!deviceChanged && marker.fingerprint === fingerprint)
+                return false;
+            // macOS can renumber a mounted volume. Only a marker with a complete runtime identity
+            // can qualify across devices, and the current volume must pass setup's checks before execution.
+            if (deviceChanged && (this.system.platform !== "darwin" || marker.runtime?.matchesLock !== true))
                 return false;
             const runtime = await this.runtimeIdentity();
             if (!runtime.matchesLock)

@@ -415,7 +415,7 @@ test('H3C identity still rejects contradictions with H2C, P1S and other serials'
   }
   assert.throws(() => check(fresh({model_id:'N10-V2'})),/model|identity/i,'a subseries label is not substituted for the published model_id');
 });
-test('H3C has independent limits without dual-nozzle, model-alias or cancellation fallbacks', async () => {
+test('H3C has independent limits without dual-nozzle or model-alias fallbacks', async () => {
   const limits = await import('../../dist/safety/limits.js');
   const statusOnly = await import('../../dist/safety/status-only-models.js');
   assert.equal(limits.normalizeModel('h3c'),'h3c');
@@ -424,7 +424,7 @@ test('H3C has independent limits without dual-nozzle, model-alias or cancellatio
   assert.equal(limits.DUAL_NOZZLE_MODELS.has('h3c'),false);
   assert.equal(limits.isDualNozzleModel('h3c'),false);
   assert.equal(Object.hasOwn(limits.ACCEPTED_FILE_MODELS,'h3c'),false);
-  assert.equal(safety.CANCELLED_JOB_MODELS.has('h3c'),false);
+  assert.equal(safety.CANCELLED_JOB_MODELS.has('h3c'),true);
   assert.equal(safety.MODEL_IDS.N10,'H3C');
   assert.equal(safety.SERIAL_MODELS['32X'],'H3C');
   for (const component of ['nozzle','bed','chamber']) {

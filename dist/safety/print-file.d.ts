@@ -1,3 +1,4 @@
+import { type FilamentNozzle } from '../h3c-nozzles.js';
 import { type ProjectFilament } from "../ams-mapping.js";
 export interface PrintFileInspection {
     model: string;
@@ -17,6 +18,10 @@ export interface PrintFileInspection {
     filamentNozzleIndices?: number[];
     /** H3C plate-local hotend groups, independent of its single extruder and physical rack addresses. */
     filamentNozzleGroups?: number[];
+    /** H3C hotends in project filament order, independent of the primary machine preset. */
+    filamentNozzles?: FilamentNozzle[];
+    /** Verified AMS selections in this H3C project, starting with its initial tool. */
+    rackAutoFeedPositions?: number[];
     /** Every project filament as project_settings.config declares it, for PrintParams.ams_mapping_info. */
     projectFilaments?: ProjectFilament[];
 }

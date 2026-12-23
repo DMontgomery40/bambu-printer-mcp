@@ -29,6 +29,21 @@ export function freshH3c() {
   };
 }
 
+// Parked dock 5 before the H3C's single-dock read. A successful read clears bit 0.
+export function unverifiedPetg() {
+  const status = freshH3c();
+  const {raw} = status;
+  const rack = raw.device.nozzle;
+  Object.assign(rack.info[1], {id: 20, addr_id: 4, base_type: 0, stat: 1, snow: 0xfbff, fila_id: ''});
+  rack.exist = (rack.exist & ~(1 << 17)) | (1 << 20);
+  rack.hc = (rack.hc & ~2) | (1 << 4);
+  raw.ams_status = 0;
+  Object.assign(raw.ams, {tray_exist_bits: '1110000000', tray_read_done_bits: '1110000000', tray_reading_bits: '0'});
+  raw.ams.ams[0].tray[1] = {id: '4', state: 27, print_status: 0, tray_type: 'PETG', tray_info_idx: 'GFG01',
+    tray_color: '77EDD780', tray_diameter: '1.75', nozzle_temp_min: '230', nozzle_temp_max: '260'};
+  return status;
+}
+
 // Reduced from a two-color H3C slice made with Bambu Studio 2.9.2.
 export const header = `; printer_model = Bambu Lab H3C
 ; nozzle_diameter = 0.4
@@ -85,3 +100,24 @@ M104 S0 T1
 M104 S0 G
 G34 M4
 `;
+
+// Studio 2.9.2.65 Nozzle Manual. Project slots and physical trays are
+// intentionally in different orders. The primary preset stays at 0.4.
+export const mixedProject = {
+  filament_map_mode: 'Nozzle Manual', multi_nozzle_diameter_mode: '1',
+  extruder_nozzle_count: ['2'], extruder_nozzle_diameter: ['0.4','0.6'],
+  extruder_nozzle_volume_type: ['Standard','High Flow'],
+  filament_diameter_map: ['0.4','0.6'], filament_volume_map: ['0','1'], filament_nozzle_map: ['0','1'],
+};
+export const mixedJob = `; filament_map_mode = Nozzle Manual
+; multi_nozzle_diameter_mode = 1
+; extruder_nozzle_count = 2
+; extruder_nozzle_diameter = 0.4,0.6
+; extruder_nozzle_volume_type = Standard,High Flow
+; filament_diameter_map = 0.4;0.6
+` + job.replace('filament_nozzle_map = 1,0','filament_nozzle_map = 0,1')
+  .replace('filament_volume_map = 0,0','filament_volume_map = 0,1')
+  .replace('Standard";"Direct Drive Standard','Standard";"Direct Drive High Flow')
+  .replace('M620 S1A',`M620 S1A
+M620.10 A0 F623.628 L0 H0.4 T240 P220 S1
+M620.10 A1 F997.805 L0 H0.6 T240 P220 S1 V16.6301`);

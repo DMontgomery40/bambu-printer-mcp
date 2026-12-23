@@ -34,7 +34,14 @@ export const SINGLE_OUTPUT = {
   }, required: ["reason", "note", "needsChoice"],
 } as const;
 
+export function missingProfilesMessage(model?: string): string {
+  const printer = model?.toUpperCase() || "this printer";
+  return `The printer reports loaded spools, but the slicer has no matching filament profiles. Select a slicer with profiles for ${printer} and its nozzle, then read the spools again.`;
+}
+
 export type SingleSpoolContext = {
+  /** Resolved printer model for actionable profile errors. */
+  printerModel?: string;
   single?: unknown;
   currentSlot?: number;
   /** Fixed feeds have no selectable tray. They can still report a profile and colour. */
@@ -121,8 +128,12 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
     return stop("spool-changed", "The chosen spool changed or is unavailable. Check the loaded spools and choose again.");
   if (!selected && required && !input.trays.some(eligible))
     return stop("material-not-loaded", `The printer does not report a ${required.trim()} spool on this feed. Load one or choose another material.`);
-  if ((!selected && input.trays.some(eligible)) || (selected && (!selected.sliceable || !selected.profile)))
+  if ((!selected && input.trays.some(eligible)) || (selected && (!selected.sliceable || !selected.profile))) {
+    const issue = selected ? selected.nozzleIssue : input.trays.find(t => eligible(t) && t.nozzleIssue)?.nozzleIssue;
+    if (issue) return stop("nozzle-mismatch", issue);
+    if (!trays.length) return stop("no-profile", missingProfilesMessage(input.printerModel));
     return stop("no-profile", "No slicing profile is available for the requested spool. Choose another spool or install its profile.");
+  }
   if (!selected) return stop("no-spools", "No loaded spool is available on this feed.");
   if (requested === undefined && selected.feed === "external" && available.filter(t => t.feed === "external").length > 1)
     return stop("choose-external", "More than one external spool is available. Choose the one that feeds this nozzle.");

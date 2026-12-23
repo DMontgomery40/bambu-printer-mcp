@@ -47,6 +47,9 @@ export type PrinterInfo = {
     slicing?: { supports: boolean; copies: boolean; orient: boolean };
     /** counterpart_part_meshes is here: one STL per printable part of any 3MF, with its filament's colour (#691, #845). */
     partMeshes?: boolean;
+    /** Independent STL projects can be placed together with counterpart_make_3mf. */
+    plateLayout?: boolean;
+    plateFilamentLimit?: number;
   };
 };
 
@@ -88,6 +91,8 @@ export const PRINTER_INFO_OUTPUT_SCHEMA = {
         cameraStream: { type: "boolean" },
         diagnostics: { type: "boolean", description: "counterpart_diagnostics is available." },
         partMeshes: { type: "boolean", description: "counterpart_part_meshes is available." },
+        plateFilamentLimit: {type:"integer", minimum:1, description:"Maximum separate spool groups on an independent plate."},
+        plateLayout: { type: "boolean", description: "counterpart_make_3mf accepts layout plate for separate projects." },
         filaments: { type: "string", enum: ["ams", "single", "none"] },
         pause: { type: "boolean" },
         resume: { type: "boolean" },
@@ -170,7 +175,7 @@ export const MAKE_3MF_OUTPUT_SCHEMA = {
   properties: {
     contract: { type: "string", const: COUNTERPART_CONTRACT },
     path: { type: "string", description: "Absolute path of the written 3MF." },
-    objects: { type: "integer", minimum: 1, description: "Objects in the 3MF: one assembly." },
+    objects: { type: "integer", minimum: 1, description: "Build objects in the 3MF. A shared plate contains one per project." },
     filaments: { type: "integer", minimum: 1, description: "Highest filament number any part uses; pass that many load_filaments to slice_stl." },
     parts: {
       type: "array",

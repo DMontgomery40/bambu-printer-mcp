@@ -30,6 +30,7 @@ import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { profileJsonFiles } from './profile-files.js';
+import { readFilamentNozzles, studioFlow, type FilamentNozzle } from "../h3c-nozzles.js";
 
 export type ProfileKind = "machine" | "process" | "filament";
 
@@ -66,14 +67,14 @@ export interface FlattenOptions {
   /** Vendor subdir under profilesRoot. Currently only "BBL" supported. */
   vendor?: string;
   /**
-   * Override for installed nozzle flow type. The printer reports this on
-   * boot from its physical nozzle scan; both nozzles always match (you
-   * can't mix Standard + High Flow, just like you can't mix 0.2 + 0.4).
+   * Primary extruder flow. H3C's interchangeable hotends are independent
+   * of this setting and have their own per-filament map.
    * If omitted we use `default_nozzle_volume_type` from the profile tree
    * (= "Standard" on stock BBL machines). Pass "High Flow" when HF
    * nozzles are installed.
    */
   nozzleVolumeType?: "Standard" | "High Flow";
+  filamentNozzles?: FilamentNozzle[];
   /** BambuStudio display name, e.g. "Textured PEI Plate" or "Cool Plate". */
   bedType?: string;
   /** Actual input configs, including user overrides on top of BBL parents. */
@@ -172,7 +173,7 @@ async function buildNameIndex(
  *   - Unknown name (broken `inherits` reference).
  *   - Cycles (A -> B -> A).
  */
-function flattenByName(
+export function flattenByName(
   leafName: string,
   index: NameIndex,
   visiting = new Set<string>()
@@ -344,10 +345,8 @@ function deriveNozzleVolumeType(
 }
 
 /**
- * Hardware invariant: all nozzles on a Bambu printer have identical flow
- * type (and diameter). If a profile somehow declares mixed types it's
- * either bad input or a future mistake -- fail loud so we don't ship
- * gcode that could damage the printer.
+ * Keep the uniform extruder path separate from H3C rack assignments.
+ * A rack has a single entry here, even for mixed flows.
  */
 function enforceMatchingNozzles(arr: unknown[]): void {
   if (arr.length <= 1) return;
@@ -355,9 +354,7 @@ function enforceMatchingNozzles(arr: unknown[]): void {
   for (let i = 1; i < arr.length; i++) {
     if (arr[i] !== first) {
       throw new Error(
-        `nozzle_volume_type entries must all match (Bambu hardware invariant). ` +
-          `Got: ${JSON.stringify(arr)}. ` +
-          `Both nozzles on H2-series printers always have identical flow type.`
+        `nozzle_volume_type entries must all match (uniform extruder hardware invariant). Got: ${JSON.stringify(arr)}. Use filament_nozzles for H3C dock assignments.`
       );
     }
   }
@@ -744,6 +741,30 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
     return source ? flattenData(source, index) : flattenByName(n, index);
   });
 
+  // Do this before ensureMachineInCompatList. A compatibility entry added
+  // for the primary machine by the CLI adapter is not preset evidence.
+  if (opts.filamentNozzles) {
+    const nozzles = readFilamentNozzles(opts.filamentNozzles);
+    if (machineFlat.printer_model !== "Bambu Lab H3C" || opts.sourceProfiles?.machine ||
+        nozzles.length !== filamentFlats.length || String(machineFlat.extruder_max_nozzle_count) !== "9")
+      throw new Error("H3C requires its bundled machine and one nozzle choice per declared filament slot.");
+    const sizes = new Set(nozzles.map(n => n.diameter));
+    if (sizes.size === 1 && Number(machineFlat.nozzle_diameter) !== nozzles[0].diameter)
+      throw new Error("For a single H3C diameter, select the matching nozzle_diameter machine preset.");
+    for (const [i, nozzle] of nozzles.entries()) {
+      const preset = `Bambu Lab H3C ${nozzle.diameter} nozzle`;
+      const tool = flattenByName(preset, machineIndex);
+      const filament = filamentFlats[i];
+      const variant = 'Direct Drive ' + studioFlow(nozzle);
+      if (tool.printer_model !== "Bambu Lab H3C" || String(tool.nozzle_diameter) !== String(nozzle.diameter) ||
+          !Array.isArray(tool.printer_extruder_variant) || !tool.printer_extruder_variant.includes(variant))
+        throw new Error(`H3C machine preset "${preset}" lacks the requested ${variant} nozzle.`);
+      if (!Array.isArray(filament.compatible_printers) || !filament.compatible_printers.includes(preset) ||
+          !Array.isArray(filament.filament_extruder_variant) || !filament.filament_extruder_variant.includes(variant))
+        throw new Error(`Filament ${i+1} needs an H3C profile compatible with ${nozzle.diameter} mm ${studioFlow(nozzle)}.`);
+    }
+  }
+
   // CLI-specific post-processing on machine profile only.
   deriveNozzleVolumeType(machineFlat, opts.nozzleVolumeType);
   if (opts.nozzleVolumeType) assertNozzleVariantDeclared(machineFlat, opts.nozzleVolumeType, opts.machineLeaf);
@@ -783,7 +804,7 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
   // add the machine name to the process/filament compat list. The GUI
   // does this implicitly when saving a project.
   ensureMachineInCompatList(processFlat, opts.machineLeaf);
-  filamentFlats.forEach((f) => ensureMachineInCompatList(f, opts.machineLeaf));
+  if (!opts.filamentNozzles) filamentFlats.forEach((f) => ensureMachineInCompatList(f, opts.machineLeaf));
 
   // Hash the resolved content so concurrent jobs using the same preset with
   // different overrides never overwrite each other's input files.

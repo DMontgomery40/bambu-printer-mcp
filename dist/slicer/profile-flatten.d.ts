@@ -23,6 +23,7 @@
  * BBL only. Other vendors are out of scope and rejected explicitly so we
  * fail loud rather than producing dangerous gcode for hardware we don't own.
  */
+import { type FilamentNozzle } from "../h3c-nozzles.js";
 export type ProfileKind = "machine" | "process" | "filament";
 export interface FlattenedProfiles {
     machinePath: string;
@@ -56,14 +57,14 @@ export interface FlattenOptions {
     /** Vendor subdir under profilesRoot. Currently only "BBL" supported. */
     vendor?: string;
     /**
-     * Override for installed nozzle flow type. The printer reports this on
-     * boot from its physical nozzle scan; both nozzles always match (you
-     * can't mix Standard + High Flow, just like you can't mix 0.2 + 0.4).
+     * Primary extruder flow. H3C's interchangeable hotends are independent
+     * of this setting and have their own per-filament map.
      * If omitted we use `default_nozzle_volume_type` from the profile tree
      * (= "Standard" on stock BBL machines). Pass "High Flow" when HF
      * nozzles are installed.
      */
     nozzleVolumeType?: "Standard" | "High Flow";
+    filamentNozzles?: FilamentNozzle[];
     /** BambuStudio display name, e.g. "Textured PEI Plate" or "Cool Plate". */
     bedType?: string;
     /** Actual input configs, including user overrides on top of BBL parents. */
@@ -84,6 +85,23 @@ export interface FlattenOptions {
         wipe_tower_y?: unknown;
     };
 }
+interface IndexedProfile {
+    filePath: string;
+    data: Record<string, unknown>;
+}
+/** Name index plus unreadable JSON files, reported when a name is missing. */
+type NameIndex = Map<string, IndexedProfile> & {
+    malformed?: string[];
+};
+/**
+ * Resolve the full inheritance chain for `leafName` and return a single
+ * deep-merged object. Child wins on key collision.
+ *
+ * Throws on:
+ *   - Unknown name (broken `inherits` reference).
+ *   - Cycles (A -> B -> A).
+ */
+export declare function flattenByName(leafName: string, index: NameIndex, visiting?: Set<string>): Record<string, unknown>;
 /** Resolve bundled machine defaults before choosing process and filament leaves. */
 export declare function resolveBblMachineProfile(profilesRoot: string, machineLeaf: string): Promise<Record<string, unknown>>;
 /**
@@ -107,3 +125,4 @@ export declare function flattenForCli(opts: FlattenOptions): Promise<FlattenedPr
  * Override via BAMBU_PROFILES_ROOT env.
  */
 export declare function detectProfilesRoot(slicerPath?: string, slicerType?: string): string;
+export {};

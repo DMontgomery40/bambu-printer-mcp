@@ -1,3 +1,4 @@
+import type { FilamentNozzle } from "../h3c-nozzles.js";
 import type { BambuClient } from "bambu-node";
 export declare const MODEL_IDS: Record<string, string>;
 export declare const SERIAL_MODELS: Record<string, string>;
@@ -12,6 +13,9 @@ export interface PrinterStateRequirements {
     filamentNozzleIndices?: number[];
     /** Selected H3C plate's logical hotend group per filament. Each group binds one AMS-3H dock. */
     filamentNozzleGroups?: number[];
+    filamentNozzles?: FilamentNozzle[];
+    /** Material positions with an inspected Studio feed sequence on this H3C plate. */
+    rackAutoFeedPositions?: number[];
     amsMapping?: number[];
     useAMS?: boolean;
     requireIdle?: boolean;
@@ -46,7 +50,7 @@ export declare function finiteNumber(value: unknown): number | undefined;
 export declare const TASK_CANCELLED = 50348044;
 export declare const CANCELLED_JOB_MODELS: ReadonlySet<string>;
 /**
- * X2D, H2C, H2D and P2S retain FAILED after a canceled job.
+ * X2D, H2C, H2D, H3C and P2S retain FAILED after a canceled job.
  * Bambu Studio classifies FAILED as a finished job; its v02.08.02.61
  * hms_en_20P table (926a7192574bcb9b3a732e1ec59a46d79cb45466)
  * calls 0300400C "The task was canceled."
@@ -63,8 +67,13 @@ export declare const FINISHED_WHEN_FAILED_IDLE_MODELS: ReadonlySet<string>;
  * a named prior job explicitly reporting idle, no print error and no HMS.
  * Dispatch rechecks the observed job identity. */
 export declare function isFinishedIdleJob(raw: Record<string, any>, model: string): boolean;
+export declare function nozzleTypeAndFlow(value: unknown): {
+    type?: string;
+    flow?: string;
+};
 /** Nozzles whose reported diameter and type are configured settings rather than chip readings. */
 export declare function unchippedNozzles(raw: unknown): number[];
+export declare function reportedNozzles(raw: Record<string, any>, model: string): ReportedNozzle[];
 export type HmsEntry = {
     attr: number;
     code: number;
@@ -108,6 +117,8 @@ export type ExternalStorageState = "none" | "normal" | "abnormal" | "readonly";
  * the `aux` bits 12-13, each later source overriding the earlier one
  * (DevStorage.cpp, DeviceManager.cpp parse_home_flag and parse_new_info).
  */
+export declare function reportedExternalStorageState(raw: unknown): ExternalStorageState | undefined;
+/** Native X2D/X1C callers historically treat missing storage telemetry as no card. */
 export declare function externalStorageState(raw: unknown): ExternalStorageState;
 /** Studio DeviceManager.cpp at 926a7192574b: fun2 bit 0 advertises eMMC printing.
  * Use only a fresh raw report at the caller. Reject malformed flags rather than

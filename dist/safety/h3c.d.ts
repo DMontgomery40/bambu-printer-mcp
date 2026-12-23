@@ -6,6 +6,7 @@ import type { PrinterStateRequirements } from "./printer-state.js";
  * address, not a four-tray AMS index, an extruder number or a nozzle's current id.
  */
 interface RackFeed {
+    position: number;
     index: number;
     diameter: number;
     type: string;
@@ -16,6 +17,13 @@ interface RackFeed {
  * omit unknown data. Reject gaps instead, and check only the docks selected by this plate.
  */
 export declare function h3cFeeds(raw: Record<string, any>, job: PrinterStateRequirements): Map<number, RackFeed>;
+/** A spool may be visible even if its dock cannot be used. Check the same hardware before selection and dispatch. */
+export declare function checkedH3cDock(raw: Record<string, any>, trayIndex: number): {
+    nozzle: Record<string, any>;
+    entries: Record<string, any>[];
+    index: number;
+    slot_id: number;
+};
 /** The same live unit and presence bits gate printing, slot edits and drying. */
 export declare function rackUnit(raw: Record<string, any>): Record<string, any>;
 export declare function idleZone(zone: RackZone): boolean;
