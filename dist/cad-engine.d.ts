@@ -14,7 +14,7 @@ export interface CadStatus {
     platform: string;
     storage: CadStorage;
     error?: string;
-    /** Set when this call re-verified a runtime that only the engine's own sources had changed under. */
+    /** Set when this call re-verified the installed runtime without changing its packages. */
     reverified?: string;
 }
 export declare class CadEngine {
@@ -50,14 +50,12 @@ export declare class CadEngine {
      */
     private verify;
     /**
-     * Re-verifies without installing when only the engine's own sources changed since the last proof (#609): the
-     * marker matches this platform, build123d and data device, its engine fingerprint differs, and the installed
-     * runtime still matches requirements.lock exactly with the same interpreter. Anything else, including a changed
-     * lock, still needs cad_setup with install: true. A failed re-verification is reported, not retried, until the
-     * engine changes again or setup runs.
+     * An engine update or a changed macOS device number can invalidate a proof even with the same installed
+     * interpreter and packages. Recheck the storage and the confined round trip before trusting the new marker.
+     * A changed lock or interpreter still needs cad_setup with install: true.
      */
     ensureReady(signal?: AbortSignal, deadline?: number): Promise<CadStatus>;
-    private onlyEngineChanged;
+    private canReverify;
     /** The interpreter the venv runs and whether its installed distributions are exactly requirements.lock's pins. */
     private runtimeIdentity;
     private fingerprint;

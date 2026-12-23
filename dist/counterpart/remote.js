@@ -4,6 +4,7 @@ export const REMOTE_SCOPES = {
     counterpart_discover_printers: "read",
     counterpart_setup_fields: "read",
     counterpart_propose_filaments: "read",
+    counterpart_design_context: "read",
     get_printer_status: "read",
     get_printer_filaments: "read",
     resolve_3mf_ams_slots: "read",

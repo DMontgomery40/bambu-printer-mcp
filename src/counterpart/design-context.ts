@@ -1,0 +1,93 @@
+import { decodeToolRack } from "../printers/tool-rack.js";
+import { isDualNozzleModel, MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
+import { nozzleTypeAndFlow, reportedNozzles, SERIAL_MODELS } from "../safety/printer-state.js";
+import { feedFromBambuReport } from "../slicer/filament-feed.js";
+import { COUNTERPART_CONTRACT } from "./schemas.js";
+
+/** A design hint, never evidence for printing. No serials, addresses,
+ * credentials, filesystem paths, raw reports or job details go to the worker. */
+interface Tray {
+  slot: number | null; ams_id: number | null; loaded: boolean; tray_type: string | null;
+  label: string | null; tray_color: string | null; spool_name: string | null;
+}
+interface Tool {
+  id: number; diameterMm: number; type?: string; flow?: string;
+  dock?: number; slot?: number;
+}
+const bounded = (s: string | null | undefined) => s?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim().slice(0, 80) || undefined;
+
+export function reportedTools(raw: Record<string, any>, model: string): Tool[] {
+  const tools: Tool[] = [];
+  if (model !== "h3c") {
+    try {
+      for (const {index, diameter, type, flow} of reportedNozzles(raw, model)) {
+        if (diameter > 0 && diameter <= 2 && index < 16)
+          tools.push({id:index, diameterMm:diameter, ...(type ? {type} : {}), ...(flow && /^[a-z0-9]{1,24}$/.test(flow) ? {flow} : {})});
+      }
+    } catch { /* unreliable telemetry is unknown, never a guessed 0.4 mm */ }
+  }
+  if (model === "h3c" || model === "h2c") {
+    // A picked H3C tool can have id 0. Its dock address remains stable.
+    const rack = decodeToolRack(raw)?.nozzles ?? [];
+    for (const nozzle of rack) {
+      const {id, addrId, diameter, dockTray} = nozzle;
+      if (nozzle.present !== true || !diameter || diameter > 2 || id >= 32 ||
+          rack.filter(n => n.id === id).length !== 1 || tools.some(t => t.id === id)) continue;
+      const entry = raw.device.nozzle.info.find((n:any) => n?.id === id);
+      if (!Number.isInteger(entry?.stat) || entry.stat < 0 || entry.stat > 0x1ff || (entry.stat & 7) !== 0) continue;
+      if (model === "h3c" && (addrId === undefined || addrId > 8 || (id !== 0 && id !== 16 + addrId)
+          || rack.some(n => n !== nozzle && n.addrId === addrId))) continue;
+      tools.push({id, diameterMm:diameter, ...nozzleTypeAndFlow(nozzle.type),
+        ...(model === "h3c" && addrId !== undefined ? {dock:addrId + 1} : {}),
+        ...(model === "h3c" && dockTray !== undefined ? {slot:dockTray} : {})});
+    }
+  }
+  return tools.sort((a,b) => (a.dock ?? a.id) - (b.dock ?? b.id));
+}
+
+export function designContext(model: string | undefined, observation?: {
+  raw: Record<string,any>; receivedAt:number; trays:Tray[];
+}, rackSlicing = false) {
+  const key = normalizeModel(model);
+  const limits = key && MACHINE_LIMITS[key];
+  const name = key && Object.values(SERIAL_MODELS).find(s => normalizeModel(s) === key);
+  const base = {
+    contract: COUNTERPART_CONTRACT,
+    ...(name ? {model:name} : {}),
+    ...(limits ? {volumeMm:limits.volume, maxC:{nozzle:limits.nozzle, bed:limits.bed, chamber:limits.chamber},
+      // This describes the current slicer route, not a hardware limitation.
+      slicing:{mixedNozzleDiameters:key === "h3c" && rackSlicing, ...(key === "h3c" ? {sameFlowRequired:!rackSlicing} : {})}} : {}),
+  };
+  if (!key || !limits || !observation) return {...base, inventory:"unknown" as const};
+  const {raw, receivedAt, trays} = observation;
+  const feed = feedFromBambuReport(raw, true, isDualNozzleModel(key));
+  const tools = reportedTools(raw, key);
+  const loaded = trays.flatMap(t => {
+    if (t.slot === null || !t.loaded) return [];
+    const slot = t.ams_id !== null && t.ams_id >= 128 ? t.ams_id : t.slot;
+    const material = bounded(t.tray_type), name = bounded(t.spool_name), label = bounded(t.label);
+    const colour = /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(t.tray_color?.trim() ?? "")?.[1]?.toUpperCase();
+    return [{slot, feed:slot >= 254 ? "external" : "ams", ...(label ? {label} : {}),
+      ...(material ? {material} : {}), ...(name && name !== material ? {name} : {}), ...(colour ? {colour:"#"+colour} : {})}];
+  }).slice(0,64);
+  return {...base, observedAt:new Date(receivedAt).toISOString(), inventory:feed.known ? "reported" : "partial",
+    ...(feed.known ? {amsSlots:feed.ams_slots} : {}), ...(key !== "h3c" ? {externalHolders:feed.external} : {}),
+    ...(tools.length ? {tools} : {}), loaded};
+}
+
+const text = {type:"string"}, integer = {type:"integer", minimum:0};
+export const DESIGN_CONTEXT_OUTPUT_SCHEMA = {
+  type:"object",
+  properties:{
+    contract:{type:"string", const:COUNTERPART_CONTRACT}, model:text, inventory:{type:"string", enum:["unknown","partial","reported"]}, observedAt:text,
+    volumeMm:{type:"array", items:{type:"number"}, minItems:3, maxItems:3},
+    maxC:{type:"object", properties:{nozzle:integer, bed:integer, chamber:integer}},
+    slicing:{type:"object", properties:{mixedNozzleDiameters:{type:"boolean"}, sameFlowRequired:{type:"boolean"}}},
+    amsSlots:integer, externalHolders:integer,
+    tools:{type:"array", items:{type:"object", properties:{id:integer, diameterMm:{type:"number"}, type:text, flow:text, dock:integer, slot:integer},
+      required:["id","diameterMm"]}},
+    loaded:{type:"array", items:{type:"object", properties:{slot:integer, feed:text, label:text, material:text, name:text, colour:text},
+      required:["slot","feed"]}},
+  },
+  required:["contract","inventory"],
+} as const;

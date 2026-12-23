@@ -14,7 +14,7 @@ export type Make3mfResult = {
         color?: string;
     }[];
 };
-export declare function makeCounterpart3mf(args: Record<string, unknown>): Promise<Make3mfResult>;
+export declare function makeCounterpart3mf(args: Record<string, unknown>, model?: string | undefined): Promise<Make3mfResult>;
 /**
  * Write the 3MF a cad_run design script returned as project_3mf() (src/cad/project3mf.py): `manifest` is the
  * sandbox's <name>.project.json, `partsDir` its STL parts, `inputs` the run's input snapshots by alias. A new project

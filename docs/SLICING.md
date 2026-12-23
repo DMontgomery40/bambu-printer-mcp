@@ -286,7 +286,7 @@ For the default direct LAN path, the MCP selects the upload location and command
 | A1 / A1 mini | SD root `/<file>` | `project_file`, `file:///sdcard/<file>` |
 | P2S | `/cache/<file>` | `project_file`, `ftp:///cache/<file>` |
 | H2S / H2D / H2C | SD root `/<file>` | `project_file`, `ftp:///<file>` |
-| H3C | SD root `/<file>` | `project_file`, `ftp://<file>` with both AMS mappings |
+| H3C | USB root `/<file>` or internal storage | USB uses `project_file` with both AMS mappings. Internal jobs use Studio’s networking plug-in. |
 | X2D | Native, to the SD card/USB stick or eMMC, on macOS or Linux | `print_3mf` uses a locally built helper and installed plug-in; legacy FTPS/remote-file starts are rejected |
 
 The filename suffix is significant for the legacy route: the code recognizes `.gcode.3mf` for `gcode_file`, while other `.3mf` names use project-file handling. Keep the slicer's sliced-file export name when using the legacy path. Do not rename unsliced content to force routing.
@@ -295,14 +295,44 @@ These routes are implemented in [`src/printers/bambu.ts`](../src/printers/bambu.
 
 ### H3C with AMS-3H
 
-Set `BAMBU_MODEL=h3c` and use the matching Bambu Studio machine, process and filament presets. The tested configuration uses Bambu Studio 2.9.2.63, firmware 01.01.03.00, a calibrated type A rack and 0.4 mm Standard hotends. The machine has one extruder and nine hotend docks. The stock profile lists each dock's capability. CLI slicing selects Standard for that profile. Mixed diameters, mixed flows and TPU285 projects are outside this path.
+Set `BAMBU_MODEL=h3c` and use matching Bambu Studio presets. H3C has one extruder and nine hotend docks. Local Studio 2.9.2.65 tests cover a joined assembly and a plate using all nine docks with simulated printer reports. The hardware checks on firmware 01.01.03.00 used a calibrated type A rack and 0.4 mm Standard hotends. Mixed jobs have been tested offline only.
+
+In Counterpart on Mac, select H3C and choose a loaded spool for each colour of an editable multipart model or **Print Together** plate. Each dock label shows its reported size and flow. The selection chooses the matching filament profile and hotend for that colour. You can mix 0.2 mm Standard with 0.4, 0.6 or 0.8 mm Standard or High Flow, including two tools of equal diameter with different flows. The installed machine and filament presets must support the chosen combination. TPU285, TPU High Flow and E3D High Flow are outside this path.
+
+For a single STL or a plate sharing one spool, select that spool’s dock and use its diameter and flow. Counterpart checks the installed filament profile, including inherited settings and templates, before offering the dock. Draft and Fine scale their layer heights to the smallest selected nozzle. For example, a 0.2 mm detail tool on a plate with a 0.6 mm body tool uses a Draft layer height of 0.14 mm.
+
+For direct `slice_stl` or `slice_with_template` calls, supply one `filament_nozzles` entry for an STL or one per project filament in `load_filaments` order for a 3MF. This example uses a 0.6 mm High Flow body and a 0.2 mm Standard detail. Replace the paths with the installed profiles.
+
+```json
+{
+  "stl_path": "/models/assembly.3mf",
+  "bambu_model": "h3c",
+  "nozzle_diameter": "0.4",
+  "slice_plate": 1,
+  "load_filaments": "/profiles/BBL/filament/Bambu PLA Basic @BBL H3C 0.6 nozzle.json;/profiles/BBL/filament/Bambu PLA Basic @BBL H3C 0.2 nozzle.json",
+  "filament_nozzles": [
+    {"diameter": 0.6, "flow": "high_flow"},
+    {"diameter": 0.2, "flow": "standard"}
+  ]
+}
+```
+
+`nozzle_diameter` selects the primary machine preset. For a uniform diameter set it to the shared size. Omit `nozzle_volume_type` when specifying individual tools. One profile may cover every slot only if it supports every selected nozzle. Studio generates the tool changes and layer heights. The server checks the sliced plate and project against the requested tools before returning a preview. At print time, supply the physical trays in the same order. Changing a tool or spool requires a fresh preview.
+
+For separate projects on one bed, use `counterpart_make_3mf` with `layout: "plate"` and 2–64 STL parts. Give the projects that share a spool the same `filament` number. For example, 1, 2, 1 gives three separate objects and two spools. Number the groups from 1 without gaps, up to nine. The layout keeps each model’s orientation and size, lowers it onto the bed and separates the full horizontal bounds. Check Studio’s sliced preview for the final positions, brim, supports and purge tower. This produces a single job.
 
 1. Slice with `slice_stl` or export a sliced H3C project from Studio. Inspect the selected plate with `inspect_print_file`.
 2. Read `get_printer_filaments` and call `resolve_3mf_ams_slots`. Check the material and colour for each used filament. [Studio's AMS-3H addressing](https://github.com/bambulab/BambuStudio/blob/211e4497b37cabce91e8cc64bf078f20ea7ec844/src/slic3r/GUI/DeviceCore/DevFilaSystem.cpp#L945) assigns unit 32, slots 0–8 to trays 28–36.
 3. Call `print_3mf` with `connection_mode: "lan_mqtt_ftps"`, `use_ams: true` and the chosen `ams_slots` in used-filament order. For instance, `[36, 28]` selects local slots 8 then 0. Alternatively use a full project-length `ams_mapping` with `-1` for unused entries, or `auto_match_ams: true`.
 4. Check the returned job name against `get_printer_status` or `counterpart_print_progress`. A successful upload alone does not confirm that printing started.
 
-Each selected logical hotend group must resolve to its own loaded dock. The server checks the rack, calibration, engagement, filament identity, nozzle and temperatures against fresh reports before sending. A tool picked up by the extruder retains its dock address. Use a mapped 3MF for printing. Raw G-code starts, external feeds, AMS-B and native or bridge dispatch are unsupported for H3C. Use unit 32 and local slot 0–8 for manual declarations and RFID refresh. The [AMS-3H drying controls](../README.md#set_ams_drying) apply to the two-bay zone. The uploaded project may be absent after printing. Keep your original slice.
+Each logical hotend group on the plate must resolve to its own dock with a known spool. A tool picked up by the extruder retains its dock address. The server checks the rack, calibration, nozzle, material and temperatures against fresh reports. It rechecks the selected filament IDs and reported colours before upload and again before sending the print command.
+
+An AMS-3H spool can be [ready to load](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/src/slic3r/GUI/DeviceCore/DevMapping.cpp#L64-L110) while the nozzle inlet is empty. A new print can use this state with a verified Standard tool, an idle feeder, a completed tray read and a matching Studio feed sequence on the selected plate. A High Flow tool must already be engaged with the selected spool. A partially fed or conflicting tool still blocks printing. Resume requires engagement. Firmware 01.01.03.00 can retain a previous canceled job as `FAILED`. The server accepts only a named previous job with cancellation reason `0300400C`, zero print error and passing live checks. It sends no reset.
+
+The LAN route reads storage before sending the job. With a ready USB drive it uses FTPS. With no drive and verified internal printing it uses [Studio’s internal LAN route](https://github.com/bambulab/BambuStudio/blob/v02.09.02.65/src/slic3r/GUI/Jobs/PrintJob.cpp#L817-L825), which needs the local native helper and Bambu networking plug-in. Use LAN Only and Developer Mode. A read-only drive, incompatible helper or storage change stops the request. There is no automatic retry. If the receipt is uncertain, check the job name on the printer before sending anything else.
+
+Use a mapped 3MF for printing. Raw G-code starts, external feeds, AMS-B, explicit `bambu_native` and direct bridge dispatch are unsupported for H3C. Use unit 32 and local slot 0–8 for manual declarations and RFID refresh. The [AMS-3H drying controls](../README.md#set_ams_drying) apply to the two-bay zone. The uploaded project may be absent after printing. Keep your original slice.
 
 **Transparent FTPS relays.** Leave `BAMBU_FTPS_PROXY_TARGET` unset for direct connections. If a transparent relay makes the FTP control peer appear as IPv4 loopback, set this server environment variable to the exact printer IPv4 address used as the connection host. The PASV data connection must lead to that address on a non-privileged port. The option has no effect for a direct peer or any other printer.
 

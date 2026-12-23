@@ -891,11 +891,14 @@ export async function printWithBambuNative(
     onUpdate,
     execution
   );
-  if (result.resultCode !== 0) {
-    const explicitRejection = result.updates.some(line => /^native_print result=-?[1-9]\d*$/.test(line));
-    if (result.authorizedAttempts > 0 && (result.updates.includes("native_print result=0") || (result.signal && !explicitRejection))) {
-      throw new Error("Bambu native print dispatch is uncertain: the printer may have accepted this job before the helper exited. Check printer status and the job name before retrying; do not automatically resend it.");
-    }
+  // An authorized helper can exit without a signal or receipt while Studio is
+  // handing off the job. Neither its exit code nor a progress line decides it.
+  const accepted = result.updates.includes("native_print result=0");
+  const rejected = result.updates.some(line => /^native_print result=-?[1-9]\d*$/.test(line));
+  if (result.authorizedAttempts > 0 && (!accepted && !rejected || accepted && (result.resultCode !== 0 || rejected))) {
+    throw new Error("Bambu native print dispatch is uncertain. The printer may have accepted this job before the helper exited. Check printer status and the job name before retrying. Do not automatically resend it.");
+  }
+  if (result.resultCode !== 0 || rejected) {
     if (result.updates.includes("native_print result=-26")) {
       throw new PrinterRefusal("printer-command-rejected", BAMBU_NATIVE_SIGNED_ERROR_MESSAGE);
     }

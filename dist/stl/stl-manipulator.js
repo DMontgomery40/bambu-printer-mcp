@@ -1,4 +1,6 @@
 import { normalize3mfMetadata } from "../slicer/3mf-xml.js";
+import { h3cNozzleArgs } from "../h3c-nozzles.js";
+import { inspectPrintFile } from "../safety/print-file.js";
 import { customGcodesWithPauses, layerTops, machinePauseGcode, pausedLayers, readPlateGcode, readProjectCustomGcodes } from "../slicer/layer-pauses.js";
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -536,6 +538,7 @@ export class STLManipulator extends EventEmitter {
             tempDir: this.tempDir,
             bedType: this.resolveBambuStudioBedType(bambuOptions?.bedType),
             nozzleVolumeType: bambuOptions?.nozzleVolumeType,
+            filamentNozzles: bambuOptions?.filamentNozzles,
             filamentColours: bambuOptions?.filamentColours ?? bundle.filamentColours,
             projectTowerPosition: bundle.projectTowerPosition,
             sourceProfiles: {
@@ -1625,6 +1628,7 @@ export class STLManipulator extends EventEmitter {
                         const absoluteCliPathList = (paths) => paths.map((entry) => entry && path.resolve(entry)).join(';');
                         args = [
                             ...orcaExtraArgs,
+                            ...(bambuOptions?.filamentNozzles ? h3cNozzleArgs(bambuOptions.filamentNozzles) : []),
                             '--slice', String(bambuOptions?.slicePlate ?? 0),
                             '--outputdir', outputDir,
                             '--export-3mf', path.basename(bambuOutputPath),
@@ -1817,6 +1821,15 @@ export class STLManipulator extends EventEmitter {
             }
             if (/\.3mf$/i.test(outputFilePath))
                 await normalize3mfMetadata(outputFilePath);
+            if (bambuOptions?.filamentNozzles) {
+                // Studio versions that ignore an option can still exit successfully.
+                // Check the selected G-code before the result can enter the preview cache.
+                const inspected = await inspectPrintFile(outputFilePath, {
+                    model: "h3c", plateIndex: (bambuOptions.slicePlate ?? 1) - 1,
+                });
+                if (JSON.stringify(inspected.filamentNozzles) !== JSON.stringify(bambuOptions.filamentNozzles))
+                    throw new Error("Studio changed the requested H3C filament nozzles. The slice was discarded.");
+            }
             if (cacheKey && !restored)
                 await keepSlice(cacheKey, cacheRun);
             checkActive();

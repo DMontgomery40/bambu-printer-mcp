@@ -4,11 +4,13 @@
  * X1 or A1 table). Bambu Studio downloads hms_en_<serial prefix>.json and
  * hms_en.json into an hms folder next to BambuStudio.conf; this reads them
  * read-only and returns Bambu's text unchanged, with no advice added. The
- * files are Bambu's and are never copied or redistributed.
+ * files are Bambu's and are never copied or redistributed. A CLI-only
+ * installation can also supply its own resources before the GUI is opened.
  */
 import fs from "node:fs";
 import path from "node:path";
 import { studioConfigPath } from "./studio-print-options.js";
+import { detectProfilesRoot } from "./slicer/profile-flatten.js";
 
 type Table = { hms: Map<string, string>; error: Map<string, string> };
 const cache = new Map<string, { mtimeMs: number; size: number; table: Table | undefined }>();
@@ -48,10 +50,17 @@ export function studioDownloadedText(kind: "hms" | "error", code: string, serial
   const files = [...(/^[0-9A-Z]{3}$/.test(prefix) ? [`hms_en_${prefix}.json`] : []), "hms_en.json"];
   // Bambu Studio 2.9+ stores server-pushed tables under hms/cloud/ and bundled copies under
   // hms/local/, while earlier versions write directly into hms/. Prefer cloud, then local, then legacy hms/.
-  const subdirs = ["cloud", "local", ""];
+  const directories = [path.join(directory, "cloud"), path.join(directory, "local"), directory];
+  // Look only in the selected Studio tree. Never use a local table to decide
+  // severity, hide a code or authorize an operation.
+  const slicer = process.env.SLICER_PATH;
+  if (slicer && (process.env.SLICER_TYPE || "bambustudio").toLowerCase() === "bambustudio") {
+    const profiles = detectProfilesRoot(slicer, "bambustudio");
+    directories.push(path.join(path.dirname(profiles), "hms"));
+  }
   for (const name of files) {
-    for (const sub of subdirs) {
-      const text = load(path.join(directory, sub, name))?.[kind].get(code.toUpperCase());
+    for (const dir of directories) {
+      const text = load(path.join(dir, name))?.[kind].get(code.toUpperCase());
       if (text) return text;
     }
   }

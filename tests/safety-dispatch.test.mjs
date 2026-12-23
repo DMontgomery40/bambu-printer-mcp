@@ -307,6 +307,57 @@ test("H3C sends the checked plate and both AMS-3H representations to the root ov
   }
 });
 
+test("H3C rechecks the selected AMS-3H spools before upload and before dispatch", async t => {
+  const filePath = await fixture(t, {
+    model: "h3c", material: "PLA;PLA", plateFilamentIds: [0, 1], gcode: h3cJob,
+    project: { filament_type: ["PLA", "PLA"], filament_ids: ["GFL99", "GFL99"], filament_colour: ["#FFFFFF", "#000000"] },
+  });
+  const options = { projectName: "wood", filePath, bambuModel: "h3c", nozzleDiameters: [0.4], useAMS: true, amsSlots: [36, 28] };
+  const setSpool = (status, dock, id, color) => {
+    const tray = status.raw.ams.ams[0].tray.find(t => t.id === String(dock));
+    Object.assign(tray, { tray_info_idx: id, tray_color: color });
+    status.raw.device.nozzle.info.find(n => n.addr_id === dock).fila_id = id;
+  };
+  for (const [read, dock, id, color] of [
+    [2, 0, "GFA16", "FFFFFFFF"], // second mapped tray changes product before upload
+    [2, 8, "GFA16", "995F22FF"],
+    [3, 8, "GFA00", "995F11FF"], // matching nozzle and tray IDs change together during upload
+    [3, 8, "GFA16", "FFFFFFFF"],
+    [3, 8, "GFA16", undefined],
+    [3, 8, "GFA16", "995F11xx"],
+  ]) {
+    const status = freshH3c();
+    setSpool(status, 0, "GFA00", "FFFFFFFF");
+    setSpool(status, 8, "GFA16", "995F11FF");
+    const { printer, events } = isolatedPrinter(status);
+    const report = printer.getSafetyStatus;
+    let count = 0;
+    printer.getSafetyStatus = async () => {
+      // Reuse the same report object to catch retaining a mutable tray instead of its original identity.
+      if (++count === read) setSpool(status, dock, id, color);
+      return report();
+    };
+    await assert.rejects(printer.print3mf(host, status.serial, token, options), /AMS-3H.*spool.*changed/i);
+    assert.equal(events.filter(e => e.action === "upload").length, read === 3 ? 1 : 0);
+    assert.ok(!events.some(e => e.action === "publish"));
+  }
+
+  // A substituted product, different case or alpha and changes outside the mapping are all legitimate.
+  const status = freshH3c();
+  setSpool(status, 8, "GFA16", "995F11FF");
+  const { printer, events } = isolatedPrinter(status);
+  const upload = printer.ftpUpload;
+  printer.ftpUpload = async (...args) => {
+    await upload(...args);
+    setSpool(status, 8, "GFA16", "#995f11");
+    setSpool(status, 0, "GFA00", "FFFFFFFF"); // colour absent on the initial report
+    setSpool(status, 1, "GFA16", "997711FF"); // unselected dock
+    status.raw.ams.ams[0].tray.reverse();
+  };
+  await printer.print3mf(host, status.serial, token, options);
+  assert.deepEqual(events.find(e => e.action === "publish").payload.print.ams_mapping, [36, 28]);
+});
+
 test("H3C never accepts a conventional AMS write or stale P1S project", async t => {
   const {printer, events} = isolatedPrinter(freshH3c());
   const filePath = await fixture(t);

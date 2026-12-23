@@ -1,3 +1,4 @@
+import { AMS_3H_DOCKS } from "../ams-rack.js";
 import { designPrompts } from "../design-guidance.js";
 import { CAD_CAPABILITY, cadEnabled } from "../cad/contracts.js";
 /** counterpart_printer_info for Bambu printers (PRD §8.4). Pure: no printer traffic. */
@@ -49,6 +50,8 @@ export function bambuPrinterInfo(options) {
             cameraStream: !!model && (TCP_CAMERA_MODELS.has(model) || RTSP_CAMERA_MODELS.has(model)),
             diagnostics: true,
             partMeshes: true,
+            ...(model === "h3c" && (!options.slicerType || BAMBU_CLI_SLICERS.includes(options.slicerType))
+                ? { plateLayout: true, plateFilamentLimit: AMS_3H_DOCKS } : {}),
             filaments: statusOnly ? "none" : "ams",
             pause: !statusOnly,
             resume: !statusOnly,

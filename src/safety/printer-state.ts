@@ -1,5 +1,7 @@
 import { PrinterRefusal } from "../refusal.js";
+import { studioDownloadedText } from "../studio-hms-text.js";
 import { h3cFeeds } from "./h3c.js";
+import type { FilamentNozzle } from "../h3c-nozzles.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import type { BambuClient } from "bambu-node";
 import { isDualNozzleModel, normalizeMaterial, normalizeModel } from "./limits.js";
@@ -128,6 +130,9 @@ export interface PrinterStateRequirements {
   filamentNozzleIndices?: number[];
   /** Selected H3C plate's logical hotend group per filament. Each group binds one AMS-3H dock. */
   filamentNozzleGroups?: number[];
+  filamentNozzles?: FilamentNozzle[];
+  /** Material positions with an inspected Studio feed sequence on this H3C plate. */
+  rackAutoFeedPositions?: number[];
   amsMapping?: number[];
   useAMS?: boolean;
   requireIdle?: boolean;
@@ -154,6 +159,7 @@ export const TASK_CANCELLED = 0x0300400c;
 /** Models observed retaining FAILED with fail_reason 0300400C ("The task was canceled.")
  * after a user-canceled job, mapped to the print_error values observed for that state:
  * - X2D, H2C (FAILED, print_error 0, fail_reason "50348044", named job)
+ * - H3C (01.01.03.00, 32X: FAILED, local, print_error 0, fail_reason "50348044", named job)
  * - H2D (firmware 01.03.00.00, #200: FAILED, print_error 0, fail_reason 50348044, named job)
  * - P2S (#210: FAILED, print_error 50348044 / 0x0300400C, fail_reason "50348044", named job;
  *   also accepts print_error 0 when fail_reason is still 0300400C)
@@ -162,11 +168,12 @@ const CANCELLED_JOB_PRINT_ERRORS: Readonly<Record<string, readonly number[]>> = 
   x2d: [0],
   h2c: [0],
   h2d: [0],
+  h3c: [0],
   p2s: [0, TASK_CANCELLED],
 };
 export const CANCELLED_JOB_MODELS: ReadonlySet<string> = new Set(Object.keys(CANCELLED_JOB_PRINT_ERRORS));
 /**
- * X2D, H2C, H2D and P2S retain FAILED after a canceled job.
+ * X2D, H2C, H2D, H3C and P2S retain FAILED after a canceled job.
  * Bambu Studio classifies FAILED as a finished job; its v02.08.02.61
  * hms_en_20P table (926a7192574bcb9b3a732e1ec59a46d79cb45466)
  * calls 0300400C "The task was canceled."
@@ -198,7 +205,7 @@ export function isFinishedIdleJob(raw: Record<string, any>, model: string): bool
     [raw.gcode_file, raw.subtask_name].some(value => typeof value === "string" && value.trim().length > 0);
 }
 const token = (value: unknown) => typeof value === "string" ? value.trim().toLowerCase().replace(/[\s_-]/g, "") : "";
-function nozzleTypeAndFlow(value: unknown): {type?: string; flow?: string} {
+export function nozzleTypeAndFlow(value: unknown): {type?: string; flow?: string} {
   const text = String(value ?? "");
   if (/^H[A-Z]\d\d/i.test(text)) {
     // BambuStudio DeviceCore/DevNozzleSystem.cpp s_parse_nozzle_type.
@@ -258,7 +265,7 @@ function logUnchippedNozzles(raw: Record<string, any>, serial: string): void {
   }
 }
 
-function reportedNozzles(raw: Record<string,any>, model: string): ReportedNozzle[] {
+export function reportedNozzles(raw: Record<string,any>, model: string): ReportedNozzle[] {
   const info = raw.device?.nozzle?.info;
   const output: ReportedNozzle[] = [];
   if (Array.isArray(info)) {
@@ -407,6 +414,10 @@ function validateErrors(raw: Record<string,any>, requireIdle: boolean, serial: s
     const entry = hmsCode(reported);
     // Unknown severities fail closed; attr identifies the module and is not a severity bitmask.
     if (entry && (entry.severity === 4 || isHiddenNotice(serial, model, entry))) continue;
+    if (entry && model === "h3c" && serial.startsWith("32X")) {
+      const detail = studioDownloadedText("hms", entry.hex, serial);
+      if (detail) throw new Error(`Printer reports actionable or unknown HMS errors (${hmsLabel(entry.hex)}). ${detail}`);
+    }
     throw new Error(`Printer reports actionable or unknown HMS errors${entry ? ` (${hmsLabel(entry.hex)})` : ""}; inspect and resolve them before proceeding.`);
   }
   logHiddenNotices(raw, serial, model);
@@ -489,9 +500,12 @@ export function validatePrinterState(status: any, requirements: PrinterStateRequ
       !Array.isArray(raw.device?.nozzle?.info) && !Array.isArray(raw.nozzle_diameter)) {
     throw new Error("A scalar legacy nozzle report is ambiguous for this multi-nozzle printer; fresh per-nozzle configuration is required.");
   }
-  // A uniform plate must match every selected rack dock, or every reported nozzle on other machines.
+  // Resolve by tray, not by the order of the raw report or the primary
+  // nozzle. A selected plate may use only a subset of the project's slots.
+  const tools = rack && requirements.filamentNozzles
+    ? Array.from(rack.values(), feed => requirements.filamentNozzles![feed.position]) : undefined;
   const broadcast = !requirements.usedNozzleIndices && requirements.nozzleDiameters.length === 1 && (nozzles.length > 1 || !!rack);
-  const expectedDiameters = broadcast ? nozzles.map(() => requirements.nozzleDiameters[0]) : requirements.nozzleDiameters;
+  const expectedDiameters = tools ? tools.map(t => t.diameter) : broadcast ? nozzles.map(() => requirements.nozzleDiameters[0]) : requirements.nozzleDiameters;
   const indices = requirements.usedNozzleIndices ?? (broadcast ? nozzles.map(nozzle => nozzle.index) : requirements.nozzleDiameters.map((_, index) => index));
   if (indices.length !== expectedDiameters.length || (!requirements.usedNozzleIndices && nozzles.length !== expectedDiameters.length)) {
     throw new Error("Nozzle selection is missing or ambiguous; specify each used nozzle and verify its reported diameter.");
@@ -500,11 +514,11 @@ export function validatePrinterState(status: any, requirements: PrinterStateRequ
     const nozzle = nozzles.find(value => value.index === indices[position]);
     if (!Number.isFinite(diameter) || diameter <= 0 || !nozzle || Math.abs(nozzle.diameter - diameter) > 0.0001) throw new Error(`Printer nozzle ${indices[position]} diameter does not match the job (${diameter} mm).`);
     const expectedType = token(requirements.nozzleTypes?.[broadcast ? 0 : position]);
-    const expectedFlow = token(requirements.nozzleFlows?.[broadcast ? 0 : position]);
+    const expectedFlow = token(tools ? tools[position].flow : requirements.nozzleFlows?.[broadcast ? 0 : position]);
     if (requirements.nozzleTypes !== undefined && (!["stainlesssteel","hardenedsteel","tungstencarbide","brass"].includes(expectedType) || expectedType !== nozzle.type)) {
       throw new Error(`Printer nozzle ${indices[position]} type is unknown or does not match the job.`);
     }
-    if (requirements.nozzleFlows !== undefined && (!["standard","highflow","tpuhighflow","e3dhighflow"].includes(expectedFlow) || expectedFlow !== nozzle.flow)) {
+    if ((tools || requirements.nozzleFlows !== undefined) && (!["standard","highflow","tpuhighflow","e3dhighflow"].includes(expectedFlow) || expectedFlow !== nozzle.flow)) {
       throw new Error(`Printer nozzle ${indices[position]} flow variant is unknown or does not match the job.`);
     }
   });
@@ -580,14 +594,20 @@ const EXTERNAL_STORAGE_STATES: readonly ExternalStorageState[] = ["none", "norma
  * the `aux` bits 12-13, each later source overriding the earlier one
  * (DevStorage.cpp, DeviceManager.cpp parse_home_flag and parse_new_info).
  */
-export function externalStorageState(raw: unknown): ExternalStorageState {
-  if (!object(raw)) return "none";
-  let state: ExternalStorageState = raw.sdcard === true ? "normal" : "none";
+export function reportedExternalStorageState(raw: unknown): ExternalStorageState | undefined {
+  if (!object(raw)) return undefined;
+  let state: ExternalStorageState | undefined =
+    raw.sdcard === true ? "normal" : raw.sdcard === false ? "none" : undefined;
   if (Number.isInteger(raw.home_flag)) state = EXTERNAL_STORAGE_STATES[(raw.home_flag >> 8) & 3];
   if (["cfg", "fun", "aux", "stat"].every(key => key in raw) && typeof raw.aux === "string" && /^[0-9a-f]+$/i.test(raw.aux)) {
     state = EXTERNAL_STORAGE_STATES[Number((BigInt(`0x${raw.aux}`) >> 12n) & 3n)];
   }
   return state;
+}
+
+/** Native X2D/X1C callers historically treat missing storage telemetry as no card. */
+export function externalStorageState(raw: unknown): ExternalStorageState {
+  return reportedExternalStorageState(raw) ?? "none";
 }
 
 /** Studio DeviceManager.cpp at 926a7192574b: fun2 bit 0 advertises eMMC printing.

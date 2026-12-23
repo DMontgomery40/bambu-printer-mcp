@@ -1,3 +1,4 @@
+import { type FilamentNozzle } from "../h3c-nozzles.js";
 import { type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
 /** One loaded spool as a client shows it. `feed` groups the spools that can feed one print together. */
@@ -11,6 +12,9 @@ export type ProposalTray = {
     feed: string;
     /** This server can slice with it (a filament profile is resolved for it). */
     sliceable: boolean;
+    /** A fixed dock conflicts with the requested slice. Never included in the selectable menu. */
+    nozzleIssue?: string;
+    nozzle?: FilamentNozzle;
     /** The resolved slicer filament profile (absolute path), the one slice_stl takes in load_filaments. */
     profile?: string;
 };
@@ -50,9 +54,11 @@ export type ProposalProblem = {
     index?: number;
 };
 export type FilamentProposal = {
+    /** Primary machine preset when all selected tools share one diameter. */
+    sliceDiameter?: number;
     single?: SingleDecision;
     contract: typeof COUNTERPART_CONTRACT;
-    /** The spools a person may choose from: every loaded one for a sliced file, the sliceable ones otherwise. */
+    /** A pre-sliced plate still requires a verified tool, but no local slicing profile. */
     trays: ProposalTray[];
     proposal: ProposalRow[];
     /** Every filament slot (parts and painted) to its spool, when the proposal or the person's choice is printable. */
@@ -82,6 +88,7 @@ export declare function matchColours(model: Array<{
     material?: string;
 }>, trays: ProposalTray[], options?: {
     requireMaterial?: boolean;
+    distinct?: boolean;
 }): (Match | undefined)[];
 /** The colour names Bambu Studio itself uses for its filaments (profiles/BBL/filament/filaments_color_codes.json). */
 export type ColourNames = {
@@ -103,6 +110,10 @@ export declare function proposeFilaments(input: SingleSpoolContext & {
     names?: ColourNames;
 }): FilamentProposal;
 export declare const PROPOSE_FILAMENTS_INPUT_PROPERTIES: {
+    readonly per_filament_nozzles: {
+        readonly type: "boolean";
+        readonly description: "For a new slice, accept nozzle choices with the profile of each dock. Pass them in project order to slice_stl as filament_nozzles. For a single spool set nozzle_diameter from its nozzle. For a plate use sliceDiameter when supplied.";
+    };
     readonly single: {
         readonly type: "object";
         readonly additionalProperties: false;
@@ -284,11 +295,31 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
             };
             readonly required: readonly ["reason", "note", "needsChoice"];
         };
+        sliceDiameter: {
+            type: string;
+        };
         trays: {
             type: string;
             items: {
                 type: string;
                 properties: {
+                    nozzle: {
+                        readonly type: "object";
+                        readonly additionalProperties: false;
+                        readonly required: readonly ["diameter", "flow"];
+                        readonly properties: {
+                            readonly diameter: {
+                                readonly type: "number";
+                                readonly enum: readonly [0.2, 0.4, 0.6, 0.8];
+                                readonly description: "Nozzle diameter in mm.";
+                            };
+                            readonly flow: {
+                                readonly type: "string";
+                                readonly enum: readonly ["standard", "high_flow"];
+                                readonly description: "Installed hotend flow variant.";
+                            };
+                        };
+                    };
                     slot: {
                         type: string;
                     };

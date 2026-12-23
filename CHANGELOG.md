@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Recheck an unchanged build123d installation when macOS renumbers its disk. Verify internal storage, file ownership, Python, pinned packages and the confined STL and STEP round trip before reporting readiness.
+- Exclude unverified H3C nozzles from spool choices, including pre-sliced plates. Name the AMS-3H dock and explain how to re-read it if a nozzle check blocks a print.
+
+- Slice H3C assemblies and plates with different nozzle sizes and Standard or High Flow tools in the same job. Match each filament profile to its dock, verify the selected plate's nozzle tables and flush diameters, and recheck every mapped tool before dispatch.
+- Use the selected H3C dock’s size and flow for single STLs and plates sharing one spool. Check inherited filament flow support before offering a dock and size Draft and Fine layers for the smallest chosen nozzle.
+
+- Send checked H3C jobs to internal storage through Bambu Studio’s networking plug-in when the printer reports internal printing and no USB drive. Keep FTPS for a ready drive. Recheck storage, the selected tools and the exact project before dispatch. Treat a missing native receipt as uncertain and never repeat a submission automatically.
+- Let Counterpart arrange independent STL projects on one H3C plate. Keep each model’s size and orientation, give shared spool groups one filament number and reject layouts that do not fit. Use fresh reports for multi-colour proposals, ignore residual data from empty docks and catch duplicate assignments and known nozzle diameter or flow mismatches before slicing.
+- Report the selected printer’s limits, tools, nozzle diameters, dock assignments and loaded filaments for a design pass. Keep stale or conflicting inventories unknown. The design context exposes no credentials, local paths or job details and cannot authorize a print.
+- Speed up the eight CAD views and skip solid-engine imports for mesh-only builds, including edits to existing 3MF projects.
+- Handle macOS temporary directories in the confined Python runtime. Keep read-only inputs protected under both spellings of the same temporary path.
+- Allow a checked H3C project to start when an AMS-3H spool is ready to feed its empty Standard tool. Verify the plate's filament selections, the dock address of a picked or parked tool, the rack read state and the spool before dispatch. Stop if a selected spool's reported filament ID or colour changes during preflight or upload.
+- Recognize a named H3C job canceled on firmware 01.01.03.00 when the fresh report retains `FAILED`, `fail_reason` 0300400C and zero print error. Recheck the job and all active errors without clearing printer state.
+- Read missing error descriptions from the selected Studio installation. Report the affected H3C tool when the printer detects a detached tool, including one outside the print's selected docks.
+- Refresh filament profiles and colour names when the selected slicer's profile files change. If the printer reports spools but none have a matching preset, tell Counterpart which printer needs slicer profiles.
+
 ## [1.1.124] – 2026-12-20
 
 - Decode Bambu Lab P3C (`N11`) live seven-nozzle reports through the shared read-only `toolRack` status shape in `get_printer_status`, exposing its calibrated B-type holder, seven nozzle entries, optional non-negative `sourceId`/`targetId` swap IDs, and seven-tray `AMS-B` unit while keeping H3C-only `AMS-3H` drying zones and `dockTray` mappings scoped to H3C. P3C remains status-only (no printing, upload, heating, resume, or AMS writes).

@@ -20,6 +20,8 @@ import { DIAGNOSTICS_OUTPUT_SCHEMA } from "../dist/counterpart/diagnostics.js";
 import { BAMBU_STAGES, BAMBU_STAGES_SOURCE } from "../dist/printers/bambu-stages.js";
 import { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES } from "../dist/safety/hms-messages.js";
 import { HIDDEN_HMS_SOURCE } from "../dist/safety/hidden-hms.js";
+import { validatePrinterState } from "../dist/safety/printer-state.js";
+import { freshH3c } from "./support/h3c.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const validator = new AjvJsonSchemaValidator();
@@ -283,6 +285,86 @@ test("counterpart_make_3mf keeps parts' relative positions with one shared plate
   assert.deepEqual(transform, [1, 0, 0, 0, 1, 0, 0, 0, 1, 128 - 1.125, 128, -5]);
 });
 
+test("Print Together keeps independent STL origins, scale and spool groups on one H3C plate", async t => {
+  const f = parts(t);
+  const {client, tools} = await server(t, {BAMBU_MODEL:"h3c", BAMBU_SERIAL:"32XFIXTURE"});
+  const info = (await client.callTool({name:"counterpart_printer_info",arguments:{configured_only:true}})).structuredContent;
+  assert.equal(info.capabilities.plateLayout,true);
+  assert.equal(info.capabilities.plateFilamentLimit,9);
+  assert.deepEqual(tools.find(tool => tool.name === "counterpart_make_3mf").inputSchema.properties.layout.enum, ["assembly","plate"]);
+  const out = path.join(f.directory,"plate.3mf");
+  const files = [f.top, f.base, f.side];
+  const before = files.map(file => fs.readFileSync(file));
+  const input = files.map((stl_path,i) => ({stl_path, name:["Clip", "Brown & blue", "Foot"][i], filament:[1,2,1][i]}));
+  const made = await client.callTool({name:"counterpart_make_3mf",arguments:{out_path:out, layout:"plate", parts:input}});
+  assert.ok(!made.isError, made.content[0].text);
+  assert.equal(made.structuredContent.objects,3);
+  assert.equal(made.structuredContent.filaments,2);
+  assert.deepEqual(made.structuredContent.parts.map(({triangles,...p}) => p), input);
+  const {model} = await readModel(out);
+  const translations = [...model.matchAll(/<item objectid="(\d+)" transform="([^"]+)"/g)].map(([,id,matrix],i) => {
+    assert.equal(Number(id),i+4);
+    const values = matrix.split(" ").map(Number);
+    assert.deepEqual(values.slice(0,9), [1,0,0,0,1,0,0,0,1]);
+    return values.slice(9);
+  });
+  assert.equal(translations.length,3);
+  const boxes = translations.map(([x,y,z],i) => {
+    const [x0,y0,z0,w,d] = [[-5,-5,15,10,10],[-10,-10,5,20,20],[10,-2.5,5,2.25,5]][i];
+    assert.equal(z+z0,0);
+    const b = {left:x+x0, front:y+y0, right:x+x0+w, back:y+y0+d};
+    assert.ok(b.left >= 6 && b.front >= 6 && b.right <= 324 && b.back <= 314);
+    return b;
+  });
+  for (const [i,a] of boxes.entries()) for (const b of boxes.slice(i+1))
+    assert.ok(a.right+8 <= b.left || b.right+8 <= a.left || a.back+8 <= b.front || b.back+8 <= a.front);
+  const read = (await client.callTool({name:"list_3mf_plates",arguments:{three_mf_path:out}})).structuredContent;
+  assert.equal(read.plate_count,1);
+  assert.deepEqual(read.plates[0].parts.map(p => [p.name,p.filament]),input.map(p => [p.name,p.filament]));
+  assert.deepEqual(read.plates[0].build_items,[0,1,2]);
+  assert.deepEqual(read.plates[0].filaments.map(p=>p.index),[1,2]);
+  assert.deepEqual(files.map(file => fs.readFileSync(file)),before);
+});
+
+test("Print Together handles nine independent tools and shared groups. An unsafe or impossible layout writes nothing",async t=>{
+  const f=parts(t);
+  const item={stl_path:f.base,name:"Box"};
+  const out_path=path.join(f.directory,"rejected.3mf");
+  const attempt=(parts,model="h3c")=>makeCounterpart3mf({out_path,layout:"plate",parts},model);
+  await assert.rejects(attempt([item,item],"p1s"), /H3C/);
+  await assert.rejects(attempt([item]), /two projects/);
+  await assert.rejects(attempt([item,{...item,filament:3}]), /gaps/);
+  await assert.rejects(attempt(Array(10).fill(item)), /nine docks/);
+  await assert.rejects(attempt(Array(65).fill({...item,filament:1})), /64/);
+  for (const [dimensions,failure] of [[[0,10,10],/three-dimensional/],[[325,10,10],/too large/],[[10,10,326],/too large/],[[310,300,5],/full size/]]) {
+    fs.writeFileSync(f.top,boxStl([0,0,0],dimensions));
+    await assert.rejects(attempt([item,{...item,stl_path:f.top}]),failure);
+    assert.equal(fs.existsSync(out_path),false);
+  }
+  const many=Array.from({length:64},(_,i)=>({...item,name:"Part "+i,filament:i%9+1}));
+  const result=await attempt(many);
+  assert.equal(result.filaments,9);
+  const {model}=await readModel(out_path);
+  const transforms=[...model.matchAll(/<item objectid="\d+" transform="([^"]+)"/g)].map(m=>m[1].split(" ").map(Number).slice(9));
+  assert.equal(transforms.length,64);
+  for(const [i,[x,y,z]] of transforms.entries()){
+    assert.ok(x>=16 && x<=314 && y>=16 && y<=304 && z===-5);
+    for(const [xx,yy] of transforms.slice(i+1)) assert.ok(Math.abs(xx-x)>=28 || Math.abs(yy-y)>=28);
+  }
+  await assert.rejects(attempt(many),/already exists/);
+});
+
+test("design context keeps configured limits offline without exposing host, serial or a fictitious loaded inventory", async t => {
+  const { client } = await server(t,{BAMBU_MODEL:"a1mini",BAMBU_SERIAL:"030FIXTURE",MCP_HTTP_JSON_RESPONSE:"0"});
+  const result = await client.callTool({name:"counterpart_design_context",arguments:{configured_only:true}});
+  assert.equal(result.structuredContent.inventory,"unknown");
+  assert.equal(result.structuredContent.model,"A1 Mini");
+  assert.deepEqual(result.structuredContent.volumeMm,[180,180,180]);
+  assert.equal(result.structuredContent.maxC.bed,80);
+  assert.doesNotMatch(result.content[0].text,/030FIXTURE|printer-secret|127\.0\.0\.1|loaded|tools/);
+  assert.equal((await client.callTool({name:"counterpart_printer_info",arguments:{}})).structuredContent.capabilities.plateLayout,undefined);
+});
+
 test("counterpart_make_3mf refuses overwrites, missing directories, bad parts and unknown arguments", async t => {
   const f = parts(t);
   const existing = path.join(f.directory, "existing.3mf");
@@ -323,6 +405,70 @@ async function server(t, env = {}, files = {}) {
   const { tools } = await client.listTools();
   return { client, tools, directory };
 }
+
+test("per-filament nozzles require a supported H3C Studio project with complete choices", async t => {
+  const f = parts(t);
+  const file = path.join(f.directory, "model.3mf");
+  await makeCounterpart3mf({out_path:file, parts:[{stl_path:f.base,name:"Body"},{stl_path:f.top,name:"Lid",filament:2}]});
+  const {client} = await server(t, {SLICER_TYPE:"bambustudio", SLICER_PATH:process.execPath, BAMBU_MODEL:"h3c"});
+  const nozzle = {diameter:0.2,flow:"standard"};
+  const args = {stl_path:file, filament_nozzles:[nozzle,nozzle], use_printer_filaments:false};
+  for (const [change,reason] of [
+    [{stl_path:f.base}, /H3C 3MF/],
+    [{nozzle_volume_type:"Standard"}, /either filament_nozzles/],
+    [{filament_nozzles:[{...nozzle,flow:"high_flow"}]}, /Use Standard/],
+    [{}, /compatible filament profile/],
+    [{load_filaments:"a;b;c"}, /one profile per H3C/],
+    [{load_filaments:"a",slice_plate:0}, /Select one H3C plate/],
+  ]) {
+    const result = await client.callTool({name:"slice_stl",arguments:{...args,...change}});
+    assert.ok(result.isError);
+    assert.match(result.content[0].text,reason);
+  }
+});
+
+const studio = process.env.H3C_STUDIO_EXECUTABLE;
+test("Studio slices two joined parts of one assembly with different H3C diameters and flows", {skip:!studio}, async t => {
+  const f = parts(t);
+  const file = path.join(f.directory,"joined.3mf");
+  await makeCounterpart3mf({out_path:file,parts:[
+    {stl_path:f.base,name:"Base"},{stl_path:f.side,name:"Fine tab",filament:2},
+  ]});
+  // Studio itself creates bamboo_model directly under the OS temporary directory.
+  const scratch = trackedMkdtempSync(path.join(os.tmpdir(),"counterpart-studio-"));
+  const {client} = await server(t, {SLICER_TYPE:"bambustudio",SLICER_PATH:studio,BAMBU_MODEL:"h3c",BAMBU_SERIAL:"32XTEST",
+    TMPDIR:scratch, TMP:scratch, TEMP:scratch, HOME:scratch, BAMBU_PROFILES_ROOT:""});
+  t.after(() => fs.rmSync(scratch,{recursive:true,force:true}));
+  const profiles = path.resolve(path.dirname(studio),"../Resources/profiles/BBL/filament");
+  const files = ["0.6","0.2"].map(size=>path.join(profiles,"Bambu PLA Basic @BBL H3C "+size+" nozzle.json"));
+  const args = {stl_path:file, filament_nozzles:[{diameter:0.6,flow:"high_flow"},{diameter:0.2,flow:"standard"}],
+    nozzle_diameter:"0.4",load_filaments:files.join(";"),use_printer_filaments:false};
+  const result = await client.callTool({name:"slice_stl",arguments:args});
+  assert.ok(!result.isError,result.content[0].text);
+  const zip = await JSZip.loadAsync(fs.readFileSync(result.structuredContent.path));
+  const info = await zip.file("Metadata/slice_info.config").async("string");
+  assert.match(info,/<filament id="1"[^>]*group_id="0" nozzle_diameter="0.60" volume_type="High Flow"/);
+  assert.match(info,/<filament id="2"[^>]*group_id="1" nozzle_diameter="0.20" volume_type="Standard"/);
+  const gcode = await zip.file("Metadata/plate_1.gcode").async("string");
+  assert.match(gcode,/^T0$/m);
+  assert.match(gcode,/^T1$/m);
+  for (const nozzle_diameter of ["0.2", "0.4"]) {
+    const detail = await client.callTool({name:"slice_stl",arguments:{...args,nozzle_diameter,quality:"draft"}});
+    assert.ok(!detail.isError,detail.content[0].text);
+    const detailZip = await JSZip.loadAsync(fs.readFileSync(detail.structuredContent.path));
+    const detailGcode = await detailZip.file("Metadata/plate_1.gcode").async("string");
+    assert.equal(detailGcode.match(/^; layer_height = (.*)$/m)?.[1].trim(),"0.14");
+  }
+  const single = await client.callTool({name:"slice_stl",arguments:{...args,stl_path:f.base,nozzle_diameter:"0.6",
+    filament_nozzles:args.filament_nozzles.slice(0,1),load_filaments:files[0]}});
+  assert.ok(!single.isError,single.content[0].text);
+  const singleZip = await JSZip.loadAsync(fs.readFileSync(single.structuredContent.path));
+  assert.match(await singleZip.file("Metadata/slice_info.config").async("string"),
+    /<filament id="1"[^>]*group_id="0" nozzle_diameter="0.60" volume_type="High Flow"/);
+  const incompatible = await client.callTool({name:"slice_stl",arguments:{...args,load_filaments:files.reverse().join(";")}});
+  assert.ok(incompatible.isError);
+  assert.match(incompatible.content[0].text,/compatible/);
+});
 
 test("counterpart tools declare outputSchemas and return structuredContent with the same JSON as text", async t => {
   const { client, tools } = await server(t, { MCP_HTTP_JSON_RESPONSE: "0" });
@@ -563,6 +709,37 @@ test("V2 reports take the active extruder's packed temperature and loaded filame
   assert.deepEqual(progress(report(0, [(255 << 8) | 0]), { serial: "20PTEST", model: "x2d" }).activeFilament, { slot: "255", material: "PLA", color: "#FFFFFF" });
   // Without device.extruder, the legacy fields are used.
   assert.deepEqual(progress({ gcode_state: "RUNNING", nozzle_temper: 205, nozzle_target_temper: 210, ams: { ...ams, tray_now: "1" } }).temps.nozzle, { actual: 205, target: 210 });
+});
+
+test("H3C describes a detached tool from the selected Studio installation even before its first GUI launch", (t) => {
+  const dir = trackedMkdtempSync(path.join(os.tmpdir(), "studio-h3c-hms-"));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const resources = path.join(dir, "BambuStudio.app", "Contents", "Resources");
+  const hms = path.join(resources, "hms");
+  fs.mkdirSync(hms, {recursive: true});
+  fs.mkdirSync(path.join(resources, "profiles", "BBL", "machine"), {recursive: true});
+  const table = text => JSON.stringify({data: {device_hms: {en: [{ecode: "1A0007000002005B", intro: text}]}}});
+  fs.writeFileSync(path.join(hms, "hms_en_32X.json"), table("Fixture: put tool 7 back in its dock."));
+  fs.writeFileSync(path.join(hms, "hms_en_31B.json"), table("Other model."));
+  for (const [key,value] of Object.entries({
+    BAMBU_STUDIO_CONFIG: path.join(dir, "settings", "BambuStudio.conf"),
+    SLICER_TYPE: "bambustudio", SLICER_PATH: path.join(resources, "..", "MacOS", "BambuStudio"), BAMBU_PROFILES_ROOT: "",
+  })) {
+    const previous = process.env[key];
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+    process.env[key] = value;
+  }
+  const status = freshH3c();
+  status.raw.hms = [{attr: 0x1a000700, code: 0x0002005b}];
+  const problem = () => progress(status.raw, {model:"h3c", serial:status.serial}).problems[0];
+  assert.equal(problem().severity, "error");
+  assert.match(problem().message, /put tool 7/);
+  const verify = () => validatePrinterState(status, {model:"h3c", nozzleDiameters:[], verifyMaterials:false});
+  assert.throws(verify, /1A00-0700-0002-005B.*put tool 7/);
+  // Empty or absent text is never permission to print, or to borrow another model's message.
+  fs.writeFileSync(path.join(hms, "hms_en_32X.json"), table(""));
+  assert.doesNotMatch(problem().message, /put tool 7|Other model/);
+  assert.throws(verify, /1A00-0700-0002-005B/);
 });
 
 test("an HMS or print_error code missing from the bundled tables uses the user's own Bambu Studio download, by serial prefix", (t) => {

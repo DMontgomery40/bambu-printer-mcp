@@ -99,6 +99,9 @@ export type PrinterInfo = {
         };
         /** counterpart_part_meshes is here: one STL per printable part of any 3MF, with its filament's colour (#691, #845). */
         partMeshes?: boolean;
+        /** Independent STL projects can be placed together with counterpart_make_3mf. */
+        plateLayout?: boolean;
+        plateFilamentLimit?: number;
     };
 };
 export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
@@ -230,6 +233,15 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
                     description: string;
                 };
                 partMeshes: {
+                    type: string;
+                    description: string;
+                };
+                plateFilamentLimit: {
+                    type: string;
+                    minimum: number;
+                    description: string;
+                };
+                plateLayout: {
                     type: string;
                     description: string;
                 };

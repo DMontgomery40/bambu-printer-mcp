@@ -94,6 +94,12 @@ test("the person's choices are checked against what's loaded now, and painted sl
   const paintedSliced = proposeFilaments({ trays: P1S, filaments, sliced: true, painted: [{ index: 3, material: "ASA" }, { index: 4, material: "ASA", prints: false }] });
   assert.deepEqual(paintedSliced.problems.map(problem => [problem.code, problem.index]), [["painted-material", 3]]);
   assert.equal(proposeFilaments({ trays: [], filaments }).problems[0].code, "nothing-loaded");
+  const unprofiled = P1S.map(t => ({...t, sliceable: false}));
+  const missing = proposeFilaments({ trays: unprofiled, filaments, printerModel: "h3c" });
+  assert.equal(missing.problems[0].code, "no-profile");
+  assert.match(missing.problems[0].message, /loaded spools.*profiles.*H3C/);
+  assert.equal(missing.mapping, undefined);
+  assert.equal(proposeFilaments({ trays: unprofiled, filaments, sliced: true }).trays.length, P1S.length);
   assert.equal(proposeFilaments({ trays: P1S, sliced: true, filaments: [{ index: 1, material: "ASA" }] }).problems[0].code, "material-not-loaded");
 });
 
@@ -298,4 +304,32 @@ test("a configured P3C does not remove print support from a separately addressed
   }});
   assert.equal(other.structuredContent?.printer.displayName, "Bambu Lab P1S", JSON.stringify(other));
   assert.equal(other.structuredContent.capabilities.print3mf, true);
+});
+
+test("H3C editable colours get distinct hotends even for identical colours, while sliced hotend groups remain authoritative", () => {
+  const wood = tray(36,"#3F231C","PLA"), other = tray(35,"#3F231C","PLA");
+  const input = {printerModel:"h3c",trays:[wood,other],filaments:[1,2].map(index => ({index,colour:wood.colour}))};
+  const suggested = proposeFilaments(input);
+  assert.equal(new Set(suggested.mapping.map(row=>row.slot)).size,2);
+  const chosen=input.filaments.map(({index})=>({index,slot:wood.slot,material:wood.material,colour:wood.colour,filamentId:wood.filamentId}));
+  for (const [extra,code] of [[{chosen},"reused-spool"],[{trays:[wood]},"insufficient-spools"]]) {
+    const result=validate(PROPOSE_FILAMENTS_OUTPUT_SCHEMA,proposeFilaments({...input,...extra}));
+    assert.equal(result.problems[0].code,code);
+    assert.equal(result.mapping,undefined);
+  }
+  for (const patch of [{sliced:true},{printerModel:"p1s"}]) {
+    const result=proposeFilaments({...input,chosen,...patch});
+    assert.deepEqual(result.mapping.map(row=>row.slot),[36,36]);
+  }
+});
+
+test("a new H3C plate avoids arbitrary material changes and preserves same-colour material requests in model order", () => {
+  const black="#000000", trays=[tray(28, black, "TPU"),tray(29, black, "PLA"),tray(30, "#FFFFFF", "PLA"),tray(31, "#777777","PLA")];
+  const propose = filaments=>proposeFilaments({printerModel:"h3c",trays,filaments});
+  const unconstrained=[{index:1,name:"Clip"},{index:2,name:"Base"}];
+  const result=propose(unconstrained);
+  assert.deepEqual(result.mapping,[{index:1,slot:29},{index:2,slot:30}]);
+  assert.equal(result.trays.length,4,"explicit selection still offers all the spools");
+  const explicit=propose([{index:1,colour:black},{index:2,material:"TPU",colour:black},{index:3,material:"PLA",colour:"#FFFFFF"}]);
+  assert.deepEqual(explicit.mapping,[{index:1,slot:29},{index:2,slot:28},{index:3,slot:30}]);
 });

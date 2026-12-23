@@ -99,7 +99,10 @@ export declare const SINGLE_OUTPUT: {
     };
     readonly required: readonly ["reason", "note", "needsChoice"];
 };
+export declare function missingProfilesMessage(model?: string): string;
 export type SingleSpoolContext = {
+    /** Resolved printer model for actionable profile errors. */
+    printerModel?: string;
     single?: unknown;
     currentSlot?: number;
     /** Fixed feeds have no selectable tray. They can still report a profile and colour. */
