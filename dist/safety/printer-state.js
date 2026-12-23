@@ -564,6 +564,10 @@ export function validatePrinterState(status, requirements) {
             const reportedType = typeof tray?.tray_type === "string" ? tray.tray_type.trim() : "";
             if (reportedType && normalizeMaterial(reportedType) !== material)
                 throw new Error(`Reported material ${reportedType} in slot ${trayIndex} contradicts declared ${materials[position]}.`);
+            // A manually mapped H3C plate must agree with the same filament types that Studio's matcher uses.
+            const projectType = rack && requirements.projectFilaments?.[position]?.type.trim();
+            if (projectType && reportedType && reportedType.toUpperCase() !== projectType.toUpperCase())
+                throw new Error(`Reported material ${reportedType} in slot ${trayIndex} does not match the sliced filament ${projectType}.`);
             const nozzleMin = trayRange(tray?.nozzle_temp_min, "minimum");
             const nozzleMax = trayRange(tray?.nozzle_temp_max, "maximum");
             if (nozzleMin !== undefined && nozzleMax !== undefined && nozzleMin > nozzleMax)

@@ -42,7 +42,7 @@ import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, F
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake } from "./design-app-setup.js";
 import { activeRackTray } from "./printers/extruders.js";
 import { AMS_3H, h3cTrayIndex, isH3cTray, rackBits } from "./ams-rack.js";
-import { checkedH3cDock, h3cFeed } from "./safety/h3c.js";
+import { checkedH3cDock, h3cDrying, h3cFeed } from "./safety/h3c.js";
 import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, nozzleWords, readFilamentNozzles, studioFlow, supportedNozzle, unloadedDock } from "./h3c-nozzles.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF, extractBambuTemplateSettings, getCollarCharmRolePolicy, hasBambuProjectSettings, hasSlicerSettingsFile, parse3MF, withExtractedSettingsCleanup } from './3mf_parser.js';
@@ -2208,6 +2208,10 @@ class BambuPrinterMCPServer {
                 const tool = tools.find(t => t.slot === tray.slot);
                 if (!tool?.type || !tool.flow) {
                     tray.hardwareIssue = `Cannot verify the nozzle at ${tray.label}. Check its size and flow.`;
+                    continue;
+                }
+                if (h3cDrying(raw, tray.slot)) {
+                    tray.hardwareIssue = `The drying zone for ${tray.label} is busy or hasn't reported an idle state. Choose another zone or refresh the spools when drying is done.`;
                     continue;
                 }
                 const feed = h3cFeed(raw, tray.slot, dock);

@@ -70,6 +70,8 @@ test("only the publishing job can request npm's publishing identity", () => {
   const workflow = fs.readFileSync(path.join(ROOT, ".github/workflows/publish.yml"), "utf8");
   const [before, publish] = workflow.split(/^  publish:$/m);
   assert.match(before, /runs-on: macos-/);
+  assert.match(before, /needs: version\s+if: needs\.version\.outputs\.publish == 'true'/);
+  assert.match(before, /npm view "\$name@\$version" version/);
   assert.doesNotMatch(before, /id-token|contents: write|secrets\./, "the build job stays read-only");
   assert.match(publish, /^    needs: native-helper$/m);
   assert.match(publish, /^      id-token: write$/m);

@@ -2,6 +2,7 @@ import { PrinterRefusal } from "../refusal.js";
 import { studioDownloadedText } from "../studio-hms-text.js";
 import { h3cFeeds } from "./h3c.js";
 import type { FilamentNozzle } from "../h3c-nozzles.js";
+import type { ProjectFilament } from "../ams-mapping.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import type { BambuClient } from "bambu-node";
 import { isDualNozzleModel, normalizeMaterial, normalizeModel } from "./limits.js";
@@ -125,6 +126,8 @@ export interface PrinterStateRequirements {
   model: string;
   nozzleDiameters: number[];
   materials?: string[];
+  /** The project retains the specific material type, including additives such as PLA-CF. */
+  projectFilaments?: ProjectFilament[];
   usedFilamentPositions?: number[];
   /** Verified physical nozzle index for each project filament, composed from the inspected plate mappings. */
   filamentNozzleIndices?: number[];
@@ -550,6 +553,10 @@ export function validatePrinterState(status: any, requirements: PrinterStateRequ
       const tray = rack ? rack.get(trayIndex)?.tray : trayIndex >= 254 ? externalTray(raw,trayIndex,model) : mappedTray(raw,trayIndex);
       const reportedType = typeof tray?.tray_type === "string" ? tray.tray_type.trim() : "";
       if (reportedType && normalizeMaterial(reportedType) !== material) throw new Error(`Reported material ${reportedType} in slot ${trayIndex} contradicts declared ${materials[position]}.`);
+      // A manually mapped H3C plate must agree with the same filament types that Studio's matcher uses.
+      const projectType = rack && requirements.projectFilaments?.[position]?.type.trim();
+      if (projectType && reportedType && reportedType.toUpperCase() !== projectType.toUpperCase())
+        throw new Error(`Reported material ${reportedType} in slot ${trayIndex} does not match the sliced filament ${projectType}.`);
       const nozzleMin = trayRange(tray?.nozzle_temp_min,"minimum");
       const nozzleMax = trayRange(tray?.nozzle_temp_max,"maximum");
       if (nozzleMin !== undefined && nozzleMax !== undefined && nozzleMin > nozzleMax) throw new Error(`Reported filament temperature range in slot ${trayIndex} is invalid.`);

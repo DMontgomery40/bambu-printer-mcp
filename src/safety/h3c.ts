@@ -144,7 +144,15 @@ function dockFeed(raw: Record<string, any>, trayIndex: number, tray: Record<stri
       ((rackBits(raw.ams?.tray_read_done_bits) ?? 0n) & (1n << BigInt(trayIndex))) !== 0n) return "empty";
 }
 
-/** The same rule before a spool is offered. The AMS being busy for now doesn't rule a dock out, but another filament in its hotend does. */
+/** A drying pair is unavailable without affecting the other seven docks. */
+export function h3cDrying(raw: Record<string, any>, trayIndex: number): boolean {
+  const units = raw.ams?.ams;
+  const unit = Array.isArray(units) && units.find(item => String(item?.id) === String(AMS_3H));
+  const zone = unit && rackZones(unit)?.find(entry => entry.trays.includes(trayIndex));
+  return !!zone && !idleZone(zone);
+}
+
+/** The same feed check before a spool is offered. */
 export function h3cFeed(raw: Record<string, any>, trayIndex: number, dock: ReturnType<typeof checkedH3cDock>): "engaged" | "empty" | undefined {
   const find = (entries: unknown, id: number) => Array.isArray(entries) ? entries.find(item => String(item?.id) === String(id)) : undefined;
   const tray = find(find(raw.ams?.ams, AMS_3H)?.tray, dock.slot_id) ?? {};

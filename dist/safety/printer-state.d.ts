@@ -1,4 +1,5 @@
 import type { FilamentNozzle } from "../h3c-nozzles.js";
+import type { ProjectFilament } from "../ams-mapping.js";
 import type { BambuClient } from "bambu-node";
 export declare const MODEL_IDS: Record<string, string>;
 export declare const SERIAL_MODELS: Record<string, string>;
@@ -8,6 +9,8 @@ export interface PrinterStateRequirements {
     model: string;
     nozzleDiameters: number[];
     materials?: string[];
+    /** The project retains the specific material type, including additives such as PLA-CF. */
+    projectFilaments?: ProjectFilament[];
     usedFilamentPositions?: number[];
     /** Verified physical nozzle index for each project filament, composed from the inspected plate mappings. */
     filamentNozzleIndices?: number[];

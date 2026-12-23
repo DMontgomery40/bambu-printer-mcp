@@ -320,7 +320,7 @@ for (const [name, plate, docks, expected] of [
   });
 }
 
-// PLA-CF is PLA to the dispatch check, which compares families. A spool of one still isn't the other.
+// PLA-CF and PLA share a temperature family, but the sliced material types are distinct.
 for (const [material, sku] of [["PETG", "GFG00"], ["PLA-CF", "GFA50"]]) test(`PLA and ${material} parts that share a hotend are never given one dock`, async t => {
   const run = await server(t, rack([{ dock: 0, color: WHITE }, { dock: 1, color: BLACK, material, sku }]), {
     file: { gcode: sharedJob.replace("filament_type = PLA;PLA", `filament_type = PLA;${material}`), project: { filament_type: ["PLA", material] }, skus: ["GFA00", sku] } });
@@ -334,7 +334,24 @@ for (const [material, sku] of [["PETG", "GFG00"], ["PLA-CF", "GFA50"]]) test(`PL
   assert.deepEqual((await run.resolve()).missing.map(m => m.reason), ["no_loaded_match", "no_loaded_match"]);
   const printed = await run.print();
   assert.match(printed.content[0].text, new RegExp(`GFA00 \\(0\\.4 mm standard, sharing one hotend with ${sku}\\)`));
+  const manual = await run.print({ auto_match_ams: undefined, ams_slots: [28, 28] });
+  assert.match(manual.content[0].text, material === "PETG"
+    ? /Reported material PLA in slot 28 contradicts declared PETG/
+    : /Reported material PLA in slot 28 does not match the sliced filament PLA-CF/);
   assert.deepEqual(await run.events(), []);
+});
+
+test("a drying pair stays visible while both proposal and dispatch use the idle zone", async t => {
+  const status = rack([{dock: 5, color: WHITE}, {dock: 0, color: WHITE}, {dock: 8, color: BLACK}]);
+  status.raw.ams.ams[0].zone_info[0].dry_time = 10;
+  const run = await server(t, status);
+  const answer = await run.propose([BODY, LID]);
+  assert.match(answer.unavailable.find(spool => spool.slot === 33).reason, /drying zone/);
+  assert.deepEqual(slotsOf(answer.mapping), [28, 36]);
+  assert.deepEqual((await run.resolve()).ams_slots, [28, 36]);
+  const automatic = await run.print();
+  assert.notEqual(automatic.isError, true, automatic.content?.[0]?.text);
+  assert.deepEqual((await run.events()).at(-1).print.ams_mapping, [28, 36]);
 });
 
 test("a chosen dock is checked against every part its hotend prints", () => {
