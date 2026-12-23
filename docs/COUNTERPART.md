@@ -25,12 +25,14 @@ The companion runs on your Mac or Linux computer, spawns `bambu-printer-mcp` (fo
 
 Both MCPs expose the same `counterpart/1` and `cad/1` contracts:
 
-- Printer and job contract: `counterpart_printer_info`, `counterpart_print_progress`, `counterpart_discover_printers`, `counterpart_setup_fields`, `counterpart_propose_filaments`, `counterpart_make_3mf`, `counterpart_part_meshes`, `counterpart_print_record`, `counterpart_print_assess`, `counterpart_diagnostics`, and `counterpart_self_check` (plus `counterpart_print_route` on Bambu for LAN/Cloud route selection).
+- Printer and job contract: `counterpart_printer_info`, `counterpart_print_progress`, `counterpart_discover_printers`, `counterpart_setup_fields`, `counterpart_design_context`, `counterpart_propose_filaments`, `counterpart_make_3mf` (including `layout: "plate"` for arranging independent STL projects onto one editable 3MF plate), `counterpart_part_meshes`, `counterpart_print_record`, `counterpart_print_assess`, `counterpart_diagnostics`, and `counterpart_self_check` (plus `counterpart_print_route` on Bambu for LAN/Cloud route selection).
 - Headless CAD and guidance contract: `cad_status`, `cad_setup`, `cad_run`, `cad_examples`, `cad_check_fit`, `design_guidance`, and the `cad_design` and `fdm_*` prompts.
 
-### Load design guidance
+### Load design guidance and printer context
 
 Call `counterpart_printer_info` with `configured_only: true`. Its `designPrompts` field supplies the names for `prompts/get`. Read `design` and `slicing` for a design pass. Read `cad` for a code design when available. Use `cad_status` to check whether the engine is ready.
+
+Call `counterpart_design_context` to give a design worker the selected printer's build volume, temperature ceilings, installed tools, nozzle diameters, flow ratings, dock assignments, and loaded filaments. Stale or conflicting live reports stay unknown rather than falling back to configured values, and the design context exposes no credentials, local paths, or job details and never authorizes physical printing. Clients such as Counterpart pass the user's separate spare-filament library beside this live inventory so a design can plan for an unloaded roll without treating it as loaded on the printer.
 
 Each item in `onDemand` has a `name` and a `when` condition. Pass those instructions to the worker with the tool named in `onDemandTool` (currently `design_guidance`). The topics are tool arguments. Some have no separate prompt. For a clip fitted over an existing part, the worker reads both the fit and flexure topics. The tool accepts one name per call. This works without a live printer.
 
@@ -137,10 +139,11 @@ From `<name>.use.step` alone, the trusted inspector checks:
 
 We keep a strict line between parts that actually ran on hardware and checks that are verified only in software and tests.
 
-### Documented physical prints and hardware lessons (Bambu Lab P1S & X1C)
+### Documented physical prints and hardware lessons (Bambu Lab P1S, X1C & H3C)
 
 Every real failure below directly changed the MCPs or Counterpart:
 
+- **Bambu Lab H3C multi-toolhead & dock-5 prints (firmware `01.01.03.00`, December 2026):** Counterpart on Mac sliced and printed a two-colour 12-layer PLA tag across two 0.4 mm Standard docks (docks 1 and 3, `FINISH` with zero errors) and a single-spool translucent teal PETG Forester phone mount on dock 5 after re-reading the unverified hotend — directly catching duplicate nozzle-diameter handoff fields, unverified-nozzle dock reporting, and macOS build123d disk-renumber (`st_dev`) recovery.
 - **Monitor-arm mic mount (`7f157a66`):** RØDE VideoMic GO II onto a 36 mm round monitor arm from a photo with a ruler; three design passes; printed on a Bambu Lab P1S and confirmed working.
 - **Two-colour guitar pick (`a2bfa85a`):** Black pick with yellow inlaid text printed from iPhone to P1S using per-part AMS colour mapping; confirmed on device.
 - **AirPods Max desk hanger (`5158831c`):** Early upright prints failed at layers 0 and 17 due to a floating cantilever; re-orienting onto its side printed cleanly and worked. A later under-desk-screw reprint hit a clogged/broken P1S nozzle around 30 mm height and printed air through layer 400/400 — directly motivating per-job flight records (`counterpart_print_record`) and camera-based early-layer checks (`counterpart_print_assess`).
@@ -153,6 +156,7 @@ Every real failure below directly changed the MCPs or Counterpart:
 
 ### Verified in software and automated tests — **not** physically printed or bench-tested
 
+- **H3C mixed nozzle diameters and mixed flow slicing:** Verified offline with real Bambu Studio `2.9.2.65` output (all nine docks in one job, 0.2/0.4/0.6/0.8 mm mixed-diameter plates, equal-diameter Standard vs High Flow, and single-spool non-default nozzle sizes) against simulated printer racks; not yet physically printed on mixed-diameter or High Flow hardware.
 - **All 19 `cad_examples` cookbook scripts:** Built and validated headlessly through `cad_run` on Linux (`tests/cad-examples.test.mjs`), not physically printed.
 - **`purpose.py` physics and VHB tape fixtures:** Verified mathematically and geometrically across `tests/cad-purpose.test.mjs` (28 tests plus `.github/workflows/cad-purpose.yml` CI from 1.1.111 / 1.2.86) and `tests/cad-bodies.test.mjs` (11 tests). No physical drop, vibration, or peel bench test of VHB adhesive loads is documented.
 - **Prototype code-CAD bottle holder and articulated unicorn:** Reported in [docs/CAD.md](./CAD.md) as software-verified prototypes only (with documented pose/scan-collision caveats), not physically printed.
