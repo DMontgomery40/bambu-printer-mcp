@@ -14,6 +14,34 @@ export function dockOrder(nozzles) {
     const first = nozzles.every(nozzle => nozzle?.autoFeed) ? 1 : -1;
     return (a, b) => first * (Number(!!a?.empty) - Number(!!b?.empty));
 }
+/** Place as many hotend groups as possible. Pairs arrive in preference order and held choices never move. */
+export function matchDocks(pairs, docks = new Map()) {
+    const groups = new Set(pairs.map(pair => pair.group));
+    /** How many of the groups still waiting can each get a dock of their own once `taken` are placed (augmenting paths). */
+    const placeable = (taken) => {
+        const used = new Set(taken.values()), holder = new Map();
+        const place = (group, seen) => pairs.some(({ group: other, tray }) => {
+            if (other !== group || used.has(tray) || seen.has(tray))
+                return false;
+            seen.add(tray);
+            const holding = holder.get(tray);
+            if (holding !== undefined && !place(holding, seen))
+                return false;
+            holder.set(tray, group);
+            return true;
+        });
+        return [...groups].filter(group => !taken.has(group) && place(group, new Set())).length;
+    };
+    // Counting groups, not requiring all of them: one that no dock fits must not cost the others theirs.
+    let waiting = placeable(docks);
+    for (const { group, tray } of pairs) {
+        if (docks.has(group) || [...docks.values()].includes(tray) || placeable(new Map(docks).set(group, tray)) < waiting - 1)
+            continue;
+        docks.set(group, tray);
+        waiting--;
+    }
+    return docks;
+}
 export function nozzleWords(diameter, flow, type) {
     const words = { highflow: "high flow", tpuhighflow: "TPU high flow", e3dhighflow: "E3D high flow",
         stainlesssteel: "stainless steel", hardenedsteel: "hardened steel", tungstencarbide: "tungsten carbide" };

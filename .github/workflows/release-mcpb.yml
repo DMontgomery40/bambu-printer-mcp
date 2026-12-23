@@ -11,11 +11,45 @@ concurrency:
 permissions: {}
 
 jobs:
+  # Builds the same universal helper as publish.yml, from the tagged commit. Only that one file leaves this job, and
+  # its SHA-256 travels separately, as a job output.
+  native-helper:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.helper.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - run: npm ci
+      - run: npm run build
+      - run: npm run build:native:release
+      - name: Record the helper's SHA-256
+        id: helper
+        run: |
+          sha256=$(shasum -a 256 native/macos-universal/bambu-native-print | cut -d ' ' -f 1)
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+      - run: node --test tests/native-mac.test.mjs tests/native-release.test.mjs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: bambu-native-print-macos
+          path: native/macos-universal/bambu-native-print
+          if-no-files-found: error
+
   package:
     name: package mcpb
+    needs: native-helper
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      NATIVE_HELPER_SHA256: ${{ needs.native-helper.outputs.sha256 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
 
@@ -40,6 +74,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: bambu-native-print-macos
+          path: ${{ runner.temp }}/native-helper
+
+      - name: Accept only the helper the macOS job built
+        run: node scripts/native-release.mjs stage "$RUNNER_TEMP/native-helper/bambu-native-print"
+
       - name: Build and pack extension
         run: npm run package:mcpb
 
@@ -57,7 +99,7 @@ jobs:
           if-no-files-found: error
 
   verify-desktop:
-    needs: package
+    needs: [native-helper, package]
     strategy:
       fail-fast: false
       matrix:
@@ -75,9 +117,11 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: bambu-printer-mcpb
-      - name: Initialize the exact release archive and exercise native image processing
+      # On macOS this also prints to a simulated H3C without a USB drive through the archive's own helper.
+      - name: Initialize the exact release archive and exercise its native image processing and macOS helper
         env:
           MCPB_TEST_ARCHIVE: bambu-printer-mcp.mcpb
+          NATIVE_HELPER_SHA256: ${{ needs.native-helper.outputs.sha256 }}
         run: node --test tests/mcpb-packaging.test.mjs
 
   publish-asset:

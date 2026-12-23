@@ -26,6 +26,11 @@ export declare function dockFits(tool: DockTool | undefined, nozzle: SlicedNozzl
 export declare function unloadedDock(label: string | null, tool: DockTool | undefined, nozzle: SlicedNozzle | undefined): string | undefined;
 /** Which of two equal docks to use. A loaded hotend needs nothing from the AMS, so it goes first, unless a part the file doesn't load may need it. */
 export declare function dockOrder(nozzles: (SlicedNozzle | undefined)[]): (a: DockTool | undefined, b: DockTool | undefined) => number;
+/** Place as many hotend groups as possible. Pairs arrive in preference order and held choices never move. */
+export declare function matchDocks<T>(pairs: Array<{
+    group: number;
+    tray: T;
+}>, docks?: Map<number, T>): Map<number, T>;
 export declare function nozzleWords(diameter: number, flow?: string, type?: string): string;
 export declare const FILAMENT_NOZZLE_SCHEMA: {
     readonly type: "object";

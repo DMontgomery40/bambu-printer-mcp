@@ -453,14 +453,17 @@ test("H3C proposes a separate profile and nozzle for each dock only when the cli
   extraFiles["template.json"] = {name:"rack-template",inherits:"rack-flows"};
   const variants = ["Direct Drive Standard","Direct Drive High Flow"];
   extraFiles["flows.json"] = {name:"rack-flows",filament_extruder_variant:variants};
-  const read = async (per_filament_nozzles=true,rackRules=true) => (await inventoryFixture(t,{
-    binary:"bin/studio",profiles:"profiles",override:true,bambuModel:"h3c",status,rackRules,extraFiles,
+  const read = async (per_filament_nozzles=true,rackRules=true,bambuModel="h3c") => (await inventoryFixture(t,{
+    binary:"bin/studio",profiles:"profiles",override:true,bambuModel,status,rackRules,extraFiles,
     tool:"counterpart_propose_filaments",args:{filaments:[{index:1},{index:2}],per_filament_nozzles,
       chosen:[{index:1,slot:36},{index:2,slot:28}]},
   })).inventory;
   const proposal = await read();
   assert.deepEqual(proposal.problems,[]);
   assert.deepEqual(proposal.mapping,[{index:1,slot:36},{index:2,slot:28}]);
+  const observed = await read(true, true, "");
+  assert.deepEqual(observed.mapping, proposal.mapping);
+  assert.deepEqual(observed.trays.map(t=>t.nozzle), proposal.trays.map(t=>t.nozzle));
   for (const [slot,diameter,flow] of [[36,0.6,"high_flow"],[28,0.2,"standard"]]) {
     const tray = proposal.trays.find(t=>t.slot===slot);
     assert.deepEqual(tray.nozzle,{diameter,flow});

@@ -60,7 +60,7 @@ an existing slicer before suggesting an install. For FULU/Orca CLI auto-slicing,
 require MCP 1.1.11+ and its matching installed profile tree (see guide).
 A slicer is not needed here to print a pre-sliced file. Configure the optional FULU
 BambuNetwork bridge only if I choose it, and explain its runtime/auth needs.
-X2D supports status and slicing; native printing requires macOS or x86-64 Linux and a locally built helper.
+X2D supports status and slicing. For native printing, use the bundled helper on macOS or install the [Linux helper](#x2d-native-transport-linux) on x86-64.
 
 If this harness does not already provide code mode or an equivalent, suggest
 a compatible code-mode integration as an optional addition. It is not required;
@@ -610,7 +610,7 @@ In Counterpart, a client that reads `counterpart_setup_fields` → model → `st
 
 Set `BAMBU_MODEL=h3c` for a Bambu Lab H3C (model ID `N10`, serial prefix `32X`). Use the H3C preset in Bambu Studio. The [H3C slicing guide](docs/SLICING.md#h3c-with-ams-3h) covers supported profiles and the LAN print path. Call `get_printer_filaments` and `resolve_3mf_ams_slots` before printing. Use the returned absolute tray numbers **28–36** for the nine AMS-3H docks in `ams_slots`. A physical hotend ID or a local tray number does not identify a print slot.
 
-With a ready USB drive, H3C LAN printing uses FTPS. Without a drive, a printer reporting internal storage support uses Bambu Studio’s networking plug-in and the native helper bundled with the macOS npm release. Keep LAN Only and Developer Mode enabled. If Studio lacks H3C presets, point `SLICER_PATH` at the executable inside a Studio installation that includes them.
+With a ready USB drive, H3C LAN printing uses FTPS. Without a drive, a printer reporting internal storage support uses Bambu Studio’s networking plug-in and the macOS helper included in the npm package and the released `.mcpb` desktop extension. Keep LAN Only and Developer Mode enabled. If Studio lacks H3C presets, point `SLICER_PATH` at the executable inside a Studio installation that includes them.
 
 Use `filament_nozzles` to select one hotend for an STL or to mix diameters or Standard and High Flow hotends on one plate or within an assembly. Each entry pairs a project filament with its nozzle size and flow. The corresponding AMS-3H tray must have a matching tool at print time. We tested mixed slicing offline with Studio 2.9.2.65 and a simulated nine-dock rack.
 
@@ -1138,9 +1138,9 @@ Call an allowed read-only probe such as `{"method": "net.is_user_login", "payloa
 
 #### X2D native transport (macOS)
 
-Install Bambu Studio and its networking plug-in. The npm release includes a universal helper for Apple silicon and Intel Macs. Counterpart installs it with the server update. The helper loads the plug-in from Studio at runtime. The plug-in stays on your Mac.
+Install Bambu Studio and its networking plug-in. The npm package and the released `.mcpb` desktop extension include a universal helper for Apple silicon and Intel Macs. Counterpart installs it with the server update. The helper loads the plug-in from Studio at runtime. The plug-in stays on your Mac.
 
-For a source checkout or an extracted desktop extension, install the Apple command-line developer tools and run `npm run build:native` in that directory after each update. The server finds the helper relative to the installed package. A trusted server setting `BAMBU_NATIVE_HELPER` can select an alternate executable. For Linux, see [X2D native transport (Linux)](#x2d-native-transport-linux). Windows supports X2D status and slicing only.
+For a source checkout or a development bundle without the helper, install the Apple command-line developer tools and run `npm run build:native` in that directory after each update. The server finds the helper relative to the installed package. A trusted server setting `BAMBU_NATIVE_HELPER` can select an alternate executable. For Linux, see [X2D native transport (Linux)](#x2d-native-transport-linux). Windows supports X2D status and slicing only.
 
 For X2D, `print_3mf` defaults to `connection_mode: "bambu_native"`; legacy `lan_mqtt_ftps` requests are redirected to it. Supply `ams_slots`, a complete project-level `ams_mapping`, or `auto_match_ams: true`. A job that uses only one external spool requires explicit `use_ams: false`; a job mixing AMS trays with the external spools maps them as `254` (left/deputy nozzle) and `255` (right/main nozzle). Raw `ams_mapping2` and nozzle/extra-option overrides are rejected before dispatch; the server derives both AMS representations from the checked structured mapping. Model/nozzle/material inspection and fresh printer-state checks apply before the helper receives a private snapshot. The native helper requests fresh shared printer-state authorization immediately before each print submission, including a certificate retry, and before checked heating, resume, or error-clearing commands; custom helpers must support this handshake. Stop and heater-off remain available without preflight. Native upload-only requests use the same all-plate inspection as FTPS uploads. They accept `project_name`, `preset_name`, `bed_type`, and an existing `plate_index`; AMS, nozzle, and calibration print options are rejected. Use `print_3mf` for checked print settings.
 

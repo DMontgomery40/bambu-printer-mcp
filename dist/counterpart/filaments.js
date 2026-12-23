@@ -6,7 +6,7 @@
  */
 import fs from "node:fs";
 import { AMS_3H } from "../ams-rack.js";
-import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, nozzleWords, unloadedDock } from "../h3c-nozzles.js";
+import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, matchDocks, nozzleWords, unloadedDock } from "../h3c-nozzles.js";
 import { blockingTool, missingProfilesMessage, proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT } from "./single-spool.js";
 import path from "node:path";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
@@ -118,7 +118,8 @@ export function matchColours(model, trays, options = {}) {
 }
 /**
  * A sliced H3C plate: each hotend group prints from one dock of its own, whose spool and tool suit every filament in the
- * group. The closest colours are placed first. `chosen` holds a filament's group to that slot.
+ * group. The closest colours are placed first, unless that would leave fewer groups with a dock. `chosen` holds a
+ * filament's group to that slot.
  */
 function assignDocks(filaments, trays, plate, chosen = new Map()) {
     const part = (index) => plate.parts.find(item => item.index === index);
@@ -137,9 +138,7 @@ function assignDocks(filaments, trays, plate, chosen = new Map()) {
         return { group, tray, cost: away.length ? away.reduce((sum, value) => sum + value) : Number.MAX_VALUE };
     }));
     const order = dockOrder(plate.parts.map(item => item.nozzle)), tool = (tray) => plate.tools?.get(tray.slot);
-    for (const { group, tray } of pairs.sort((a, b) => a.cost - b.cost || order(tool(a.tray), tool(b.tray)) || a.tray.slot - b.tray.slot))
-        if (!docks.has(group) && ![...docks.values()].includes(tray))
-            docks.set(group, tray);
+    matchDocks(pairs.sort((a, b) => a.cost - b.cost || order(tool(a.tray), tool(b.tray)) || a.tray.slot - b.tray.slot), docks);
     return filaments.map(filament => {
         const tray = docks.get(part(filament.index).group);
         // A chosen dock is held for its whole group, but serves only the members its spool and tool suit.

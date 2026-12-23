@@ -32,8 +32,8 @@ export declare function checkedH3cDock(raw: Record<string, any>, trayIndex: numb
     slot_id: number;
     stat: number;
 };
-/** A drying pair is unavailable without affecting the other seven docks. */
-export declare function h3cDrying(raw: Record<string, any>, trayIndex: number): boolean;
+/** Drying affects only the docks in that zone. */
+export declare function h3cZoneReady(raw: Record<string, any>, trayIndex: number): boolean;
 /** The same feed check before a spool is offered. */
 export declare function h3cFeed(raw: Record<string, any>, trayIndex: number, dock: ReturnType<typeof checkedH3cDock>): "engaged" | "empty" | undefined;
 /** The same live unit and presence bits gate printing, slot edits and drying. */

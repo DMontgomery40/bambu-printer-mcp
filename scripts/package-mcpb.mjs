@@ -4,9 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { RELEASE_HELPER, stageReleaseHelper } from "./native-release.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const MCPB_VERSION = "2.1.2";
+export const MCPB_VERSION = "2.1.2";
 
 function copyReleaseInput(source, destination) {
   const stat = fs.lstatSync(source);
@@ -78,7 +79,18 @@ function installCameraRuntimes(staging) {
   } finally { fs.rmSync(native, {recursive: true, force: true}); }
 }
 
-export function packageMcpb({ root = ROOT, outputPath = path.join(root, "bambu-printer-mcp.mcpb"), quiet = false } = {}) {
+/**
+ * Copies the native helper's sources and, for a release, the universal macOS helper into the staging directory.
+ * Other files in native/ are local builds and never ship. RELEASE_HELPER can be one too, so it is included only when
+ * its SHA-256 from the macOS build is given; a wrong or empty SHA-256 or a missing helper is then an error.
+ */
+export function copyNativeFiles({ root, staging, helperSha256 }) {
+  fs.mkdirSync(path.join(staging, "native"));
+  for (const name of ["native/bambu-native-print.cpp", "native/bambu-native-mac.cpp"]) copyReleaseInput(path.join(root, name), path.join(staging, name));
+  if (helperSha256 !== undefined) stageReleaseHelper(path.join(root, RELEASE_HELPER), helperSha256, { root: staging });
+}
+
+export function packageMcpb({ root = ROOT, outputPath = path.join(root, "bambu-printer-mcp.mcpb"), quiet = false, helperSha256 = process.env.NATIVE_HELPER_SHA256 } = {}) {
   root = path.resolve(root);
   outputPath = path.resolve(outputPath);
   const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
@@ -96,8 +108,8 @@ export function packageMcpb({ root = ROOT, outputPath = path.join(root, "bambu-p
     }
     fs.mkdirSync(path.join(staging, "scripts"));
     copyReleaseInput(path.join(root, "scripts/install-patches.mjs"), path.join(staging, "scripts/install-patches.mjs"));
-    fs.mkdirSync(path.join(staging, "native"));
-    for (const name of ["native/bambu-native-print.cpp", "native/bambu-native-mac.cpp"]) copyReleaseInput(path.join(root, name), path.join(staging, name));
+    copyNativeFiles({ root, staging, helperSha256 });
+    if (!quiet && helperSha256 === undefined) console.log("NATIVE_HELPER_SHA256 is not set: packing without the macOS native helper. Release archives get it from the tag workflow.");
     copyReleaseInput(path.join(root, "scripts/build-bambu-native.sh"), path.join(staging, "scripts/build-bambu-native.sh"));
     copyReleaseInput(path.join(root, "scripts/setup-bambu-native.mjs"), path.join(staging, "scripts/setup-bambu-native.mjs"));
     for (const name of ["CONTRIBUTORS", "CONTRIBUTORS.md"]) {

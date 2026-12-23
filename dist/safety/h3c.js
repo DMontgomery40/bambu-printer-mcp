@@ -61,8 +61,7 @@ export function h3cFeeds(raw, job) {
         if (groups.has(group) ? groups.get(group) !== trayIndex : feeds.has(trayIndex)) {
             throw new Error("Each H3C hotend group must map to one distinct AMS-3H tray.");
         }
-        const zone = zones?.find(z => z.trays.includes(trayIndex));
-        if (!zone || !idleZone(zone))
+        if (!zoneReady(zones, trayIndex))
             throw new Error("Selected AMS-3H tray has a busy or unknown drying zone.");
         groups.set(group, trayIndex);
         const autoFeed = job.requireIdle !== false && job.rackAutoFeedPositions?.includes(position) === true;
@@ -120,18 +119,21 @@ function dockFeed(raw, trayIndex, tray, { nozzle, entries, slot_id, stat }) {
     const source = (AMS_3H << 8) | slot_id;
     if ((stat & 32) !== 0 && (stat >> 6) === 2 && nozzle.snow === source)
         return "engaged";
-    if (stat === 0 && nozzle.base_type === 0 && /^HS(00|01|05)$/.test(nozzle.type) &&
+    if (stat === 0 && raw.ams_status === 0 && rackBits(raw.ams?.tray_reading_bits) === 0n && nozzle.base_type === 0 && /^HS(00|01|05)$/.test(nozzle.type) &&
         nozzle.fila_id === "" && nozzle.snow === (((255 - slot_id) << 8) | 255) &&
         !entries.some(item => item?.snow === source) && tray.print_status === 0 && [1.75, "1.75"].includes(tray.tray_diameter) &&
         ((rackBits(raw.ams?.tray_read_done_bits) ?? 0n) & (1n << BigInt(trayIndex))) !== 0n)
         return "empty";
 }
-/** A drying pair is unavailable without affecting the other seven docks. */
-export function h3cDrying(raw, trayIndex) {
+function zoneReady(zones, trayIndex) {
+    const zone = zones?.find(entry => entry.trays.includes(trayIndex));
+    return !!zone && idleZone(zone);
+}
+/** Drying affects only the docks in that zone. */
+export function h3cZoneReady(raw, trayIndex) {
     const units = raw.ams?.ams;
     const unit = Array.isArray(units) && units.find(item => String(item?.id) === String(AMS_3H));
-    const zone = unit && rackZones(unit)?.find(entry => entry.trays.includes(trayIndex));
-    return !!zone && !idleZone(zone);
+    return !!unit && zoneReady(rackZones(unit), trayIndex);
 }
 /** The same feed check before a spool is offered. */
 export function h3cFeed(raw, trayIndex, dock) {
@@ -149,7 +151,7 @@ function checkedFeed(trayIndex, trayBits, ams, raw, autoFeed, position) {
     const tray = byId(ams.tray, dock.slot_id);
     const feed = dockFeed(raw, trayIndex, tray, dock);
     const engaged = feed === "engaged";
-    if (!engaged && !(autoFeed && feed === "empty" && raw.ams_status === 0 && hexBits(raw.ams.tray_reading_bits) === 0n)) {
+    if (!engaged && !(autoFeed && feed === "empty")) {
         throw new Error(`H3C nozzle ${index} must be engaged with AMS-3H tray ${trayIndex} or verified ready to load it.`);
     }
     if (typeof tray.tray_info_idx !== "string" || !tray.tray_info_idx.trim() || (engaged && nozzle.fila_id !== tray.tray_info_idx) ||

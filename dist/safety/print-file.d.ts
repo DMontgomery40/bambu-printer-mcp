@@ -4,6 +4,8 @@ export interface PrintFileInspection {
     model: string;
     nozzleDiameters: number[];
     materials: string[];
+    /** Full H3C material declarations from the selected plate, before temperature-family normalization. */
+    filamentTypes?: string[];
     usedFilamentPositions: number[];
     plateInternalPath?: string;
     sha256: string;

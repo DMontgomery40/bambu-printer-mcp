@@ -8,6 +8,8 @@ export interface PrintFileInspection {
   model: string;
   nozzleDiameters: number[];
   materials: string[];
+  /** Full H3C material declarations from the selected plate, before temperature-family normalization. */
+  filamentTypes?: string[];
   usedFilamentPositions: number[];
   plateInternalPath?: string;
   sha256: string;
@@ -397,9 +399,14 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   const flowDeclarations=[nozzleMetadata(['nozzle_flow']),nozzleMetadata(['nozzle_volume_type'])].filter(value=>value!==undefined);
   const nozzleFlows=flowDeclarations.length?consistent(flowDeclarations,normalizedEntries,'nozzle flow'):undefined;
   const nozzleTypes=nozzleMetadata(['nozzle_type'],true);
-  const materials=consistent(metadataValues(metadata,['filament_type']),value=>{
-    const values=list(value);return values.length && values.every(v=>!!normalizeMaterial(v))?values.map(v=>normalizeMaterial(v)!):undefined;
-  },'filament material');
+  const materialValues = metadataValues(metadata, ['filament_type']);
+  const materialNames = (value: unknown) => {
+    const values = list(value);
+    return values.length && values.every(v => !!normalizeMaterial(v)) ? values.map(v => v.toUpperCase()) : undefined;
+  };
+  // Temperature limits use material families. AMS mapping uses the specific type Studio wrote.
+  const filamentTypes = model === 'h3c' ? consistent(materialValues, materialNames, 'filament material') : undefined;
+  const materials = consistent(materialValues, value => materialNames(value)?.map(v => normalizeMaterial(v)!), 'filament material');
   // GCode.cpp uses 1-based filament_map logical extruders and then indexes
   // physical_extruder_map to select the physical nozzle. Only this selected
   // plate's headers establish that binding; unsliced project defaults do not.
@@ -905,6 +912,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
     }
   }
   return {model,nozzleDiameters,materials,usedFilamentPositions:[...used].sort((a,b)=>a-b),plateInternalPath,sha256,maxNozzleTemperature,maxBedTemperature,maxChamberTemperature,bedType,selectsAms,nozzleTypes,nozzleFlows,filamentNozzleIndices,
+    ...(filamentTypes ? {filamentTypes} : {}),
     ...(filamentNozzleGroups?{filamentNozzleGroups}:{}),
     ...(filamentNozzles?{filamentNozzles}:{}),
     ...(rackAutoFeed.size?{rackAutoFeedPositions:[...rackAutoFeed]}:{}),

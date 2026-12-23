@@ -285,7 +285,7 @@ test("sliced_project reports a file that can't print and refuses a malformed req
 
 test("the file's exact material is required, and other printers keep their matching", async t => {
   const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-sliced-plate-"));
-  const file = await sliced(dir, { project: { filament_type: ["PLA-CF", "PLA"] } });
+  const file = await sliced(dir, { gcode: job.replace("filament_type = PLA;PLA","filament_type = PLA-CF;PLA"), project: { filament_type: ["PLA-CF", "PLA"] } });
   const tool = { diameterMm: 0.4, flow: "standard" };
   const plate = await inspectSlicedPlate({ path: file, plateIndex: 0 }, "h3c", new Map([[28, tool], [29, tool]]));
   assert.deepEqual(plate.parts.map(({ index, material }) => [index, material]), [[1, "PLA-CF"], [2, "PLA"]]);
@@ -438,4 +438,64 @@ test("an empty hotend is used only by a file that loads it, and after an equal o
   assert.deepEqual([slotsOf((await same.propose([BODY, { ...LID, colour: WHITE }])).mapping), (await same.resolve()).ams_slots], [[28, 29], [28, 29]]);
   const sent = await same.print();
   assert.notEqual(sent.isError, true, sent.content?.[0]?.text);
+});
+
+test("automatic assignment reserves the engaged tool for the part that cannot load a spool", async t => {
+  const file = { gcode: job.replace("M620 S1A\nM650.11 A57 B52\nT1\n", "T1\n").replace("M621 S1A\n", ""), colors: [WHITE, WHITE] };
+  const run = await server(t, rack([{ dock: 0, color: WHITE, stat: 0 }, { dock: 1, color: WHITE }]), { file });
+  assert.deepEqual((await run.resolve()).ams_slots, [28, 29]);
+  const sent = await run.print();
+  assert.notEqual(sent.isError, true, sent.content?.[0]?.text);
+  assert.deepEqual((await run.events())[1].print.ams_mapping, [28, 29]);
+});
+
+test("an interactive proposal can suggest a close colour that an automatic send must not substitute", async t => {
+  const file = { gcode: job.replace("M620 S1A\nM650.11 A57 B52\nT1\n", "T1\n").replace("M621 S1A\n", ""), colors: [WHITE, WHITE] };
+  const run = await server(t, rack([{ dock: 0, color: "#FAFAFA", stat: 0 }, { dock: 1, color: WHITE }]), { file });
+  assert.deepEqual(slotsOf((await run.propose([BODY, { ...LID, colour: WHITE }])).mapping), [28, 29]);
+  assert.equal((await run.resolve()).status, "missing");
+  assert.equal((await run.print()).structuredContent.printOutcome, "not-sent");
+  assert.deepEqual(await run.events(), []);
+});
+
+test("header-only PLA-CF keeps its type for proposals, automatic matching and direct dispatch", async t => {
+  const gcode = job.replace("filament_type = PLA;PLA", "filament_type = PLA;PLA-CF");
+  const status = rack([{dock: 0, color: WHITE}, {dock: 1, color: BLACK}]);
+  const header = await server(t, status, {file: {gcode, project:{filament_type:undefined}}});
+  assert.equal((await header.propose([BODY,LID])).mapping, undefined);
+  assert.equal((await header.resolve()).missing.length, 1);
+  const manual = await header.print({auto_match_ams:undefined, ams_slots:[28,29]});
+  assert.match(manual.content[0].text, /does not match the sliced filament PLA-CF/);
+  assert.deepEqual(await header.events(), []);
+  const disagree = await server(t, status, {file: {gcode}});
+  const proposal = await disagree.propose([BODY,LID]);
+  assert.match(proposal.problems[0].message, /contradictory filament material/);
+  const mismatch = await disagree.print({auto_match_ams:undefined, ams_slots:[28,29]});
+  assert.match(mismatch.content[0].text, /contradictory filament material/);
+  assert.deepEqual(await disagree.events(), []);
+});
+
+for (const [name, alter] of [
+  ["unreported zone", raw => raw.ams.ams[0].zone_info[1].zone_slots.shift()],
+  ["AMS busy", raw => { raw.ams_status = 1; }],
+  ["AMS reading", raw => { raw.ams.tray_reading_bits = "10000000"; }],
+  ["missing spool colour", raw => { delete raw.ams.ams[0].tray[0].tray_color; }],
+]) test("H3C skips an ineligible dock for an engaged alternative: " + name, async t => {
+  const status = rack([{dock:0, color:WHITE, stat: name.startsWith("AMS") ? 0 : 160}, {dock:1, color:BLACK}, {dock:8, color:WHITE}]);
+  alter(status.raw);
+  const run = await server(t, status);
+  const proposal = await run.propose([BODY,LID]);
+  assert.ok(proposal.unavailable.some(spool => spool.slot === 28));
+  assert.deepEqual(slotsOf(proposal.mapping), [36,29]);
+  assert.deepEqual((await run.resolve()).ams_slots, [36,29]);
+  const posted = await run.print();
+  assert.notEqual(posted.isError, true, posted.content?.[0]?.text);
+  assert.deepEqual((await run.events()).at(-1).print.ams_mapping, [36,29]);
+});
+
+test("automatic resolution never aliases an invalid HT slot to its occupied neighbour", async t => {
+  const tray = (id, color) => ({ id, state: 11, tray_type: "PLA", tray_info_idx: "GFA00", tray_color: color + "FF" });
+  const run = await server(t, {connected:true, model:"p1s", serial:"01PTEST", raw:{nozzle_diameter:"0.4"},
+    ams:{tray_now:"255",ams:[{id:"128",tray:[tray("1","FFFFFF")]},{id:"0",tray:[tray("0","000000"),tray("1","FFFFFF")]}]}}, {file:mixed});
+  assert.deepEqual((await run.resolve()).ams_slots, [1,0]);
 });

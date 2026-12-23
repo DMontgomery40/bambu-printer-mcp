@@ -49,8 +49,7 @@ export async function inspectSlicedPlate({ path, plateIndex }: { path: string; p
       if (nozzle === 0 || nozzle === 1) externalByIndex.set(position + 1, externalTrayForNozzle(nozzle, true));
     }
     const parts: SlicedPart[] = file.usedFilamentPositions.map(position => ({
-      // The project's own name for the material ("PLA-CF"): the inspection keeps only its family.
-      index: position + 1, material: file.projectFilaments?.[position]?.type || file.materials[position],
+      index: position + 1, material: file.filamentTypes?.[position] || file.projectFilaments?.[position]?.type || file.materials[position],
       ...(rack ? { group: file.filamentNozzleGroups![position], nozzle: slicedNozzle(file, position) } : {}),
     }));
     // A dock holds one spool, so filaments that share a hotend must be one material.
