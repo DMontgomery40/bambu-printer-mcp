@@ -17,13 +17,25 @@ interface RackFeed {
  * omit unknown data. Reject gaps instead, and check only the docks selected by this plate.
  */
 export declare function h3cFeeds(raw: Record<string, any>, job: PrinterStateRequirements): Map<number, RackFeed>;
+/**
+ * An H3C hotend's `stat` without bit 0, or undefined unless bits 1–2 report a normal state (1 is abnormal, 2 unknown).
+ * Bit 0 marks the reported information as unreliable. Bambu Studio 2.9.2.65 (7aff212e) ignores it when it picks, maps or
+ * feeds a dock (DevicePageAmsMappingHotendVM.cpp:600–608, DevMapping.cpp:83–105) and only warns before a print, with Send
+ * still enabled (SelectMachine.cpp:2330, 6642). The reported size and type are still checked against the job.
+ */
+export declare function h3cHotendStat(value: unknown): number | undefined;
 /** A spool may be visible even if its dock cannot be used. Check the same hardware before selection and dispatch. */
 export declare function checkedH3cDock(raw: Record<string, any>, trayIndex: number): {
     nozzle: Record<string, any>;
     entries: Record<string, any>[];
     index: number;
     slot_id: number;
+    stat: number;
 };
+/** Drying affects only the docks in that zone. */
+export declare function h3cZoneReady(raw: Record<string, any>, trayIndex: number): boolean;
+/** The same feed check before a spool is offered. */
+export declare function h3cFeed(raw: Record<string, any>, trayIndex: number, dock: ReturnType<typeof checkedH3cDock>): "engaged" | "empty" | undefined;
 /** The same live unit and presence bits gate printing, slot edits and drying. */
 export declare function rackUnit(raw: Record<string, any>): Record<string, any>;
 export declare function idleZone(zone: RackZone): boolean;

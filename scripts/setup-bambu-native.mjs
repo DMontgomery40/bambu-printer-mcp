@@ -124,7 +124,7 @@ export async function extractPlugin(archive, expectedMembers) {
 
 export function assertSupportedHost(platform = process.platform, arch = process.arch) {
   if (platform !== "linux") {
-    throw new Error("This setup is for Linux. On macOS, install Bambu Studio and run `npm run build:native` in the package directory.");
+    throw new Error("This setup is for Linux. On macOS the npm package includes the helper: install Bambu Studio and its network plug-in. In a source checkout or the desktop extension, run `npm run build:native`.");
   }
   // Bambu publishes its Linux networking plug-in for x86-64 only.
   if (arch !== "x64") throw new Error(`Bambu's Linux networking plug-in is only published for x86-64; this host is ${arch}.`);

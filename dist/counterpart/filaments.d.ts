@@ -1,6 +1,8 @@
 import { type FilamentNozzle } from "../h3c-nozzles.js";
 import { type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
+import { type SlicedPlate } from "./sliced-plate.js";
+import { type IncompleteSpool, type UnavailableSpool } from "./unavailable-spools.js";
 /** One loaded spool as a client shows it. `feed` groups the spools that can feed one print together. */
 export type ProposalTray = {
     slot: number;
@@ -12,7 +14,7 @@ export type ProposalTray = {
     feed: string;
     /** This server can slice with it (a filament profile is resolved for it). */
     sliceable: boolean;
-    /** A fixed dock conflicts with the requested slice. Never included in the selectable menu. */
+    /** A fixed dock conflicts with the requested slice. Never in the selectable menu: it is the spool's reason in `unavailable`. */
     nozzleIssue?: string;
     nozzle?: FilamentNozzle;
     /** The resolved slicer filament profile (absolute path), the one slice_stl takes in load_filaments. */
@@ -60,6 +62,8 @@ export type FilamentProposal = {
     contract: typeof COUNTERPART_CONTRACT;
     /** A pre-sliced plate still requires a verified tool, but no local slicing profile. */
     trays: ProposalTray[];
+    /** The other loaded spools, each with why this request can't use it. Absent when there are none. */
+    unavailable?: UnavailableSpool[];
     proposal: ProposalRow[];
     /** Every filament slot (parts and painted) to its spool, when the proposal or the person's choice is printable. */
     mapping?: Array<{
@@ -84,11 +88,13 @@ type Match = {
  * never mix feeds: the first feed listed (the AMS) is preferred, another feed only when it alone serves every colour.
  */
 export declare function matchColours(model: Array<{
+    index?: number;
     colour?: string;
     material?: string;
 }>, trays: ProposalTray[], options?: {
     requireMaterial?: boolean;
     distinct?: boolean;
+    externalByIndex?: Map<number, number>;
 }): (Match | undefined)[];
 /** The colour names Bambu Studio itself uses for its filaments (profiles/BBL/filament/filaments_color_codes.json). */
 export type ColourNames = {
@@ -108,6 +114,10 @@ export declare function proposeFilaments(input: SingleSpoolContext & {
     chosen?: ChosenSpool[];
     sliced?: boolean;
     names?: ColourNames;
+    /** Loaded spools the printer hasn't fully described: only ever listed in `unavailable`. */
+    incomplete?: IncompleteSpool[];
+    /** What the sliced file itself says, when the request names it. */
+    slicedPlate?: SlicedPlate;
 }): FilamentProposal;
 export declare const PROPOSE_FILAMENTS_INPUT_PROPERTIES: {
     readonly per_filament_nozzles: {
@@ -231,6 +241,22 @@ export declare const PROPOSE_FILAMENTS_INPUT_PROPERTIES: {
             readonly additionalProperties: false;
         };
     };
+    readonly sliced_project: {
+        readonly type: "object";
+        readonly additionalProperties: false;
+        readonly required: readonly ["three_mf_path", "plate_index"];
+        readonly description: "With sliced: true, the sliced 3MF and 0-based plate these filaments come from. The file is only read. Every suggestion and choice must then match the plate's printed filaments, their materials and, on an H3C, each one's nozzle diameter, flow and hotend group.";
+        readonly properties: {
+            readonly three_mf_path: {
+                readonly type: "string";
+                readonly minLength: 1;
+            };
+            readonly plate_index: {
+                readonly type: "integer";
+                readonly minimum: 0;
+            };
+        };
+    };
     readonly sliced: {
         readonly type: "boolean";
         readonly description: "The file is already sliced: its materials are fixed, so only spools of the same material qualify.";
@@ -349,6 +375,41 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
                     };
                 };
                 required: string[];
+            };
+        };
+        unavailable: {
+            readonly type: "array";
+            readonly description: "Loaded spools this request can't use, each with a reason to show. For display only: none can be chosen. name, colour, material and filamentId are there only when the printer reported them. Omitted when every loaded spool is in trays.";
+            readonly items: {
+                readonly type: "object";
+                readonly properties: {
+                    readonly slot: {
+                        readonly type: "integer";
+                    };
+                    readonly label: {
+                        readonly type: "string";
+                    };
+                    readonly name: {
+                        readonly type: "string";
+                    };
+                    readonly colour: {
+                        readonly type: "string";
+                    };
+                    readonly material: {
+                        readonly type: "string";
+                    };
+                    readonly filamentId: {
+                        readonly type: "string";
+                    };
+                    readonly feed: {
+                        readonly type: "string";
+                    };
+                    readonly reason: {
+                        readonly type: "string";
+                        readonly minLength: 1;
+                    };
+                };
+                readonly required: readonly ["slot", "label", "feed", "reason"];
             };
         };
         proposal: {

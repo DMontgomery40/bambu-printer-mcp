@@ -1,0 +1,517 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import JSZip from "jszip";
+import { proposeFilaments } from "../dist/counterpart/filaments.js";
+import { inspectSlicedPlate } from "../dist/counterpart/sliced-plate.js";
+import { freshH3c, job, mixedJob, mixedProject } from "./support/h3c.mjs";
+import { StdioClientTransport } from "./support/stdio.mjs";
+import { trackedMkdtemp } from "./support/temp.mjs";
+
+const serverEntry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
+const printerModule = new URL("../dist/printers/bambu.js", import.meta.url).href;
+const WHITE = "#FFFFFF", BLACK = "#000000";
+
+/** AMS-3H docks holding engaged Bambu PLA Basic, each with its own fixed tool. `stat: 0` is an empty hotend, ready to load. */
+function rack(docks) {
+  const status = freshH3c();
+  const { ams, device } = status.raw;
+  const bits = (offset) => docks.reduce((sum, { dock }) => sum + 2 ** (offset + dock), 0);
+  ams.tray_exist_bits = ams.tray_read_done_bits = bits(28).toString(16);
+  ams.tray_reading_bits = "0";
+  status.raw.ams_status = 0;
+  ams.ams[0].tray = docks.map(({ dock, color, sku = "GFA00", material = "PLA" }) => ({ id: String(dock), state: 11, print_status: 0, tray_diameter: "1.75", tray_type: material, tray_info_idx: sku,
+    tray_color: color.slice(1) + "FF", nozzle_temp_min: "190", nozzle_temp_max: "230" }));
+  Object.assign(device.nozzle, { exist: bits(16), hc: 256 | bits(0), info: docks.map(({ dock, diameter = "0.4", type = "HS01", stat = 160, sku = "GFA00", fila = sku }) => ({
+    id: 16 + dock, addr_id: dock, base_type: 0, stat, snow: stat ? 8192 + dock : (255 - dock) << 8 | 255, fila_id: stat ? fila : "", sn: "TEST" + dock, type, diameter })) });
+  return status;
+}
+
+/** A sliced plate as Studio 02.09.02.65 saves it (bbs_3mf.cpp writes slice_info's filament ids from 1). */
+async function sliced(dir, { gcode = job, project = {}, colors = [WHITE, BLACK], skus = ["GFA00", "GFA00"], plate = [0, 1], diameter = "0.4" } = {}) {
+  const zip = new JSZip();
+  zip.file("3D/3dmodel.model", '<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources/><build/></model>');
+  zip.file("Metadata/plate_1.gcode", "; curr_bed_type = Textured PEI Plate\n" + gcode.replace("nozzle_diameter = 0.4\n", `nozzle_diameter = ${diameter}\n`));
+  zip.file("Metadata/plate_1.json", JSON.stringify({ filament_ids: plate }));
+  zip.file("Metadata/project_settings.config", JSON.stringify({ printer_model: "Bambu Lab H3C", nozzle_diameter: [diameter], filament_map: ["1", "1"],
+    filament_type: ["PLA", "PLA"], filament_ids: ["GFA00", "GFA00"], filament_colour: colors, curr_bed_type: "Textured PEI Plate", ...project }));
+  zip.file("Metadata/slice_info.config", `<?xml version="1.0" encoding="UTF-8"?>\n<config><plate><metadata key="index" value="1"/>${plate.map(i =>
+    `<filament id="${i + 1}" tray_info_idx="${skus[i]}" type="PLA"${colors[i] ? ` color="${colors[i]}"` : ""} used_m="1.00" used_g="3.00" group_id="${i}"/>`).join("")}</plate></config>`);
+  const file = path.join(dir, "imported.gcode.3mf");
+  await fs.writeFile(file, await zip.generateAsync({ type: "nodebuffer" }));
+  return file;
+}
+const mixed = { gcode: mixedJob, project: mixedProject };
+// The same project's plate that prints only filament 1 (0.6 mm High Flow).
+const second = { ...mixed, plate: [1], gcode: mixedJob.replace("M650.1 S0", "M650.1 S1").replace("M104 I0 S140", "M104 I1 S140")
+  .replaceAll("F623.628 H0.4", "F997.805 H0.6").replace("V10.3938", "V16.6301")
+  .replace("M620 S0A\nT0\nM621 S0A", "M620 S1A\nT1\nM621 S1A").replace(/(G1 X20 Y20 E1\n)[^]*?M621 S1A\n/, "$1") };
+
+/** The real MCP server and dispatch checks. Only the printer's reports and network endpoints are stand-ins. */
+async function server(t, status, { file: plate, args = {}, afterMatch } = {}) {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-h3c-auto-match-"));
+  const log = path.join(dir, "events.jsonl"), slicer = path.join(dir, "bambu-studio");
+  await fs.writeFile(log, "");
+  await fs.writeFile(slicer, `#!/bin/sh\necho '{"action":"slicer"}' >> '${log}'\nexit 1\n`, { mode: 0o755 });
+  const preload = `
+    import { appendFileSync, readFileSync } from "node:fs";
+    import { createHash } from "node:crypto";
+    import { BambuImplementation } from ${JSON.stringify(printerModule)};
+    const record = event => appendFileSync(${JSON.stringify(log)}, JSON.stringify(event) + "\\n");
+    const reports = [${JSON.stringify(status)}];
+    const report = async () => ({ ...(reports.shift() ?? ${JSON.stringify(afterMatch ?? status)}), observation: { source: "mqtt", requestedAt: Date.now(), receivedAt: Date.now() } });
+    const cached = async () => { throw new Error("An H3C match needs a fresh report"); };
+    Object.assign(BambuImplementation.prototype, { getStatus: ${status.model === "h3c" ? "cached" : "report"}, getSafetyStatus: report,
+      ftpUpload: async (_host, _token, file) => record({ action: "upload", sha256: createHash("sha256").update(readFileSync(file)).digest("hex") }),
+      getPrinter: async () => ({ publish: async payload => record({ action: "publish", print: payload.print }) }) });
+  `;
+  const client = new Client({ name: "h3c-auto-match-test", version: "1" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, cwd: dir, stderr: "pipe",
+    args: ["--import", `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`, serverEntry],
+    env: { ...process.env, MCP_TRANSPORT: "stdio", BAMBU_DISPATCH_CHECK_MS: "0", BAMBU_MODEL: "", BAMBU_PRINTER_MODEL: "",
+      PRINTER_HOST: "127.0.0.1", BAMBU_PRINTER_HOST: "127.0.0.1", BAMBU_SERIAL: status.serial, BAMBU_PRINTER_SERIAL: status.serial,
+      BAMBU_TOKEN: "TEST_TOKEN", BAMBU_PRINTER_ACCESS_TOKEN: "TEST_TOKEN", SLICER_TYPE: "bambustudio", SLICER_PATH: slicer, BAMBU_STUDIO_PATH: "" },
+  }));
+  const file = await sliced(dir, plate);
+  const sha256 = createHash("sha256").update(await fs.readFile(file)).digest("hex");
+  const call = (name, extra) => client.callTool({ name, arguments: { three_mf_path: file, ...args, ...extra } });
+  return { sha256, file,
+    propose: async (filaments, extra) => {
+      const reply = await client.callTool({ name: "counterpart_propose_filaments", arguments: { filaments, sliced: true, sliced_project: { three_mf_path: file, plate_index: 0 }, ...extra } });
+      return reply.isError ? reply : reply.structuredContent;
+    },
+    print: extra => call("print_3mf", { bambu_model: "h3c", bed_type: "textured_plate", auto_match_ams: true, ...extra }),
+    resolve: async extra => { const result = await call("resolve_3mf_ams_slots", extra); return result.isError ? result : JSON.parse(result.content[0].text); },
+    events: async () => (await fs.readFile(log, "utf8")).split("\n").filter(Boolean).map(JSON.parse) };
+}
+
+const HF06 = { diameter: "0.6", type: "HH01" };
+for (const [name, plate, docks, slots] of [
+  ["mixed 0.4 Standard and 0.6 High Flow", mixed,
+    [{ dock: 0, color: BLACK }, { dock: 1, color: WHITE, ...HF06 }, { dock: 4, color: BLACK, ...HF06 }, { dock: 8, color: WHITE }], [36, 32]],
+  ["a subset plate that prints only the 0.6 High Flow filament", second,
+    [{ dock: 0, color: BLACK }, { dock: 4, color: BLACK, ...HF06 }], [32]],
+  ["same diameter, different flow", {}, [{ dock: 0, color: WHITE, type: "HH01" }, { dock: 1, color: BLACK }, { dock: 8, color: WHITE }], [36, 29]],
+  ["same flow, different diameter", {}, [{ dock: 0, color: WHITE, diameter: "0.6" }, { dock: 1, color: BLACK }, { dock: 8, color: WHITE }], [36, 29]],
+  ["a uniform TPU High Flow slice", { gcode: job.replace("nozzle_volume_type = Standard", "nozzle_volume_type = TPU High Flow").replaceAll("Direct Drive Standard", "Direct Drive TPU High Flow")
+    .replace("filament_volume_map = 0,0", "filament_volume_map = 3,3") },
+    [{ dock: 0, color: WHITE }, { dock: 1, color: BLACK, type: "HU01" }, { dock: 8, color: WHITE, type: "HU01" }], [36, 29]],
+  ["a slice that names no colours", { ...mixed, colors: [undefined, undefined], project: { ...mixedProject, filament_colour: [WHITE, BLACK] } },
+    [{ dock: 0, color: BLACK, ...HF06 }, { dock: 8, color: WHITE }], [36, 28]],
+]) {
+  test(`H3C auto-match sends each spool to the tool it was sliced for: ${name}`, async t => {
+    const run = await server(t, rack(docks), { file: plate });
+    const resolved = await run.resolve();
+    assert.equal(resolved.status, "matched", JSON.stringify(resolved));
+    assert.deepEqual(resolved.ams_slots, slots);
+    const result = await run.print();
+    assert.notEqual(result.isError, true, result.content?.[0]?.text);
+    const [upload, publish, ...rest] = await run.events();
+    assert.deepEqual(rest, []);
+    // The imported slice is sent byte for byte; the slicer never runs.
+    assert.deepEqual(upload, { action: "upload", sha256: run.sha256 });
+    assert.equal(publish.print.command, "project_file");
+    const used = plate.plate ?? [0, 1];
+    assert.deepEqual(publish.print.ams_mapping, [0, 1].map(i => used.includes(i) ? slots[used.indexOf(i)] : -1));
+  });
+}
+
+for (const [name, plate, docks, missing, message] of [
+  ["no dock has the sliced diameter and flow", mixed,
+    [{ dock: 0, color: BLACK, diameter: "0.6" }, { dock: 1, color: BLACK, type: "HH01" }, { dock: 8, color: WHITE }],
+    [[1, "no_loaded_match"]], /GFA00 \(0\.6 mm high flow\)/],
+  ["the only spool is on another tool", second, [{ dock: 0, color: BLACK }], [[1, "no_loaded_match"]], /GFA00 \(0\.6 mm high flow\)/],
+  ["the sliced colour is only on another tool", second,
+    [{ dock: 0, color: BLACK }, { dock: 4, color: "#C12E1F", ...HF06 }], [[1, "color_mismatch"]], /GFA00 \(0\.6 mm high flow\)/],
+  ["both filaments need the one fitting dock", { colors: [WHITE, WHITE] },
+    [{ dock: 0, color: WHITE, type: "HH01" }, { dock: 8, color: WHITE }], [[1, "exhausted"]], /GFA00 \(0\.4 mm standard\)/],
+  ["the fitting dock's tool is unreliable", { plate: [0] }, [{ dock: 0, color: WHITE, stat: 164 }, { dock: 8, color: WHITE, diameter: "0.6" }],
+    [[0, "no_loaded_match"]], /GFA00 \(0\.4 mm standard\).*AMS-3H dock 1 is unverified/],
+]) {
+  test(`H3C auto-match never substitutes a spool or tool: ${name}`, async t => {
+    const run = await server(t, rack(docks), { file: plate });
+    const resolved = await run.resolve();
+    assert.equal(resolved.status, "missing", JSON.stringify(resolved));
+    assert.deepEqual(resolved.missing.map(m => [m.filament_position, m.reason]), missing);
+    const result = await run.print();
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /auto_match_ams/);
+    assert.match(result.content[0].text, message);
+    assert.equal(result.structuredContent.printOutcome, "not-sent");
+    assert.deepEqual(await run.events(), []);
+  });
+}
+
+for (const [change, replacement] of [
+  ["another colour", { color: "#FF0000" }],
+  ["a different filament ID", { sku: "GFA01" }],
+  ["an incomplete colour", { color: "#" }],
+]) test("automatic H3C matching binds the selected spool through initial preflight: " + change, async t => {
+  const first = { dock: 0, color: BLACK }, second = { dock: 1, color: WHITE };
+  const afterMatch = rack([{ ...first, ...replacement }, second]);
+  const run = await server(t, rack([first, second]), { afterMatch });
+  const refused = await run.print();
+  assert.equal(refused.isError, true);
+  assert.equal(refused.structuredContent.printOutcome, "not-sent");
+  assert.match(refused.content[0].text, /AMS-3H 1 spool changed/);
+  assert.deepEqual(await run.events(), []);
+});
+
+test("an explicit H3C mapping to the wrong tool still stops at the dispatch check", async t => {
+  const run = await server(t, rack([{ dock: 0, color: BLACK }, { dock: 4, color: BLACK, ...HF06 }, { dock: 8, color: WHITE }]), { file: mixed });
+  const result = await run.print({ auto_match_ams: undefined, ams_slots: [36, 28] });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /nozzle 16 diameter does not match the job \(0\.6 mm\)/);
+  assert.deepEqual(await run.events(), []);
+});
+
+test("other printers still match by product and colour alone", async t => {
+  const tray = (id, color) => ({ id, state: 11, tray_type: "PLA", tray_info_idx: "GFA00", tray_color: color + "FF" });
+  const run = await server(t, { connected: true, model: "p1s", serial: "01PTEST", raw: { nozzle_diameter: "0.4" },
+    ams: { tray_now: "255", ams: [{ id: "0", tray: [tray("0", "000000"), tray("1", "FFFFFF")] }] } }, { file: mixed });
+  const resolved = await run.resolve();
+  assert.deepEqual([resolved.status, resolved.ams_slots], ["matched", [1, 0]]);
+});
+
+test("a model hint that contradicts the connected H3C is refused, not matched without its tools", async t => {
+  const run = await server(t, rack([{ dock: 0, color: BLACK }, { dock: 8, color: WHITE }]));
+  const result = await run.resolve({ bambu_model: "h2c" });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /model does not match/);
+});
+
+const BODY = { index: 1, name: "Body", colour: WHITE, material: "PLA" }, LID = { index: 2, name: "Lid", colour: BLACK, material: "PLA" };
+const slotsOf = rows => (rows ?? []).map(row => row.slot);
+const choose = (...picks) => ({ chosen: picks.map((slot, i) => ({ index: i + 1, slot })) });
+// Docks: 1 black and 9 white on 0.4 Standard, 2 white and 5 black on 0.6 High Flow, 3 on 0.4 High Flow, 4 PETG on 0.4 Standard.
+const MIXED_RACK = [{ dock: 0, color: BLACK }, { dock: 1, color: WHITE, ...HF06 }, { dock: 2, color: WHITE, type: "HH01" },
+  { dock: 3, color: WHITE, material: "PETG", sku: "GFG00" }, { dock: 4, color: BLACK, ...HF06 }, { dock: 8, color: WHITE }];
+
+test("a proposal for a sliced H3C file suggests and accepts only docks its parts were sliced for, and they print", async t => {
+  const run = await server(t, rack(MIXED_RACK), { file: mixed });
+  const proposed = await run.propose([BODY, LID]);
+  assert.deepEqual(proposed.problems, []);
+  assert.deepEqual(proposed.proposal.map(row => [row.index, row.slot, row.verdict]), [[1, 36, "same-colour"], [2, 32, "same-colour"]]);
+  assert.deepEqual(proposed.mapping, [{ index: 1, slot: 36 }, { index: 2, slot: 32 }]);
+  // A dock that fits either part can be chosen. One that fits neither says why.
+  assert.deepEqual(slotsOf(proposed.trays), [28, 29, 32, 36]);
+  assert.deepEqual(proposed.unavailable.map(({ slot, reason }) => [slot, reason]), [
+    [30, "AMS-3H 3 holds PLA on a 0.4 mm high flow nozzle. This sliced plate needs PLA on 0.4 mm standard or PLA on 0.6 mm high flow."],
+    [31, "AMS-3H 4 holds PETG on a 0.4 mm standard nozzle. This sliced plate needs PLA on 0.4 mm standard or PLA on 0.6 mm high flow."],
+  ]);
+
+  // Another colour on the right nozzle is the person's to choose, and what is accepted here passes the dispatch check.
+  const swapped = await run.propose([BODY, LID], choose(28, 29));
+  assert.deepEqual([swapped.problems, slotsOf(swapped.mapping)], [[], [28, 29]]);
+  for (const { mapping } of [proposed, swapped]) {
+    const result = await run.print({ auto_match_ams: undefined, ams_mapping: slotsOf(mapping) });
+    assert.notEqual(result.isError, true, result.content?.[0]?.text);
+    assert.deepEqual((await run.events()).at(-1).print.ams_mapping, slotsOf(mapping));
+  }
+
+  for (const [picks, code, index, message] of [
+    [[29, 32], "nozzle-mismatch", 1, /^AMS-3H 2 has a 0\.6 mm high flow nozzle, but “Body” was sliced for 0\.4 mm standard\./],
+    [[36, 28], "nozzle-mismatch", 2, /^AMS-3H 1 has a 0\.4 mm standard nozzle, but “Lid” was sliced for 0\.6 mm high flow\./],
+    [[30, 32], "nozzle-mismatch", 1, /^AMS-3H 3 holds PLA on a 0\.4 mm high flow nozzle/],
+    [[31, 32], "sliced-material", 1, /“Body” was sliced for PLA/],
+  ]) {
+    const answer = await run.propose([BODY, LID], choose(...picks));
+    assert.deepEqual([answer.problems[0].code, answer.problems[0].index, answer.mapping], [code, index, undefined], String(picks));
+    assert.match(answer.problems[0].message, message);
+  }
+
+  // The file decides, not the request: its materials, and exactly the filaments its plate prints.
+  assert.deepEqual((await run.propose([{ index: 1 }, { ...LID, material: "PETG" }])).mapping, [{ index: 1, slot: 28 }, { index: 2, slot: 32 }]);
+  assert.deepEqual((await run.propose([BODY], { painted: [{ index: 2, colour: BLACK, prints: false }] })).mapping, proposed.mapping);
+  for (const filaments of [[BODY], [BODY, LID, { index: 3 }], [BODY, BODY, LID]]) {
+    const answer = await run.propose(filaments);
+    assert.deepEqual([answer.problems.map(p => p.code), answer.mapping], [["sliced-filaments"], undefined]);
+    assert.ok(answer.proposal.every(row => row.verdict === "none" && row.slot === undefined));
+  }
+});
+
+test("a sliced H3C proposal keeps the file's hotend groups", async t => {
+  const plain = [{ dock: 0, color: WHITE }, { dock: 1, color: BLACK }, { dock: 8, color: WHITE }];
+  const apart = await server(t, rack(plain));
+  // Two nozzles: two docks, the closest colours first whatever the order.
+  assert.deepEqual((await apart.propose([{ ...BODY, colour: undefined }, { ...LID, colour: WHITE }])).mapping, [{ index: 1, slot: 29 }, { index: 2, slot: 28 }]);
+  const reused = await apart.propose([BODY, { ...LID, colour: WHITE }], choose(28, 28));
+  assert.deepEqual([reused.problems.map(p => [p.code, p.index]), reused.mapping], [[["reused-spool", 2]], undefined]);
+  // A painted part takes a dock of its own, never the one a chosen spool holds.
+  assert.deepEqual((await apart.propose([BODY], { painted: [{ index: 2, colour: WHITE }], ...choose(36) })).mapping, [{ index: 1, slot: 36 }, { index: 2, slot: 28 }]);
+
+  const together = await server(t, rack(plain), { file: { gcode: job.replace("filament_nozzle_map = 1,0", "filament_nozzle_map = 0,0") } });
+  const shared = await together.propose([BODY, LID]);
+  assert.equal(shared.mapping[0].slot, shared.mapping[1].slot);
+  assert.match(shared.proposal.find(row => row.verdict === "closest").note, /this sliced plate can’t print this part from there/);
+  const split = await together.propose([BODY, LID], choose(28, 29));
+  assert.deepEqual([split.problems.map(p => [p.code, p.index]), split.mapping], [[["shared-nozzle", 2]], undefined]);
+  const print = await together.print({ auto_match_ams: undefined, ams_mapping: slotsOf(shared.mapping) });
+  assert.notEqual(print.isError, true, print.content?.[0]?.text);
+});
+
+for (const [name, docks, code, message] of [
+  ["no dock has its nozzle", [{ dock: 0, color: BLACK }, { dock: 8, color: WHITE }], "nozzle-mismatch",
+    "“Lid” was sliced for PLA on a 0.6 mm high flow nozzle, and no verified dock has both. Load PLA on a 0.6 mm high flow dock, then try again."],
+  ["the dock that may fit is unverified", [{ dock: 4, color: BLACK, ...HF06, stat: 164 }, { dock: 8, color: WHITE }], "nozzle-mismatch",
+    "“Lid” was sliced for PLA on a 0.6 mm high flow nozzle, and no verified dock has both. H3C nozzle at AMS-3H dock 5 is unverified. Re-read that hotend in Bambu Studio, then refresh the spools."],
+  ["its material isn't loaded", [{ dock: 8, color: WHITE, material: "PETG", sku: "GFG00" }], "material-not-loaded",
+    "No PLA spool is loaded for “Body”, and this file was sliced for PLA. Load one, then try again."],
+]) {
+  test(`a sliced H3C proposal says why a part can't print: ${name}`, async t => {
+    const run = await server(t, rack(docks), { file: mixed });
+    const answer = await run.propose([BODY, LID]);
+    assert.deepEqual(answer.problems.map(p => [p.code, p.message]), [[code, message]]);
+    assert.equal(answer.mapping, undefined);
+    assert.ok(answer.proposal.some(row => row.verdict === "none"));
+    assert.deepEqual(await run.events(), []);
+  });
+}
+
+test("a second dock is asked for when one nozzle must serve two hotend groups", async t => {
+  const run = await server(t, rack([{ dock: 0, color: WHITE, type: "HH01" }, { dock: 8, color: WHITE }]));
+  const answer = await run.propose([BODY, LID]);
+  assert.deepEqual(answer.problems, [{ code: "insufficient-spools", index: 2,
+    message: "“Lid” was sliced for PLA on a 0.4 mm standard nozzle, and every dock that fits prints another part. Load PLA on another 0.4 mm standard dock, then try again." }]);
+});
+
+test("sliced_project reports a file that can't print and refuses a malformed request", async t => {
+  const run = await server(t, rack(MIXED_RACK), { file: mixed });
+  const answer = await run.propose([BODY, LID], { sliced_project: { three_mf_path: run.file, plate_index: 4 } });
+  assert.deepEqual(answer.problems.map(p => p.code), ["sliced-file"]);
+  assert.match(answer.problems[0].message, /selected plate 5 has no printable/);
+  assert.equal(answer.mapping, undefined);
+  assert.ok(answer.trays.length);
+  for (const extra of [{ sliced: false }, { sliced: undefined }, { sliced_project: null }, { sliced_project: { three_mf_path: run.file } },
+    { sliced_project: { three_mf_path: run.file, plate_index: "0" } }, { sliced_project: { three_mf_path: run.file, plate_index: -1 } },
+    { sliced_project: { three_mf_path: run.file, plate_index: 0, plate: 1 } }]) {
+    const result = await run.propose([BODY, LID], extra);
+    assert.equal(result.isError, true, JSON.stringify(extra));
+    assert.match(result.content[0].text, /Invalid sliced_project/);
+  }
+  assert.equal((await run.propose([BODY, LID], { sliced_project: { three_mf_path: run.file + ".gone.3mf", plate_index: 0 } })).isError, true);
+});
+
+test("the file's exact material is required, and other printers keep their matching", async t => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-sliced-plate-"));
+  const file = await sliced(dir, { gcode: job.replace("filament_type = PLA;PLA","filament_type = PLA-CF;PLA"), project: { filament_type: ["PLA-CF", "PLA"] } });
+  const tool = { diameterMm: 0.4, flow: "standard" };
+  const plate = await inspectSlicedPlate({ path: file, plateIndex: 0 }, "h3c", new Map([[28, tool], [29, tool]]));
+  assert.deepEqual(plate.parts.map(({ index, material }) => [index, material]), [[1, "PLA-CF"], [2, "PLA"]]);
+  const tray = (slot, material, colour = BLACK) => ({ slot, label: String(slot), name: material, colour, material, filamentId: "GFA00", feed: "ams", sliceable: true });
+  const filaments = [{ index: 1, colour: BLACK }, { index: 2, colour: BLACK }];
+  const slotFor = (trays, slicedPlate) => slotsOf(proposeFilaments({ trays, filaments, sliced: true, slicedPlate }).mapping);
+  assert.deepEqual(slotFor([tray(28, "PLA"), tray(29, "PLA-CF")], plate), [29, 28]);
+  // No fixed tools: two filaments of one colour may share a spool, as before, but only in the file's materials.
+  const parts = [{ index: 1, material: "PETG" }, { index: 2, material: "PETG" }];
+  assert.deepEqual(slotFor([tray(0, "PLA"), tray(1, "PETG", WHITE)], { parts }), [1, 1]);
+});
+
+// Both filaments print from hotend group 0.
+const sharedJob = job.replace("filament_nozzle_map = 1,0", "filament_nozzle_map = 0,0");
+for (const [name, plate, docks, expected] of [
+  ["identical filaments", { colors: [WHITE, WHITE] }, [{ dock: 0, color: WHITE }, { dock: 8, color: WHITE }], [28, 28]],
+  ["the one colour either names", { colors: [undefined, WHITE], project: { filament_colour: [WHITE, WHITE] } }, [{ dock: 0, color: BLACK }, { dock: 8, color: WHITE }], [36, 36]],
+  ["two colours and two spools", {}, [{ dock: 0, color: WHITE }, { dock: 8, color: BLACK }], [[0, "color_mismatch"], [1, "color_mismatch"]]],
+  ["two products", { skus: ["GFA00", "GFA01"] }, [{ dock: 0, color: WHITE }, { dock: 8, color: BLACK, sku: "GFA01" }], [[0, "no_loaded_match"], [1, "no_loaded_match"]]],
+]) {
+  test(`H3C auto-match gives filaments that share a hotend one dock: ${name}`, async t => {
+    const run = await server(t, rack(docks), { file: { gcode: sharedJob, ...plate } });
+    const resolved = await run.resolve(), printed = await run.print();
+    if (Array.isArray(expected[0])) {
+      assert.deepEqual(resolved.missing.map(m => [m.filament_position, m.reason]), expected);
+      assert.equal(printed.isError, true);
+      return assert.deepEqual(await run.events(), []);
+    }
+    assert.deepEqual([resolved.status, resolved.ams_slots, slotsOf(resolved.matches)], ["matched", expected, expected]);
+    assert.notEqual(printed.isError, true, printed.content?.[0]?.text);
+    assert.deepEqual((await run.events()).at(-1).print.ams_mapping, expected);
+  });
+}
+
+// PLA-CF and PLA share a temperature family, but the sliced material types are distinct.
+for (const [material, sku] of [["PETG", "GFG00"], ["PLA-CF", "GFA50"]]) test(`PLA and ${material} parts that share a hotend are never given one dock`, async t => {
+  const run = await server(t, rack([{ dock: 0, color: WHITE }, { dock: 1, color: BLACK, material, sku }]), {
+    file: { gcode: sharedJob.replace("filament_type = PLA;PLA", `filament_type = PLA;${material}`), project: { filament_type: ["PLA", material] }, skus: ["GFA00", sku] } });
+  const painted = [{ index: 2, colour: BLACK, material }];
+  for (const [filaments, extra] of [[[BODY], { painted, ...choose(28) }], [[BODY], { painted }], [[BODY, LID], {}], [[BODY, LID], choose(28, 28)], [[BODY, LID], choose(28, 29)]]) {
+    const answer = await run.propose(filaments, extra);
+    assert.equal(answer.mapping, undefined, JSON.stringify(extra));
+    assert.deepEqual(answer.problems, [{ code: "sliced-file",
+      message: `This sliced file can’t be printed as it is: filaments 1 and 2 share one nozzle but were sliced for PLA and ${material}. Slice the model again with a nozzle for each.` }]);
+  }
+  assert.deepEqual((await run.resolve()).missing.map(m => m.reason), ["no_loaded_match", "no_loaded_match"]);
+  const printed = await run.print();
+  assert.match(printed.content[0].text, new RegExp(`GFA00 \\(0\\.4 mm standard, sharing one hotend with ${sku}\\)`));
+  const manual = await run.print({ auto_match_ams: undefined, ams_slots: [28, 28] });
+  assert.match(manual.content[0].text, material === "PETG"
+    ? /Reported material PLA in slot 28 contradicts declared PETG/
+    : /Reported material PLA in slot 28 does not match the sliced filament PLA-CF/);
+  assert.deepEqual(await run.events(), []);
+});
+
+test("a drying pair stays visible while both proposal and dispatch use the idle zone", async t => {
+  const status = rack([{dock: 5, color: WHITE}, {dock: 0, color: WHITE}, {dock: 8, color: BLACK}]);
+  status.raw.ams.ams[0].zone_info[0].dry_time = 10;
+  const run = await server(t, status);
+  const answer = await run.propose([BODY, LID]);
+  assert.match(answer.unavailable.find(spool => spool.slot === 33).reason, /drying zone/);
+  assert.deepEqual(slotsOf(answer.mapping), [28, 36]);
+  assert.deepEqual((await run.resolve()).ams_slots, [28, 36]);
+  const automatic = await run.print();
+  assert.notEqual(automatic.isError, true, automatic.content?.[0]?.text);
+  assert.deepEqual((await run.events()).at(-1).print.ams_mapping, [28, 36]);
+});
+
+test("a chosen dock is checked against every part its hotend prints", () => {
+  const nozzle = { diameter: 0.4, flow: "standard" }, tool = { diameterMm: 0.4, flow: "standard" };
+  const tray = (slot, material) => ({ slot, label: String(slot), name: material, colour: WHITE, material, filamentId: "GFA00", feed: "ams", sliceable: true });
+  for (const material of ["PLA", "PETG", "PLA-CF"]) {
+    const answer = proposeFilaments({ trays: [tray(28, "PLA"), tray(29, material)], sliced: true, filaments: [BODY], painted: [{ index: 2 }], ...choose(28),
+      slicedPlate: { tools: new Map([[28, tool], [29, tool]]), parts: [{ index: 1, material: "PLA", group: 0, nozzle }, { index: 2, material, group: 0, nozzle }] } });
+    assert.deepEqual([slotsOf(answer.mapping), answer.problems.length], material === "PLA" ? [[28, 28], 0] : [[], 1], material);
+  }
+});
+
+test("a nozzle type the sliced file declares must be the dock's", async t => {
+  const declared = value => ({ plate: [0, 1], colors: [WHITE, WHITE], gcode: `; nozzle_type = ${value}\n` + job, project: { nozzle_type: [value] } });
+  const docks = [{ dock: 0, color: WHITE }, { dock: 1, color: WHITE, type: "HS00" }, { dock: 8, color: WHITE, type: "HS00" }];
+  const run = await server(t, rack(docks), { file: declared("stainless_steel") });
+  const lid = { ...LID, colour: WHITE };
+  assert.deepEqual((await run.resolve()).ams_slots, [29, 36]);
+  const proposed = await run.propose([BODY, lid]);
+  assert.deepEqual([proposed.problems, slotsOf(proposed.mapping)], [[], [29, 36]]);
+  assert.deepEqual(proposed.unavailable.map(({ slot, reason }) => [slot, reason]),
+    [[28, "AMS-3H 1 holds PLA on a 0.4 mm standard hardened steel nozzle. This sliced plate needs PLA on 0.4 mm standard stainless steel."]]);
+  assert.equal((await run.propose([BODY, lid], choose(28, 36))).problems[0].code, "nozzle-mismatch");
+  // The dispatch check has always refused that dock; what is matched now passes it.
+  assert.match((await run.print({ auto_match_ams: undefined, ams_slots: [28, 36] })).content[0].text, /type is unknown or does not match/);
+  assert.deepEqual(await run.events(), []);
+  const printed = await run.print();
+  assert.notEqual(printed.isError, true, printed.content?.[0]?.text);
+  assert.deepEqual((await run.events()).at(-1).print.ams_mapping, [29, 36]);
+
+  const other = await server(t, rack(docks), { file: declared("tungsten_carbide") });
+  assert.match((await other.print()).content[0].text, /GFA00 \(0\.4 mm standard tungsten carbide\)/);
+  assert.equal((await other.propose([BODY, lid])).mapping, undefined);
+});
+
+// Partly fed (bit 5 without engagement), holding another filament, or an empty High Flow hotend, which the AMS-3H can't load.
+for (const [name, bad, plate = {}] of [
+  ["partly fed", { stat: 33 }], ["partly fed, information reliable", { stat: 32 }], ["loaded with another filament", { fila: "GFA16" }],
+  ["an empty High Flow hotend", { stat: 0, type: "HH01" }, { gcode: job.replace("nozzle_volume_type = Standard", "nozzle_volume_type = High Flow")
+    .replaceAll("Direct Drive Standard", "Direct Drive High Flow").replace("filament_volume_map = 0,0", "filament_volume_map = 1,1") }],
+]) {
+  test(`a dock dispatch would refuse never wins over a usable one: ${name}`, async t => {
+    const tool = bad.type ? { type: bad.type } : {};
+    const run = await server(t, rack([{ dock: 0, color: WHITE, ...bad }, { dock: 1, color: BLACK, ...tool }, { dock: 8, color: WHITE, ...tool }]), { file: plate });
+    // Sent to that dock, the same file is refused.
+    assert.match((await run.print({ auto_match_ams: undefined, ams_slots: [28, 29] })).content[0].text, /must be engaged|different filaments/);
+    assert.deepEqual(await run.events(), []);
+    assert.deepEqual((await run.resolve()).ams_slots, [36, 29]);
+    const proposed = await run.propose([BODY, LID]);
+    assert.deepEqual([proposed.problems, slotsOf(proposed.mapping), slotsOf(proposed.unavailable)], [[], [36, 29], [28]]);
+    const printed = await run.print();
+    assert.notEqual(printed.isError, true, printed.content?.[0]?.text);
+    assert.deepEqual((await run.events()).at(-1).print.ams_mapping, [36, 29]);
+
+    const only = await server(t, rack([{ dock: 0, color: WHITE, ...bad }, { dock: 1, color: BLACK, ...tool }]), { file: plate });
+    const reason = "The hotend at AMS-3H 1 is neither loaded with this spool nor empty and ready to load it. Load this spool into it on the printer, then refresh the spools.";
+    const blocked = await only.propose([BODY, LID], choose(28, 29));
+    assert.deepEqual([blocked.problems, blocked.mapping, blocked.unavailable[0].reason], [[{ code: "nozzle-mismatch", index: 1, message: reason }], undefined, reason]);
+    assert.ok((await only.print()).content[0].text.includes(reason));
+    assert.deepEqual(await only.events(), []);
+  });
+}
+
+test("an empty hotend is used only by a file that loads it, and after an equal one that is loaded", async t => {
+  const docks = [{ dock: 0, color: WHITE, stat: 0 }, { dock: 1, color: BLACK, stat: 0 }];
+  const run = await server(t, rack(docks));
+  assert.deepEqual([slotsOf((await run.propose([BODY, LID])).mapping), (await run.resolve()).ams_slots], [[28, 29], [28, 29]]);
+  const printed = await run.print();
+  assert.notEqual(printed.isError, true, printed.content?.[0]?.text);
+  const spare = await server(t, rack([...docks, { dock: 8, color: WHITE }]));
+  assert.deepEqual([slotsOf((await spare.propose([BODY, LID])).mapping), (await spare.resolve()).ams_slots], [[36, 29], [36, 29]]);
+
+  // Without Studio's M620/M621 bracket around T1, nothing shows that filament 2 is loaded.
+  const file = { gcode: job.replace("M620 S1A\nM650.11 A57 B52\nT1\n", "T1\n").replace("M621 S1A\n", "") };
+  const unfed = await server(t, rack(docks), { file });
+  const reason = "The hotend at AMS-3H 2 is empty, and this sliced file doesn’t load it. Load its spool on the printer, then try again.";
+  assert.equal((await unfed.propose([BODY, LID], choose(28, 29))).problems[0].message, reason);
+  assert.ok((await unfed.print()).content[0].text.includes(reason));
+  assert.deepEqual(await unfed.events(), []);
+  const loaded = await server(t, rack([...docks, { dock: 4, color: BLACK }]), { file });
+  assert.deepEqual([slotsOf((await loaded.propose([BODY, LID])).mapping), (await loaded.resolve()).ams_slots], [[28, 32], [28, 32]]);
+  // The one loaded dock is left for the part that needs it.
+  const same = await server(t, rack([{ dock: 0, color: WHITE, stat: 0 }, { dock: 1, color: WHITE }]), { file: { ...file, colors: [WHITE, WHITE] } });
+  assert.deepEqual([slotsOf((await same.propose([BODY, { ...LID, colour: WHITE }])).mapping), (await same.resolve()).ams_slots], [[28, 29], [28, 29]]);
+  const sent = await same.print();
+  assert.notEqual(sent.isError, true, sent.content?.[0]?.text);
+});
+
+test("automatic assignment reserves the engaged tool for the part that cannot load a spool", async t => {
+  const file = { gcode: job.replace("M620 S1A\nM650.11 A57 B52\nT1\n", "T1\n").replace("M621 S1A\n", ""), colors: [WHITE, WHITE] };
+  const run = await server(t, rack([{ dock: 0, color: WHITE, stat: 0 }, { dock: 1, color: WHITE }]), { file });
+  assert.deepEqual((await run.resolve()).ams_slots, [28, 29]);
+  const sent = await run.print();
+  assert.notEqual(sent.isError, true, sent.content?.[0]?.text);
+  assert.deepEqual((await run.events())[1].print.ams_mapping, [28, 29]);
+});
+
+test("an interactive proposal can suggest a close colour that an automatic send must not substitute", async t => {
+  const file = { gcode: job.replace("M620 S1A\nM650.11 A57 B52\nT1\n", "T1\n").replace("M621 S1A\n", ""), colors: [WHITE, WHITE] };
+  const run = await server(t, rack([{ dock: 0, color: "#FAFAFA", stat: 0 }, { dock: 1, color: WHITE }]), { file });
+  assert.deepEqual(slotsOf((await run.propose([BODY, { ...LID, colour: WHITE }])).mapping), [28, 29]);
+  assert.equal((await run.resolve()).status, "missing");
+  assert.equal((await run.print()).structuredContent.printOutcome, "not-sent");
+  assert.deepEqual(await run.events(), []);
+});
+
+test("header-only PLA-CF keeps its type for proposals, automatic matching and direct dispatch", async t => {
+  const gcode = job.replace("filament_type = PLA;PLA", "filament_type = PLA;PLA-CF");
+  const status = rack([{dock: 0, color: WHITE}, {dock: 1, color: BLACK}]);
+  const header = await server(t, status, {file: {gcode, project:{filament_type:undefined}}});
+  assert.equal((await header.propose([BODY,LID])).mapping, undefined);
+  assert.equal((await header.resolve()).missing.length, 1);
+  const manual = await header.print({auto_match_ams:undefined, ams_slots:[28,29]});
+  assert.match(manual.content[0].text, /does not match the sliced filament PLA-CF/);
+  assert.deepEqual(await header.events(), []);
+  const disagree = await server(t, status, {file: {gcode}});
+  const proposal = await disagree.propose([BODY,LID]);
+  assert.match(proposal.problems[0].message, /contradictory filament material/);
+  const mismatch = await disagree.print({auto_match_ams:undefined, ams_slots:[28,29]});
+  assert.match(mismatch.content[0].text, /contradictory filament material/);
+  assert.deepEqual(await disagree.events(), []);
+});
+
+for (const [name, alter] of [
+  ["unreported zone", raw => raw.ams.ams[0].zone_info[1].zone_slots.shift()],
+  ["AMS busy", raw => { raw.ams_status = 1; }],
+  ["AMS reading", raw => { raw.ams.tray_reading_bits = "10000000"; }],
+  ["missing spool colour", raw => { delete raw.ams.ams[0].tray[0].tray_color; }],
+]) test("H3C skips an ineligible dock for an engaged alternative: " + name, async t => {
+  const status = rack([{dock:0, color:WHITE, stat: name.startsWith("AMS") ? 0 : 160}, {dock:1, color:BLACK}, {dock:8, color:WHITE}]);
+  alter(status.raw);
+  const run = await server(t, status);
+  const proposal = await run.propose([BODY,LID]);
+  assert.ok(proposal.unavailable.some(spool => spool.slot === 28));
+  assert.deepEqual(slotsOf(proposal.mapping), [36,29]);
+  assert.deepEqual((await run.resolve()).ams_slots, [36,29]);
+  const posted = await run.print();
+  assert.notEqual(posted.isError, true, posted.content?.[0]?.text);
+  assert.deepEqual((await run.events()).at(-1).print.ams_mapping, [36,29]);
+});
+
+test("automatic resolution never aliases an invalid HT slot to its occupied neighbour", async t => {
+  const tray = (id, color) => ({ id, state: 11, tray_type: "PLA", tray_info_idx: "GFA00", tray_color: color + "FF" });
+  const run = await server(t, {connected:true, model:"p1s", serial:"01PTEST", raw:{nozzle_diameter:"0.4"},
+    ams:{tray_now:"255",ams:[{id:"128",tray:[tray("1","FFFFFF")]},{id:"0",tray:[tray("0","000000"),tray("1","FFFFFF")]}]}}, {file:mixed});
+  assert.deepEqual((await run.resolve()).ams_slots, [1,0]);
+});

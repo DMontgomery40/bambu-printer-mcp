@@ -1,0 +1,8 @@
+/** Array position is not a printer address. Ignore placeholders with no canonical unit and tray IDs. */
+export declare function trayIdNumber(id: unknown): number | undefined;
+/**
+ * Bambu Studio DevAms::GetTrayId addresses the global tray sensor mask. AMS HT may also give its own single-slot
+ * mask, which dispatch reads first. A slot can retain the previous product and state after removal. A report
+ * without an unambiguous address and a sensor reading says nothing about presence.
+ */
+export declare function trayPresent(ams: any, unit: number | null, tray: number | null): boolean | undefined;

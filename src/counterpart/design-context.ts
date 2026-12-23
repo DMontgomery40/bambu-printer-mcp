@@ -1,4 +1,5 @@
 import { decodeToolRack } from "../printers/tool-rack.js";
+import { h3cHotendStat } from "../safety/h3c.js";
 import { isDualNozzleModel, MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
 import { nozzleTypeAndFlow, reportedNozzles, SERIAL_MODELS } from "../safety/printer-state.js";
 import { feedFromBambuReport } from "../slicer/filament-feed.js";
@@ -34,7 +35,9 @@ export function reportedTools(raw: Record<string, any>, model: string): Tool[] {
       if (nozzle.present !== true || !diameter || diameter > 2 || id >= 32 ||
           rack.filter(n => n.id === id).length !== 1 || tools.some(t => t.id === id)) continue;
       const entry = raw.device.nozzle.info.find((n:any) => n?.id === id);
-      if (!Number.isInteger(entry?.stat) || entry.stat < 0 || entry.stat > 0x1ff || (entry.stat & 7) !== 0) continue;
+      const stat = h3cHotendStat(entry?.stat);
+      // Bit 0 is information only on the H3C's rack.
+      if (stat === undefined || (model !== "h3c" && stat !== entry.stat)) continue;
       if (model === "h3c" && (addrId === undefined || addrId > 8 || (id !== 0 && id !== 16 + addrId)
           || rack.some(n => n !== nozzle && n.addrId === addrId))) continue;
       tools.push({id, diameterMm:diameter, ...nozzleTypeAndFlow(nozzle.type),

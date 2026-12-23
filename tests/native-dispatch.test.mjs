@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { printWithBambuNative, sendCommandWithBambuNative, uploadWithBambuNative } from "../dist/bambu-native.js";
 import { PrinterRefusal } from "../dist/refusal.js";
+import { createFakeNativeHome, macNativeEnv } from "./fixtures/native-home.mjs";
 
 const options = { host: "127.0.0.1", serial: "20PDISPATCH", token: "DUMMY", filePath: "/tmp/dummy.3mf",
   projectName: "test", presetName: "test", plateIndex: 0, bedType: "textured_plate", useAMS: false };
@@ -18,6 +19,22 @@ const hazardousCommands = [
   { command: "resume", sequence_id: "1" },
   { command: "clean_print_error", sequence_id: "1" },
 ];
+
+/** Run this process as macOS with the given helper and placeholder Studio files, never the developer's own. */
+function useMacHelper(t, executable, directory) {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const env = { BAMBU_NATIVE_HELPER: executable, ...macNativeEnv(createFakeNativeHome(directory)) };
+  const previous = Object.fromEntries(Object.keys(env).map(name => [name, process.env[name]]));
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  Object.assign(process.env, env);
+  t.after(() => {
+    Object.defineProperty(process, "platform", platform);
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+}
 
 async function helper(t, { attempts = 1, ignoreTerm = false, noRequest = false, legacy = false, crash = false, printResult = 0, resultPrefix = "native_print" } = {}) {
   const directory = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-native-dispatch-"));
@@ -48,16 +65,8 @@ console.log(${JSON.stringify(resultPrefix)} + ' result='+${printResult});
 if (${crash}) process.kill(process.pid, 'SIGTERM');
 else process.exit(${printResult} === 0 ? 0 : 20);
 `, { mode: 0o755 });
-  const platform = Object.getOwnPropertyDescriptor(process, "platform");
-  const previous = process.env.BAMBU_NATIVE_HELPER;
-  Object.defineProperty(process, "platform", { value: "darwin" });
-  process.env.BAMBU_NATIVE_HELPER = executable;
-  t.after(async () => {
-    Object.defineProperty(process, "platform", platform);
-    if (previous === undefined) delete process.env.BAMBU_NATIVE_HELPER;
-    else process.env.BAMBU_NATIVE_HELPER = previous;
-    await fs.rm(directory, { recursive: true, force: true });
-  });
+  useMacHelper(t, executable, directory);
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
   return async () => (await fs.readFile(events, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
 }
 
@@ -218,15 +227,7 @@ int main(int argc, char **argv) {
   assert.equal(compiled.status, 0, compiled.error?.message || compiled.stderr);
   const file = path.join(directory, "test.3mf");
   await fs.writeFile(file, "stub plug-in never reads this fixture");
-  const platform = Object.getOwnPropertyDescriptor(process, "platform");
-  const previous = process.env.BAMBU_NATIVE_HELPER;
-  Object.defineProperty(process, "platform", { value: "darwin" });
-  process.env.BAMBU_NATIVE_HELPER = executable;
-  t.after(() => {
-    Object.defineProperty(process, "platform", platform);
-    if (previous === undefined) delete process.env.BAMBU_NATIVE_HELPER;
-    else process.env.BAMBU_NATIVE_HELPER = previous;
-  });
+  useMacHelper(t, executable, directory);
   let checks = 0;
   const updates = [];
   await assert.rejects(printWithBambuNative({ ...options, filePath: file }, line => updates.push(line), {

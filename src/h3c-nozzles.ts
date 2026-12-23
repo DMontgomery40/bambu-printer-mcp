@@ -2,6 +2,64 @@
  * and a separate, ordered hotend choice for each project filament. */
 export type FilamentNozzle = { diameter: number; flow: "standard" | "high_flow" };
 
+/**
+ * The nozzle a sliced file needs, in the file's words, and the tool a dock reports, in the printer's. `type` is there only
+ * when the file declares one. An `empty` hotend prints only from a file that loads it (`autoFeed`).
+ */
+export type SlicedNozzle = { diameter: number; flow: string; type?: string; autoFeed?: boolean };
+export type DockTool = { diameterMm: number; flow?: string; type?: string; empty?: boolean };
+const key = (value = "") => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** Without a sliced nozzle there is nothing to match. An unverified tool never fits one. */
+export function dockFits(tool: DockTool | undefined, nozzle: SlicedNozzle | undefined): boolean {
+  return !nozzle || (!!tool?.flow && Math.abs(tool.diameterMm - nozzle.diameter) <= 0.0001 && tool.flow === key(nozzle.flow)
+    && (nozzle.type === undefined || tool.type === key(nozzle.type)) && (!tool.empty || !!nozzle.autoFeed));
+}
+
+/** Why a dock with the right tool still can't print this part: its hotend is empty and the file doesn't load it. */
+export function unloadedDock(label: string | null, tool: DockTool | undefined, nozzle: SlicedNozzle | undefined): string | undefined {
+  return tool?.empty && !dockFits(tool, nozzle) && dockFits({ ...tool, empty: false }, nozzle)
+    ? `The hotend at ${label} is empty, and this sliced file doesn’t load it. Load its spool on the printer, then try again.` : undefined;
+}
+
+/** Which of two equal docks to use. A loaded hotend needs nothing from the AMS, so it goes first, unless a part the file doesn't load may need it. */
+export function dockOrder(nozzles: (SlicedNozzle | undefined)[]): (a: DockTool | undefined, b: DockTool | undefined) => number {
+  const first = nozzles.every(nozzle => nozzle?.autoFeed) ? 1 : -1;
+  return (a, b) => first * (Number(!!a?.empty) - Number(!!b?.empty));
+}
+
+/** Place as many hotend groups as possible. Pairs arrive in preference order and held choices never move. */
+export function matchDocks<T>(pairs: Array<{group: number; tray: T}>, docks = new Map<number, T>()): Map<number, T> {
+  const groups = new Set(pairs.map(pair => pair.group));
+  /** How many of the groups still waiting can each get a dock of their own once `taken` are placed (augmenting paths). */
+  const placeable = (taken: Map<number, T>) => {
+    const used = new Set(taken.values()), holder = new Map<T, number>();
+    const place = (group: number, seen: Set<T>): boolean => pairs.some(({ group: other, tray }) => {
+      if (other !== group || used.has(tray) || seen.has(tray)) return false;
+      seen.add(tray);
+      const holding = holder.get(tray);
+      if (holding !== undefined && !place(holding, seen)) return false;
+      holder.set(tray, group);
+      return true;
+    });
+    return [...groups].filter(group => !taken.has(group) && place(group, new Set())).length;
+  };
+  // Counting groups, not requiring all of them: one that no dock fits must not cost the others theirs.
+  let waiting = placeable(docks);
+  for (const { group, tray } of pairs) {
+    if (docks.has(group) || [...docks.values()].includes(tray) || placeable(new Map(docks).set(group, tray)) < waiting - 1) continue;
+    docks.set(group, tray);
+    waiting--;
+  }
+  return docks;
+}
+
+export function nozzleWords(diameter: number, flow?: string, type?: string): string {
+  const words: Record<string, string> = { highflow: "high flow", tpuhighflow: "TPU high flow", e3dhighflow: "E3D high flow",
+    stainlesssteel: "stainless steel", hardenedsteel: "hardened steel", tungstencarbide: "tungsten carbide" };
+  return [`${diameter} mm`, ...[flow, type].flatMap(value => value ? words[key(value)] ?? key(value) : [])].join(" ");
+}
+
 export const FILAMENT_NOZZLE_SCHEMA = {
   type: "object", additionalProperties: false, required: ["diameter", "flow"],
   properties: {

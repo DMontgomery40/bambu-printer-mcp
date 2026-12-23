@@ -12,14 +12,15 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  publish:
+  version:
+    outputs:
+      publish: ${{ steps.version.outputs.publish }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -42,17 +43,64 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - if: steps.version.outputs.publish == 'true'
-        run: npm ci
+  # Builds the macOS native helper from the commit being published and proves it in real installs. Only that one file
+  # leaves this job, and its SHA-256 travels separately, as a job output.
+  native-helper:
+    needs: version
+    if: needs.version.outputs.publish == 'true'
+    runs-on: macos-latest
+    outputs:
+      sha256: ${{ steps.helper.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
 
-      - if: steps.version.outputs.publish == 'true'
-        run: npm run build
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
 
-      - if: steps.version.outputs.publish == 'true'
-        run: node --test tests/behavior.test.mjs
+      - run: npm ci
+      - run: npm run build
+      - run: npm run build:native:release
+      - name: Record the helper's SHA-256
+        id: helper
+        run: |
+          sha256=$(shasum -a 256 native/macos-universal/bambu-native-print | cut -d ' ' -f 1)
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+      - run: node --test tests/native-mac.test.mjs tests/native-release.test.mjs tests/npm-install.test.mjs
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: bambu-native-print-macos
+          path: native/macos-universal/bambu-native-print
+          if-no-files-found: error
 
-      - if: steps.version.outputs.publish == 'true'
-        run: node --test tests/*.test.mjs tests/**/*.test.mjs
+  publish:
+    needs: native-helper
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      NATIVE_HELPER_SHA256: ${{ needs.native-helper.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v6
 
-      - if: steps.version.outputs.publish == 'true'
-        run: npm publish
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: bambu-native-print-macos
+          path: ${{ runner.temp }}/native-helper
+
+      - run: npm ci
+      - name: Accept only the helper the macOS job built
+        run: node scripts/native-release.mjs stage "$RUNNER_TEMP/native-helper/bambu-native-print"
+      - run: npm run build
+      - run: node --test tests/behavior.test.mjs
+      - run: node --test tests/*.test.mjs tests/**/*.test.mjs
+      # prepublishOnly packs the package and checks the helper inside it first.
+      - run: npm publish

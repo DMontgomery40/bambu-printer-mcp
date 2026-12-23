@@ -260,7 +260,7 @@ export function ftpsRefusalHint(error, model) {
     if (normalizeModel(model) === "x1c") {
         return ' X1C firmware 01.12.00.00 has been seen refusing every direct FTPS upload this way. ' +
             'Retry with connection_mode: "bambu_native", which uploads through Bambu Studio\'s networking plug-in ' +
-            '(on macOS, first run npm run build:native in the package directory; on Linux, bambu-printer-mcp-native-setup).';
+            '(the npm package includes its macOS helper; in a source checkout or the desktop extension, first run npm run build:native; on Linux, bambu-printer-mcp-native-setup).';
     }
     if (error?.[SUPPRESS_STORAGE_HINT])
         return "";
@@ -779,6 +779,16 @@ function rackSpools(raw, job) {
     }
     return spools;
 }
+function checkRackSpools(fresh, expected) {
+    for (const [index, spool] of expected) {
+        const actual = fresh.get(index);
+        if (!actual || actual.filamentId !== spool.filamentId || (spool.rgb !== undefined && actual.rgb !== spool.rgb)) {
+            throw new Error(`The AMS-3H ${h3cRackSlot(index).slot_id + 1} spool changed or could not be verified. Check the loaded spools and choose again.`);
+        }
+    }
+    if (fresh.size !== expected.size)
+        throw new Error("The mapped AMS-3H spools changed. Check the loaded spools and choose again.");
+}
 export { cameraFrameParser } from "./camera-wire.js";
 export class BambuImplementation {
     constructor(confirm, options = {}) {
@@ -845,12 +855,7 @@ export class BambuImplementation {
         }
         if (preflight.rack) {
             const fresh = rackSpools(status.raw, preflight.rack.job);
-            for (const [index, expected] of preflight.rack.spools) {
-                const actual = fresh.get(index);
-                if (!actual || actual.filamentId !== expected.filamentId || (expected.rgb !== undefined && actual.rgb !== expected.rgb)) {
-                    throw new Error(`The AMS-3H ${h3cRackSlot(index).slot_id + 1} spool changed or could not be verified. Check the loaded spools and choose again.`);
-                }
-            }
+            checkRackSpools(fresh, preflight.rack.spools);
         }
         // An X2D raises its hidden camera notice about 15 seconds after boot, so it
         // can appear after the preflight. Never pass a notice the preflight did not name.
@@ -1299,6 +1304,8 @@ export class BambuImplementation {
             requirements = this.validateLoadedGcodeState(initialStatus, inspection);
         else
             validatePrinterState(initialStatus, requirements);
+        if (options.matchedRack)
+            checkRackSpools(rackSpools(initialStatus.raw, requirements), options.matchedRack);
         const storage = rack ? h3cPrintStorage(initialStatus.raw) : undefined;
         if (storage === "internal") {
             try {

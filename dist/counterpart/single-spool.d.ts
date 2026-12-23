@@ -1,3 +1,4 @@
+import { type IncompleteSpool } from "./unavailable-spools.js";
 import type { ChosenSpool, FilamentProposal, PaintedFilament, ProposalFilament, ProposalTray } from "./filaments.js";
 type Request = {
     preferredMaterial?: string;
@@ -100,6 +101,8 @@ export declare const SINGLE_OUTPUT: {
     readonly required: readonly ["reason", "note", "needsChoice"];
 };
 export declare function missingProfilesMessage(model?: string): string;
+/** The tool to fix when none of these spools can be used, or undefined when what's missing is a slicing profile. */
+export declare function blockingTool(spools: ProposalTray[]): string | undefined;
 export type SingleSpoolContext = {
     /** Resolved printer model for actionable profile errors. */
     printerModel?: string;
@@ -120,6 +123,7 @@ type SingleInput = SingleSpoolContext & {
     painted?: PaintedFilament[];
     chosen?: ChosenSpool[];
     sliced?: boolean;
+    incomplete?: IncompleteSpool[];
 };
 /** The low-level MCP transport does not enforce JSON Schema. Check the raw fields
  * before normalizing legacy arguments or looking up a printer. */

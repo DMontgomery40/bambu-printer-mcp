@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.126] – 2026-12-23
+
+- Show every loaded AMS spool in Counterpart and explain why a particular spool needs attention. Read the presence sensor before using a tray’s saved details, including on AMS HT.
+- Match AMS-3H docks using Studio’s feed and nozzle information. A nozzle information flag alone no longer hides ready spools. Preserve the separate feed for the 2.85 mm TPU tool and verify each selected dock again at dispatch.
+- Match each part on a sliced H3C plate to the tool size, flow and hotend group recorded in the file. Keep a compatible spool available when a closer colour uses the wrong tool.
+- Keep a drying pair visible and choose an idle dock when possible. Reject a manual H3C mapping that substitutes plain PLA for a part sliced for PLA-CF.
+- Include the native helper for Apple silicon and Intel Macs in the npm package and released `.mcpb` desktop extension so a fresh installation can send H3C jobs without a USB drive. The helper uses the networking plug-in installed by Bambu Studio.
+- Check the installed package with a simulated H3C transfer and replay a nine-dock report through spool selection and print checks. These tests do not start a physical print.
+
 ## [1.1.125] – 2026-12-23
 
 - Slice H3C assemblies and plates with different nozzle sizes (0.2, 0.4, 0.6 and 0.8 mm) and Standard or High Flow tools in the same job, and use the selected dock's size and flow for single STLs and single-spool plates. Match each filament profile to its dock (including inherited flow support), scale Draft and Fine layer heights for the smallest chosen nozzle, verify the selected plate's nozzle tables and flush diameters, and recheck every mapped tool before dispatch.

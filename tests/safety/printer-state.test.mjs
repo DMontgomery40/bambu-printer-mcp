@@ -669,3 +669,14 @@ test('getStatus surfaces mqttSignatureRequired only when raw.fun is a valid hex 
   const noFun = await makeStatus(undefined);
   assert.equal('mqttSignatureRequired' in noFun, false);
 });
+
+test('HT dispatch reads the shared mask when the single-tray unit has no mask of its own', () => {
+  const unit = {id:'128',tray:[{id:'0',tray_type:'PLA'}]};
+  const validate = (bits) => check(fresh({ams:{tray_exist_bits:bits,ams:[unit]}}),req({useAMS:true,amsMapping:[128]}));
+  assert.throws(()=>validate('1'),/reported empty/);
+  assert.doesNotThrow(()=>validate('10000'));
+  unit.tray_exist_bits = '0';
+  assert.throws(()=>validate('10000'),/reported empty/);
+  unit.tray_exist_bits = '1';
+  assert.doesNotThrow(()=>validate('0'));
+});

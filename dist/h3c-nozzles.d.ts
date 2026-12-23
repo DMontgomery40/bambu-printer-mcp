@@ -4,6 +4,34 @@ export type FilamentNozzle = {
     diameter: number;
     flow: "standard" | "high_flow";
 };
+/**
+ * The nozzle a sliced file needs, in the file's words, and the tool a dock reports, in the printer's. `type` is there only
+ * when the file declares one. An `empty` hotend prints only from a file that loads it (`autoFeed`).
+ */
+export type SlicedNozzle = {
+    diameter: number;
+    flow: string;
+    type?: string;
+    autoFeed?: boolean;
+};
+export type DockTool = {
+    diameterMm: number;
+    flow?: string;
+    type?: string;
+    empty?: boolean;
+};
+/** Without a sliced nozzle there is nothing to match. An unverified tool never fits one. */
+export declare function dockFits(tool: DockTool | undefined, nozzle: SlicedNozzle | undefined): boolean;
+/** Why a dock with the right tool still can't print this part: its hotend is empty and the file doesn't load it. */
+export declare function unloadedDock(label: string | null, tool: DockTool | undefined, nozzle: SlicedNozzle | undefined): string | undefined;
+/** Which of two equal docks to use. A loaded hotend needs nothing from the AMS, so it goes first, unless a part the file doesn't load may need it. */
+export declare function dockOrder(nozzles: (SlicedNozzle | undefined)[]): (a: DockTool | undefined, b: DockTool | undefined) => number;
+/** Place as many hotend groups as possible. Pairs arrive in preference order and held choices never move. */
+export declare function matchDocks<T>(pairs: Array<{
+    group: number;
+    tray: T;
+}>, docks?: Map<number, T>): Map<number, T>;
+export declare function nozzleWords(diameter: number, flow?: string, type?: string): string;
 export declare const FILAMENT_NOZZLE_SCHEMA: {
     readonly type: "object";
     readonly additionalProperties: false;

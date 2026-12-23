@@ -8,6 +8,8 @@ export interface PrinterStateRequirements {
     model: string;
     nozzleDiameters: number[];
     materials?: string[];
+    /** Specific material types, including additives such as PLA-CF. */
+    filamentTypes?: string[];
     usedFilamentPositions?: number[];
     /** Verified physical nozzle index for each project filament, composed from the inspected plate mappings. */
     filamentNozzleIndices?: number[];

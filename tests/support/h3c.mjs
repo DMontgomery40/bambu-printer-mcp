@@ -1,5 +1,5 @@
 // Synthetic FINISH report shaped like N10 firmware 01.01.03.00. The single extruder
-// is empty. Only docks 0 and 8 hold engaged PLA, and another idle tool is unreliable.
+// is empty. Only docks 0 and 8 hold engaged PLA. Another idle tool's information is marked unreliable (bit 0).
 export function freshH3c() {
   const tray = id => ({
     id: String(id), tray_type: 'PLA', tray_info_idx: 'GFA00', nozzle_temp_min: '190', nozzle_temp_max: '230',
@@ -29,8 +29,8 @@ export function freshH3c() {
   };
 }
 
-// Parked dock 5 before the H3C's single-dock read. A successful read clears bit 0.
-export function unverifiedPetg() {
+// Parked dock 5 before the H3C's single-dock read. A successful read clears bit 0, which is information only.
+export function unreadPetg() {
   const status = freshH3c();
   const {raw} = status;
   const rack = raw.device.nozzle;
@@ -41,6 +41,31 @@ export function unverifiedPetg() {
   Object.assign(raw.ams, {tray_exist_bits: '1110000000', tray_read_done_bits: '1110000000', tray_reading_bits: '0'});
   raw.ams.ams[0].tray[1] = {id: '4', state: 27, print_status: 0, tray_type: 'PETG', tray_info_idx: 'GFG01',
     tray_color: '77EDD780', tray_diameter: '1.75', nozzle_temp_min: '230', nozzle_temp_max: '260'};
+  return status;
+}
+
+// Nine loaded docks, four of them read and engaged (160). The others report `stat`: 1 and 161 are the same hotends with
+// their information marked unreliable, while bits 1-2 are a real fault (1 abnormal, 2 unknown). No bit 5 is an empty inlet.
+export function nineDocks(docks = [0, 2, 4, 5, 7], stat = 1) {
+  const status = freshH3c();
+  const {ams, device: {nozzle}} = status.raw;
+  const colours = ['000000', 'FFFFFF', 'C12E1F', 'FEC600', '0A2989', '00AE42', '8E9089', 'F55A74', '9D432C'];
+  status.raw.ams_status = 0;
+  Object.assign(ams, {tray_exist_bits: '1ff0000000', tray_read_done_bits: '1ff0000000', tray_reading_bits: '0'});
+  ams.ams[0].tray = colours.map((colour, dock) => ({id: String(dock), state: 11, print_status: 0, tray_type: 'PLA', tray_sub_brands: 'PLA Basic',
+    tray_info_idx: 'GFA00', tray_color: colour + 'FF', tray_diameter: '1.75'}));
+  Object.assign(nozzle, {exist: 0x1ff0000, hc: 0x1ff, info: colours.map((_, dock) => ({
+    id: 16 + dock, addr_id: dock, base_type: 0, stat: 160, snow: 8192 + dock, fila_id: 'GFA00', sn: 'TEST' + dock, type: 'HS01', diameter: '0.4',
+    ...(docks.includes(dock) ? {stat, ...(stat & 32 ? {} : {snow: ((255 - dock) << 8) | 255, fila_id: ''})} : {}),
+  }))});
+  return status;
+}
+
+// The stock H3C rack, as a real one reports it: dock 8's hotend is a TPU285, fed by external spool 248 (snow 0xF800) rather
+// than its AMS-3H slot. What base_type 1 means isn't known, so nothing should depend on it.
+export function stockRack(docks = [1, 3, 5, 6, 7], change = {}) {
+  const status = nineDocks(docks);
+  Object.assign(status.raw.device.nozzle.info[7], {base_type: 1, stat: 1, type: 'HT01', snow: 0xf800, fila_id: '', ...change});
   return status;
 }
 

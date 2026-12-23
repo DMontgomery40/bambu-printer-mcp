@@ -45,6 +45,11 @@ interface BambuPrintOptionsInternal {
     extruderCaliManualMode?: number;
     timelapse?: boolean;
     amsMapping?: number[];
+    /** Spools actually chosen during automatic resolution, before the preflight report arrives. */
+    matchedRack?: Map<number, {
+        filamentId: string;
+        rgb: string;
+    }>;
     /**
      * Per-used-filament absolute tray index, one entry per position in the
      * selected plate's `filament_ids`. Example: plate uses project filament 1

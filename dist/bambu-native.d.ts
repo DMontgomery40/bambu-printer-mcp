@@ -98,6 +98,16 @@ export declare function sha256File(file: string): string;
  * accepts, and its own install directory when that is not the default.
  */
 export declare function bambuNativeSetupCommand(version?: string, env?: NodeJS.ProcessEnv): string;
+/**
+ * Studio's own plug-in, settings folder and certificates on macOS; each has a setting that replaces it. Mirrors the
+ * defaults in native/bambu-native-print.cpp, including its preference for an installed Bambu Connect's plug-in.
+ */
+export declare function bambuNativeMacPaths(env?: NodeJS.ProcessEnv, isFile?: (file: string) => boolean): {
+    plugin: string;
+    configDir: string;
+    certDir: string;
+    certFile: string;
+};
 export declare function assertBambuNativeAvailable(): void;
 /**
  * True when X2D controls should use the native route. macOS keeps its

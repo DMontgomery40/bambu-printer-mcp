@@ -280,7 +280,7 @@ export function ftpsRefusalHint(error: unknown, model: string | undefined): stri
   if (normalizeModel(model) === "x1c") {
     return ' X1C firmware 01.12.00.00 has been seen refusing every direct FTPS upload this way. ' +
       'Retry with connection_mode: "bambu_native", which uploads through Bambu Studio\'s networking plug-in ' +
-      '(on macOS, first run npm run build:native in the package directory; on Linux, bambu-printer-mcp-native-setup).';
+      '(the npm package includes its macOS helper; in a source checkout or the desktop extension, first run npm run build:native; on Linux, bambu-printer-mcp-native-setup).';
   }
   if ((error as { [SUPPRESS_STORAGE_HINT]?: boolean })?.[SUPPRESS_STORAGE_HINT]) return "";
   return " Check that the printer's SD card or USB drive is inserted, mounted, and writable (a freshly formatted drive may need a printer restart).";
@@ -365,6 +365,8 @@ interface BambuPrintOptionsInternal {
   extruderCaliManualMode?: number;
   timelapse?: boolean;
   amsMapping?: number[];
+  /** Spools actually chosen during automatic resolution, before the preflight report arrives. */
+  matchedRack?: Map<number, { filamentId: string; rgb: string }>;
   /**
    * Per-used-filament absolute tray index, one entry per position in the
    * selected plate's `filament_ids`. Example: plate uses project filament 1
@@ -892,6 +894,16 @@ function rackSpools(raw: Record<string, any>, job: PrinterStateRequirements) {
   return spools;
 }
 
+function checkRackSpools(fresh: ReturnType<typeof rackSpools>, expected: ReturnType<typeof rackSpools>) {
+  for (const [index, spool] of expected) {
+    const actual = fresh.get(index);
+    if (!actual || actual.filamentId !== spool.filamentId || (spool.rgb !== undefined && actual.rgb !== spool.rgb)) {
+      throw new Error(`The AMS-3H ${h3cRackSlot(index).slot_id + 1} spool changed or could not be verified. Check the loaded spools and choose again.`);
+    }
+  }
+  if (fresh.size !== expected.size) throw new Error("The mapped AMS-3H spools changed. Check the loaded spools and choose again.");
+}
+
 export type PrintPreflight = {
   finishedJob?: string; serial: string; model: string; notices: string[];
   rack?: { job: PrinterStateRequirements; spools: ReturnType<typeof rackSpools> };
@@ -977,12 +989,7 @@ export class BambuImplementation {
     }
     if (preflight.rack) {
       const fresh = rackSpools(status.raw, preflight.rack.job);
-      for (const [index, expected] of preflight.rack.spools) {
-        const actual = fresh.get(index);
-        if (!actual || actual.filamentId !== expected.filamentId || (expected.rgb !== undefined && actual.rgb !== expected.rgb)) {
-          throw new Error(`The AMS-3H ${h3cRackSlot(index).slot_id + 1} spool changed or could not be verified. Check the loaded spools and choose again.`);
-        }
-      }
+      checkRackSpools(fresh, preflight.rack.spools);
     }
     // An X2D raises its hidden camera notice about 15 seconds after boot, so it
     // can appear after the preflight. Never pass a notice the preflight did not name.
@@ -1464,6 +1471,7 @@ export class BambuImplementation {
     const initialStatus = await this.getSafetyStatus(host, serial, token);
     if (legacyContainer) requirements = this.validateLoadedGcodeState(initialStatus, inspection);
     else validatePrinterState(initialStatus, requirements);
+    if (options.matchedRack) checkRackSpools(rackSpools(initialStatus.raw, requirements), options.matchedRack);
     const storage = rack ? h3cPrintStorage(initialStatus.raw) : undefined;
     if (storage === "internal") {
       try { assertBambuNativeAvailable(); }

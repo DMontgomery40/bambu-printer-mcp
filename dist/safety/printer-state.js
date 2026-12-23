@@ -1,6 +1,7 @@
 import { PrinterRefusal } from "../refusal.js";
 import { studioDownloadedText } from "../studio-hms-text.js";
 import { h3cFeeds } from "./h3c.js";
+import { trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import { isDualNozzleModel, normalizeMaterial, normalizeModel } from "./limits.js";
 import { assertNotStatusOnly, statusOnlyModel, statusOnlyModelFromSerial } from "./status-only-models.js";
@@ -193,7 +194,7 @@ export function nozzleTypeAndFlow(value) {
     if (/^H[A-Z]\d\d/i.test(text)) {
         // BambuStudio DeviceCore/DevNozzleSystem.cpp s_parse_nozzle_type.
         const types = { "00": "stainlesssteel", "01": "hardenedsteel", "05": "tungstencarbide" };
-        const flows = { S: "standard", A: "standard", X: "standard", H: "highflow", E: "highflow", U: "tpuhighflow", B: "e3dhighflow" };
+        const flows = { S: "standard", A: "standard", X: "standard", H: "highflow", E: "highflow", U: "tpuhighflow", T: "tpu285", B: "e3dhighflow" };
         return { type: types[text.slice(2, 4)], flow: flows[text[1].toUpperCase()] };
     }
     const type = token(value);
@@ -449,19 +450,17 @@ function mappedTray(raw, index) {
     const unit = index >= 128 ? index : Math.floor(index / 4);
     const slot = index >= 128 ? 0 : index % 4;
     const units = raw.ams?.ams;
-    const ams = Array.isArray(units) ? units.find((value) => Number(value?.id) === unit) : undefined;
-    const tray = Array.isArray(ams?.tray) ? ams.tray.find((value) => Number(value?.id) === slot) : undefined;
+    const matching = Array.isArray(units) ? units.filter((value) => trayIdNumber(value?.id) === unit) : [];
+    const ams = matching.length === 1 ? matching[0] : undefined;
+    const trays = Array.isArray(ams?.tray) ? ams.tray.filter((value) => trayIdNumber(value?.id) === slot) : [];
+    const tray = trays.length === 1 ? trays[0] : undefined;
     if (!object(tray))
         throw new Error(`AMS mapped slot ${index} is not present in the fresh printer report.`);
-    const bits = index >= 128 ? ams?.tray_exist_bits : raw.ams?.tray_exist_bits;
-    if (bits !== undefined) {
-        let present;
-        try {
-            present = (BigInt(typeof bits === "string" ? `0x${bits.replace(/^0x/i, "")}` : bits) & (1n << BigInt(index >= 128 ? slot : index))) !== 0n;
-        }
-        catch {
+    const local = index >= 128 && ams.tray_exist_bits !== undefined;
+    if (local || (raw.ams?.tray_exist_bits !== undefined && (index < 16 || (index >= 128 && index <= 135)))) {
+        const present = trayPresent(raw.ams, unit, slot);
+        if (present === undefined)
             throw new Error("AMS slot presence report is malformed.");
-        }
         if (!present)
             throw new Error(`AMS mapped slot ${index} is reported empty.`);
     }
@@ -564,6 +563,10 @@ export function validatePrinterState(status, requirements) {
             const reportedType = typeof tray?.tray_type === "string" ? tray.tray_type.trim() : "";
             if (reportedType && normalizeMaterial(reportedType) !== material)
                 throw new Error(`Reported material ${reportedType} in slot ${trayIndex} contradicts declared ${materials[position]}.`);
+            // A manually mapped H3C plate must agree with the same filament types that Studio's matcher uses.
+            const projectType = rack && requirements.filamentTypes?.[position];
+            if (projectType && reportedType && reportedType.toUpperCase() !== projectType.toUpperCase())
+                throw new Error(`Reported material ${reportedType} in slot ${trayIndex} does not match the sliced filament ${projectType}.`);
             const nozzleMin = trayRange(tray?.nozzle_temp_min, "minimum");
             const nozzleMax = trayRange(tray?.nozzle_temp_max, "maximum");
             if (nozzleMin !== undefined && nozzleMax !== undefined && nozzleMin > nozzleMax)
