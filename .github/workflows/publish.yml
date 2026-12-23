@@ -1,5 +1,9 @@
 name: Publish Package
 
+# Publishes to npm with GitHub Actions trusted publishing (OIDC, with
+# provenance). Pushes to main whose package.json version is already on npm
+# are skipped so docs/config updates do not require a version bump.
+
 on:
   push:
     branches:
@@ -9,10 +13,41 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  version:
+    outputs:
+      publish: ${{ steps.version.outputs.publish }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Skip versions already on npm
+        id: version
+        run: |
+          name=$(node -p 'require("./package.json").name')
+          version=$(node -p 'require("./package.json").version')
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already published; nothing to do."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
   # Builds the macOS native helper from the commit being published and proves it in real installs. Only that one file
   # leaves this job, and its SHA-256 travels separately, as a job output.
   native-helper:
+    needs: version
+    if: needs.version.outputs.publish == 'true'
     runs-on: macos-latest
     outputs:
       sha256: ${{ steps.helper.outputs.sha256 }}
