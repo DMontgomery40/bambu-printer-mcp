@@ -17,6 +17,8 @@ export type ProposalTray = {
     /** A fixed dock conflicts with the requested slice. Never in the selectable menu: it is the spool's reason in `unavailable`. */
     nozzleIssue?: string;
     nozzle?: FilamentNozzle;
+    /** Only a person can load this spool, and its hotend is empty: what to tell them before they print with it. */
+    manualFeedNote?: string;
     /** The resolved slicer filament profile (absolute path), the one slice_stl takes in load_filaments. */
     profile?: string;
 };
@@ -60,6 +62,8 @@ export type FilamentProposal = {
     sliceDiameter?: number;
     single?: SingleDecision;
     contract: typeof COUNTERPART_CONTRACT;
+    /** One print can use spools with different `feed`s. Absent when all of them must share one. */
+    mixedFeeds?: true;
     /** A pre-sliced plate still requires a verified tool, but no local slicing profile. */
     trays: ProposalTray[];
     /** The other loaded spools, each with why this request can't use it. Absent when there are none. */
@@ -327,6 +331,11 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
         sliceDiameter: {
             type: string;
         };
+        mixedFeeds: {
+            type: string;
+            const: boolean;
+            description: string;
+        };
         trays: {
             type: string;
             items: {
@@ -375,6 +384,11 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
                     };
                     profile: {
                         type: string;
+                    };
+                    manualFeedNote: {
+                        type: string;
+                        minLength: number;
+                        description: string;
                     };
                 };
                 required: string[];

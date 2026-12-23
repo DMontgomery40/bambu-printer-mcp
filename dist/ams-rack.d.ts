@@ -18,3 +18,5 @@ export declare function h3cRackSlot(value: number): {
 };
 /** What a person calls the tray. Studio labels external spools by dock too, "8-Ext" for 248 (DevFilaSystem.cpp get_slot_name). */
 export declare function h3cTrayLabel(value: number): string;
+/** Studio's warning for an external spool whose hotend is empty (SelectMachine.cpp CheckWarningSlotNotLoaded): it still sends the print. */
+export declare function h3cManualFeedNote(value: number): string;

@@ -3,6 +3,7 @@ import { studioDownloadedText } from "../studio-hms-text.js";
 import { h3cFeeds } from "./h3c.js";
 import type { FilamentNozzle } from "../h3c-nozzles.js";
 import type { ProjectFilament } from "../ams-mapping.js";
+import { checkExpectedSpool, type ExpectedSpool } from "./expected-spools.js";
 import { trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import type { BambuClient } from "bambu-node";
@@ -140,6 +141,8 @@ export interface PrinterStateRequirements {
   /** Material positions with an inspected Studio feed sequence on this H3C plate. */
   rackAutoFeedPositions?: number[];
   amsMapping?: number[];
+  /** The spools a person chose for this job. Only the ones it maps are checked. */
+  expectedSpools?: ExpectedSpool[];
   useAMS?: boolean;
   requireIdle?: boolean;
   /** Raw gcode_file transport cannot load a mapped spool before printing. */
@@ -564,6 +567,7 @@ export function validatePrinterState(status: any, requirements: PrinterStateRequ
       const projectType = rack && requirements.filamentTypes?.[position];
       if (projectType && reportedType && reportedType.toUpperCase() !== projectType.toUpperCase())
         throw new Error(`Reported material ${reportedType} in slot ${trayIndex} does not match the sliced filament ${projectType}.`);
+      checkExpectedSpool(requirements.expectedSpools, position, trayIndex, tray);
       const nozzleMin = trayRange(tray?.nozzle_temp_min,"minimum");
       const nozzleMax = trayRange(tray?.nozzle_temp_max,"maximum");
       if (nozzleMin !== undefined && nozzleMax !== undefined && nozzleMin > nozzleMax) throw new Error(`Reported filament temperature range in slot ${trayIndex} is invalid.`);

@@ -93,8 +93,10 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
   const chosen = input.chosen?.[0];
   const eligible = (tray: ProposalTray) => (!feed || feed === tray.feed) && (!required || material(tray.material) === material(required));
   const available = trays.filter(eligible);
-  const preferred = preferredMaterial ? available.filter(t => material(t.material) === material(preferredMaterial)) : [];
-  const pool = preferred.length ? preferred : available;
+  // Nothing but a person loads a spool with a manualFeedNote, so only a person picks one, as in Bambu Studio's send dialog.
+  const ready = available.filter(t => !t.manualFeedNote);
+  const preferred = preferredMaterial ? ready.filter(t => material(t.material) === material(preferredMaterial)) : [];
+  const pool = preferred.length ? preferred : ready;
   const current = pool.find(t => t.slot === input.currentSlot);
   const proposed = current ?? pool[0];
   const base = {contract, trays, ...(unavailable.length ? {unavailable} : {}), proposal: []};
@@ -135,6 +137,8 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
   if (requested !== undefined && (!selected || !eligible(selected) || (chosen &&
     (rgb(chosen.colour!) !== rgb(selected.colour) || material(chosen.material) !== material(selected.material) || chosen.filamentId !== selected.filamentId))))
     return stop("spool-changed", "The chosen spool changed or is unavailable. Check the loaded spools and choose again.");
+  if (!selected && available.length)
+    return stop("manual-feed", `${available.map(t => t.manualFeedNote).join(" ")} Load it first, or choose it to print anyway.`);
   if (!selected && !input.trays.some(eligible)) {
     const sameFeed = input.incomplete?.filter(t => !feed || feed === t.feed);
     const partial = sameFeed?.find(t => !required || material(t.material) === material(required))
@@ -151,7 +155,7 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
     return stop("no-profile", selected?.nozzleIssue ?? "No slicing profile is available for the requested spool. Choose another spool or install its profile.");
   }
   if (!selected) return stop("no-spools", "No loaded spool is available on this feed.");
-  if (requested === undefined && selected.feed === "external" && available.filter(t => t.feed === "external").length > 1)
+  if (requested === undefined && selected.feed === "external" && ready.filter(t => t.feed === "external").length > 1)
     return stop("choose-external", "More than one external spool is available. Choose the one that feeds this nozzle.");
   const reason = requested !== undefined ? "chosen" : required ? "requested-material" : current ? "current"
     : preferred.length ? "preferred-material" : feed === "external" ? "external" : "first-loaded";

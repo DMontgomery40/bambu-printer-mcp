@@ -27,7 +27,7 @@ import { inspectPrintFile } from "../safety/print-file.js";
 import { isDualNozzleModel, normalizeModel, validateTemperature } from "../safety/limits.js";
 import { checkedDryingStart, checkRackSlot, h3cFeeds, idleZone, rackUnit } from "../safety/h3c.js";
 import { rackDryingCommand, rackZones } from "../ams-3h.js";
-import { AMS_3H, h3cRackSlot, h3cTrayIndex, h3cTrayLabel, isH3cExternal, isH3cFeed } from "../ams-rack.js";
+import { AMS_3H, h3cManualFeedNote, h3cRackSlot, h3cTrayIndex, h3cTrayLabel, isH3cExternal, isH3cFeed } from "../ams-rack.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, h3cUseAms, studioAmsMapping, studioAmsMappingInfo } from "../ams-mapping.js";
 import { describeHmsKey, finiteNumber, hmsCode, hiddenHmsKeys, hiddenHmsNotices, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements } from "../safety/printer-state.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRemotePath, cancelPendingPrinterOperations } from "../safety/artifact.js";
@@ -882,8 +882,10 @@ export class BambuImplementation {
     recordCheckedJob(host, serial, remotePath, requirements, file, uploadedHere = true) {
         if (!/^[a-f0-9]{64}$/.test(file?.sha256 ?? ""))
             throw new Error("A started job needs the SHA-256 of its inspected bytes.");
+        // A person may replace a spool that runs out, so the ones chosen at the start don't hold back a resume.
+        const { expectedSpools: _, ...resumable } = requirements;
         this.checkedJobs.set(`${host}\n${serial}`, {
-            ...structuredClone(file), remotePath, requirements: structuredClone(requirements), seenRunning: false, uploadedHere,
+            ...structuredClone(file), remotePath, requirements: structuredClone(resumable), seenRunning: false, uploadedHere,
         });
         if (!this.flightRecords.accept(flightKey(host, serial), remotePath)) {
             this.recordFlightDispatch(host, serial, remotePath, requirements, file);
@@ -1299,11 +1301,12 @@ export class BambuImplementation {
             }
         }
         // An H3C plate is always checked against its mapping. use_ams on the wire follows from it.
-        let requirements = { ...inspection, amsMapping: baseMapping, useAMS: rack || options.useAMS !== false };
+        const plate = { ...inspection, expectedSpools: options.expectedSpools };
+        let requirements = { ...plate, amsMapping: baseMapping, useAMS: rack || options.useAMS !== false };
         options.signal?.throwIfAborted();
         const initialStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
-            requirements = this.validateLoadedGcodeState(initialStatus, inspection);
+            requirements = this.validateLoadedGcodeState(initialStatus, plate);
         else
             validatePrinterState(initialStatus, requirements);
         if (options.matchedRack)
@@ -1326,7 +1329,7 @@ export class BambuImplementation {
         const preflight = await this.confirmPrintPreflight(serial, initialStatus, inspection, requirements);
         const confirmedStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
-            requirements = this.validateLoadedGcodeState(confirmedStatus, inspection);
+            requirements = this.validateLoadedGcodeState(confirmedStatus, plate);
         else
             validatePrinterState(confirmedStatus, requirements);
         this.assertPrintPreflight(confirmedStatus, preflight);
@@ -1334,10 +1337,9 @@ export class BambuImplementation {
         const feeds = rack ? h3cFeeds(confirmedStatus.raw, requirements) : undefined;
         const useAMS = rack ? h3cUseAms(amsMapping, confirmedStatus.raw) : options.useAMS !== false;
         const wireMapping = amsMapping.map(value => bridgeAmsMappingValue(value, dualNozzle || rack));
-        // Studio warns of the same thing and still sends (SelectMachine.cpp CheckWarningSlotNotLoaded).
-        const manualFeedSlots = [...feeds ?? []].filter(([, feed]) => feed.handFeed).map(([index]) => index);
-        const handFeed = manualFeedSlots.length ? { manualFeedSlots } : {};
-        const handFeedNote = manualFeedSlots.map(index => ` The external spool ${h3cTrayLabel(index)} isn't in its hotend yet, so the printer may pause until you load it.`).join("");
+        // Read from the last report before the print command: a spool can be loaded or pulled out during the upload.
+        const handFed = (raw) => rack ? [...h3cFeeds(raw, requirements)].flatMap(([index, feed]) => feed.handFeed ? [index] : []) : [];
+        const handFeedNotes = (slots) => slots.map(index => ` ${h3cManualFeedNote(index)}`).join("");
         assertActive();
         options.signal?.throwIfAborted();
         if (storage === "internal") {
@@ -1347,6 +1349,7 @@ export class BambuImplementation {
             if (!filaments?.length || amsMapping.length !== filaments.length)
                 throw new Error("H3C internal printing requires a complete sliced project filament table.");
             const info = studioAmsMappingInfo(filaments, amsMapping, index => feeds.get(index)?.tray.tray_color);
+            let manualFeedSlots = [];
             // The Studio plug-in owns the transfer and project_file submission.
             // There is no FTPS retry, including after an uncertain helper result.
             const result = await printWithBambuNative({
@@ -1366,6 +1369,7 @@ export class BambuImplementation {
                     validatePrinterState(dispatchStatus, requirements);
                     this.assertPrintPreflight(dispatchStatus, preflight);
                     checkStorage(dispatchStatus.raw);
+                    manualFeedSlots = handFed(dispatchStatus.raw);
                     assertActive();
                     options.signal?.throwIfAborted();
                     this.recordFlightDispatch(host, serial, remoteFileName, requirements, resumeFile);
@@ -1374,7 +1378,7 @@ export class BambuImplementation {
             assertActive();
             this.recordCheckedJob(host, serial, remoteFileName, requirements, resumeFile, false);
             return { ...result, projectName: checkedName, subtaskName: checkedName, plateIndex, useAMS, amsMapping,
-                platePath: inspection.plateInternalPath, md5, ...handFeed, ...(handFeedNote ? { message: `${result.message ?? ""}${handFeedNote}`.trim() } : {}) };
+                platePath: inspection.plateInternalPath, md5, ...(manualFeedSlots.length ? { manualFeedSlots, message: `${result.message ?? ""}${handFeedNotes(manualFeedSlots)}`.trim() } : {}) };
         }
         try {
             await this.ftpUpload(host, token, options.filePath, remoteUploadPath, options.onUploadProgress);
@@ -1387,11 +1391,12 @@ export class BambuImplementation {
         options.signal?.throwIfAborted();
         const dispatchStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
-            requirements = this.validateLoadedGcodeState(dispatchStatus, inspection);
+            requirements = this.validateLoadedGcodeState(dispatchStatus, plate);
         else
             validatePrinterState(dispatchStatus, requirements);
         this.assertPrintPreflight(dispatchStatus, preflight);
         checkStorage(dispatchStatus.raw);
+        const manualFeedSlots = handFed(dispatchStatus.raw);
         const printer = await this.getPrinter(host, serial, token);
         assertActive();
         options.signal?.throwIfAborted();
@@ -1506,8 +1511,8 @@ export class BambuImplementation {
             message: (dispatch === "started"
                 ? `The printer accepted and started the checked 3MF print: ${options.projectName}`
                 : `Uploaded the checked 3MF and sent the print command for ${options.projectName}; the printer has not reported starting yet. ` +
-                    "Check get_printer_status before assuming it is printing.") + handFeedNote,
-            ...handFeed,
+                    "Check get_printer_status before assuming it is printing.") + handFeedNotes(manualFeedSlots),
+            ...(manualFeedSlots.length ? { manualFeedSlots } : {}),
             remoteProjectPath,
             plateFile: projectMetadata.plateFileName,
             platePath: projectMetadata.plateInternalPath,

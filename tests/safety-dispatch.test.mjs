@@ -486,6 +486,59 @@ async function pausedJob(t, { confirm = async () => true, resumeStateDir } = {})
   return job;
 }
 
+test("other printers check expected_spools against the AMS slot, AMS HT or external spool a print really uses", async (t) => {
+  const spool = { tray_type: "PLA", tray_info_idx: "GFA00", tray_color: "FF6A13FF" };
+  const chosen = { index: 1, colour: "#FF6A13", material: "PLA", filamentId: "GFA00" };
+  const ams = { tray_now: "255", tray_exist_bits: "10002", ams: [{ id: "0", tray: [{ id: "1", ...spool }] }, { id: "128", tray: [{ id: "0", ...spool }] }] };
+  const file = await fixture(t, { name: "job.3mf" });
+  for (const [slot, report, options] of [
+    [1, { ams }, { useAMS: true, amsMapping: [1] }], [128, { ams }, { useAMS: true, amsMapping: [128] }],
+    [254, { vt_tray: { id: "254", ...spool } }, { useAMS: false }], [254, { vir_slot: [{ id: "255", ...spool }] }, { useAMS: false }],
+  ]) for (const [change, reason] of [[{}], [{ colour: "#000000" }, /changed/], [{ material: "PETG" }, /changed/], [{ filamentId: "GFA01" }, /changed/], [{ slot: 3 }, /in slot 3, but/]]) {
+    const { printer, events } = isolatedPrinter(safetyStatus(report));
+    const print = printer.print3mf(host, serial, token, { projectName: "chosen", filePath: file, bambuModel: "p1s", ...options, expectedSpools: [{ ...chosen, slot, ...change }] });
+    if (reason) {
+      await assert.rejects(print, reason, JSON.stringify([slot, change]));
+      assertNoDispatch(events);
+    } else {
+      await print;
+      assert.deepEqual(events.filter(({ action }) => action === "publish").length, 1);
+    }
+  }
+  // Nothing else watches these spools between the reports, so every one is checked.
+  for (const read of [2, 3]) {
+    const report = { ams: structuredClone(ams) }, { printer, events } = isolatedPrinter(safetyStatus(report));
+    const next = printer.getSafetyStatus;
+    let reads = 0;
+    printer.getSafetyStatus = async () => { if (++reads === read) report.ams.ams[0].tray[0].tray_color = "000000FF"; return next(); };
+    await assert.rejects(printer.print3mf(host, serial, token, { projectName: "chosen", filePath: file, bambuModel: "p1s", useAMS: true, amsMapping: [1], expectedSpools: [{ ...chosen, slot: 1 }] }), /chosen for filament 1 changed/);
+    assert.deepEqual(events.filter(({ action }) => action === "upload" || action === "publish").map(({ action }) => action), read === 3 ? ["upload"] : []);
+  }
+});
+
+test("a job started with expected_spools resumes on the spool a person replaced", async (t) => {
+  const spool = { tray_type: "PLA", tray_info_idx: "GFA00", tray_color: "FF6A13FF" };
+  const { printer, events } = isolatedPrinter(safetyStatus({ vt_tray: spool }));
+  const started = await printer.print3mf(host, serial, token, { projectName: "runout", filePath: await fixture(t, { name: "job.3mf" }), bambuModel: "p1s", useAMS: false,
+    expectedSpools: [{ index: 1, slot: 254, colour: "#FF6A13", material: "PLA", filamentId: "GFA00" }] });
+  printer.getSafetyStatus = async () => safetyStatus({ state: "PAUSE", gcode_file: started.remoteProjectPath, subtask_name: started.subtaskName, vt_tray: { ...spool, tray_info_idx: "GFL99", tray_color: "000000FF" } });
+  assert.equal((await printer.resumeJob(host, serial, token)).status, "success");
+  assert.equal(events.at(-1).payload.print.command, "resume");
+});
+
+test("the bridge route checks expected_spools before it calls the plug-in", async (t) => {
+  const { client, eventsPath, setReportedStatus } = await interceptedMcp(t);
+  await setReportedStatus({ vt_tray: { tray_type: "PLA", tray_info_idx: "GFA00", tray_color: "FF6A13FF" } });
+  const args = { three_mf_path: await fixture(t), bambu_model: "p1s", bed_type: "textured_plate", use_ams: false, connection_mode: "bambu_network", connection_type: "cloud" };
+  const print = spool => client.callTool({ name: "print_3mf", arguments: { ...args, expected_spools: [{ index: 1, slot: 254, colour: "#FF6A13", material: "PLA", filamentId: "GFA00", ...spool }] } });
+  const refused = await print({ colour: "#000000" });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /chosen for filament 1 changed/);
+  await assert.rejects(fs.access(eventsPath), { code: "ENOENT" });
+  assert.notEqual((await print({})).isError, true);
+  assert.equal((await bridgeCalls(eventsPath)).length, 1);
+});
+
 test("resume refuses a paused job once the fresh report identifies a P3C, before re-reading or publishing", async (t) => {
   const job = await pausedJob(t);
   job.printer.getSafetyStatus = async () => {

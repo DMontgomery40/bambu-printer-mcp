@@ -73,6 +73,24 @@ test("a single external spool has an explicit mapping, two externals require a c
   assert.equal(propose({slot:128}, {trays:[{...petg,slot:128}]}).single.selection.useAms, true);
 });
 
+test("a spool that only a person can load is never selected for them, and can still be chosen", () => {
+  const soft = {...petg, feed:"external", slot:248, label:"8-Ext", material:"TPU", filamentId:"GFU06", manualFeedNote:"8-Ext isn't loaded."};
+  const loaded = {...soft, slot:247, label:"9-Ext", manualFeedNote:undefined};
+  for (const single of [{}, {material:"TPU"}, {preferredMaterial:"TPU"}, {feed:"external"}]) {
+    const answer = propose(single, {trays:[soft], printerModel:"h3c"});
+    blocked(answer, "manual-feed");
+    assert.match(answer.single.note, /^8-Ext isn't loaded\. Load it first, or choose it/);
+    assert.deepEqual([answer.trays, answer.mixedFeeds], [[soft], true]);
+    assert.equal(propose(single, {trays:[soft, loaded]}).single.selectedSlot, 247);
+  }
+  assert.equal(propose({preferredMaterial:"TPU"}, {trays:[soft, pla]}).single.selectedSlot, 0);
+  for (const extra of [{chosen:[choice(soft)]}, {single:{slot:248}}]) {
+    const answer = propose({}, {trays:[soft, pla], ...extra});
+    assert.deepEqual([answer.single.selectedSlot, answer.single.reason, answer.single.needsChoice, answer.trays[0].manualFeedNote], [248, "chosen", false, soft.manualFeedNote]);
+  }
+  assert.equal("mixedFeeds" in propose({}, {printerModel:"p1s"}), false);
+});
+
 test("an invalid single-spool request cannot be treated as an automatic choice", () => {
   for (const single of [null, "PLA", true, [], {preferedMaterial:"ABS"}, {slot:-1}, {material:"  "}, {feed:"other"}]) {
     assert.throws(() => propose(single), /single/i);
