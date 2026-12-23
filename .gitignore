@@ -44,6 +44,7 @@ native/*.dSYM/
 !/CHANGELOG.md
 !/CONTRIBUTORS.md
 !/docs/SLICING.md
+!/docs/SAFETY-INVARIANTS.md
 !/docs/FULU.md
 !/docs/SETUP.md
 !/docs/CAMERA-STREAM.md

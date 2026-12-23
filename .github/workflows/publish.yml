@@ -1,5 +1,9 @@
 name: Publish Package
 
+# Publishes to npm with GitHub Actions trusted publishing (OIDC, with
+# provenance). Pushes to main whose package.json version is already on npm
+# are skipped so docs/config updates do not require a version bump.
+
 on:
   push:
     branches:
@@ -9,6 +13,10 @@ on:
 permissions:
   contents: read
   id-token: write
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -22,8 +30,29 @@ jobs:
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
 
-      - run: npm ci
-      - run: npm run build
-      - run: node --test tests/behavior.test.mjs
-      - run: node --test tests/*.test.mjs tests/**/*.test.mjs
-      - run: npm publish
+      - name: Skip versions already on npm
+        id: version
+        run: |
+          name=$(node -p 'require("./package.json").name')
+          version=$(node -p 'require("./package.json").version')
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already published; nothing to do."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.version.outputs.publish == 'true'
+        run: npm ci
+
+      - if: steps.version.outputs.publish == 'true'
+        run: npm run build
+
+      - if: steps.version.outputs.publish == 'true'
+        run: node --test tests/behavior.test.mjs
+
+      - if: steps.version.outputs.publish == 'true'
+        run: node --test tests/*.test.mjs tests/**/*.test.mjs
+
+      - if: steps.version.outputs.publish == 'true'
+        run: npm publish
