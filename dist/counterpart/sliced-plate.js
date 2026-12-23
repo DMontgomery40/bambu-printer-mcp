@@ -5,6 +5,7 @@
 import { dockFits, nozzleWords, unloadedDock } from "../h3c-nozzles.js";
 import { externalTrayForNozzle } from "../ams-mapping.js";
 import { isDualNozzleModel } from "../safety/limits.js";
+import { not285 } from "../safety/h3c.js";
 import { inspectPrintFile } from "../safety/print-file.js";
 export const SLICED_PROJECT_INPUT = {
     type: "object", additionalProperties: false, required: ["three_mf_path", "plate_index"],
@@ -37,7 +38,7 @@ export async function inspectSlicedPlate({ path, plateIndex }, model, tools) {
             }
         const parts = file.usedFilamentPositions.map(position => ({
             index: position + 1, material: file.filamentTypes?.[position] || file.projectFilaments?.[position]?.type || file.materials[position],
-            ...(rack ? { group: file.filamentNozzleGroups[position], nozzle: slicedNozzle(file, position) } : {}),
+            ...(rack ? { group: file.filamentNozzleGroups[position], nozzle: slicedNozzle(file, position), filamentId: file.projectFilaments?.[position]?.filamentId } : {}),
         }));
         // A dock holds one spool, so filaments that share a hotend must be one material.
         for (const part of rack ? parts : []) {
@@ -63,7 +64,12 @@ export function slicedNozzle(file, position) {
 const materialKey = (value) => value.trim().toUpperCase();
 /** Whether a dock's spool and tool are the ones this part was sliced for. */
 export function serves(plate, part, tray) {
-    return materialKey(tray.material) === materialKey(part.material) && dockFits(plate.tools?.get(tray.slot), part.nozzle);
+    return materialKey(tray.material) === materialKey(part.material) && dockFits(plate.tools?.get(tray.slot), part.nozzle) && !wrongDiameter(plate, part, tray);
+}
+/** Why a spool can't go through the TPU285 hotend it sits at. Only the file's own 2.85 mm filament or another known one can. */
+export function wrongDiameter(plate, part, tray) {
+    const tool = plate.tools?.get(tray.slot);
+    return tool?.flow === "tpu285" && !tool.spool285 && tray.filamentId !== part.filamentId ? not285(tray.label, tray.material, tray.filamentId) : undefined;
 }
 /** The request as the file defines it: the file's materials and printed slots, and no H3C dock that can't serve any part. */
 export function applySlicedPlate(input, plate) {
@@ -84,7 +90,8 @@ export function applySlicedPlate(input, plate) {
             if (!tool || tray.nozzleIssue || plate.parts.some(part => serves(plate, part, tray)))
                 return tray;
             const unloaded = plate.parts.map(part => materialKey(part.material) === materialKey(tray.material) ? unloadedDock(tray.label, tool, part.nozzle) : undefined).find(Boolean);
-            return { ...tray, sliceable: false, nozzleIssue: unloaded
+            const diameter = plate.parts.map(part => dockFits(tool, part.nozzle) ? wrongDiameter(plate, part, tray) : undefined).find(Boolean);
+            return { ...tray, sliceable: false, nozzleIssue: unloaded ?? diameter
                     ?? `${tray.label} holds ${tray.material} on a ${nozzleWords(tool.diameterMm, tool.flow, typed ? tool.type : undefined)} nozzle. This sliced plate needs ${needs}.` };
         }),
     };

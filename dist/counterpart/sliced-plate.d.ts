@@ -9,15 +9,20 @@ import type { PaintedFilament, ProposalFilament, ProposalTray } from "./filament
 export type SlicedPart = {
     index: number;
     material: string;
+    filamentId?: string;
     group?: number;
     nozzle?: SlicedNozzle;
+};
+/** `spool285`: the dock's external spool is known to be 2.85 mm whatever file it prints. */
+export type RackTool = DockTool & {
+    spool285?: boolean;
 };
 export type SlicedPlate = {
     parts: SlicedPart[];
     /** A dual-nozzle file binds each 1-based filament to one external holder. An absent entry cannot use either holder. */
     externalByIndex?: Map<number, number>;
     /** H3C only: the verified tool at each dock, by slot. A dock missing here couldn't be verified. */
-    tools?: Map<number, DockTool>;
+    tools?: Map<number, RackTool>;
     /** Why the file can't be printed as it is. */
     issue?: string;
 };
@@ -46,11 +51,13 @@ export declare function readSlicedProject(args: Record<string, unknown> | undefi
 export declare function inspectSlicedPlate({ path, plateIndex }: {
     path: string;
     plateIndex: number;
-}, model: string, tools: Map<number, DockTool>): Promise<SlicedPlate>;
+}, model: string, tools: Map<number, RackTool>): Promise<SlicedPlate>;
 /** The nozzle a project filament was sliced for: its own when the file has one per filament, else the plate's. An H3C file declares one type for all. */
 export declare function slicedNozzle(file: Awaited<ReturnType<typeof inspectPrintFile>>, position: number): SlicedNozzle;
 /** Whether a dock's spool and tool are the ones this part was sliced for. */
 export declare function serves(plate: SlicedPlate, part: SlicedPart, tray: ProposalTray): boolean;
+/** Why a spool can't go through the TPU285 hotend it sits at. Only the file's own 2.85 mm filament or another known one can. */
+export declare function wrongDiameter(plate: SlicedPlate, part: SlicedPart, tray: ProposalTray): string | undefined;
 /** The request as the file defines it: the file's materials and printed slots, and no H3C dock that can't serve any part. */
 export declare function applySlicedPlate<T extends {
     trays: ProposalTray[];

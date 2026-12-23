@@ -7,23 +7,25 @@ import { test } from "node:test";
 import JSZip from "jszip";
 import { isBambuNativePlatform } from "../dist/bambu-native.js";
 import { createFakeNativeHome, macNativeEnv, UNPINNED_PLUGIN_ENV } from "./fixtures/native-home.mjs";
-import { freshH3c, job, mixedJob, mixedProject } from "./support/h3c.mjs";
+import { fitTpu285, freshH3c, job, mixedJob, mixedProject, tpuJob, tpuProject } from "./support/h3c.mjs";
 import { trackedMkdtemp } from "./support/temp.mjs";
 
 const supported = { skip: !isBambuNativePlatform() };
 
 // Exercise real 3MF inspection, fresh-state checks and native authorization. Only the
 // helper and the printer's network endpoints are stand-ins.
-async function fixture(t, { storage = {}, atDispatch, beforeTransfer, response = "success", mixed = false, unread = false } = {}) {
+// `external`: the second filament is 2.85 mm TPU, from the external spool of a TPU285 hotend at that dock.
+async function fixture(t, { storage = {}, atDispatch, beforeTransfer, response = "success", mixed = false, unread = false, external } = {}) {
   const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-h3c-internal-"));
   const filePath = path.join(dir, "rack.gcode.3mf");
   const zip = new JSZip();
-  zip.file("Metadata/plate_2.gcode", "; filament_colour = #995F11;#F0F1F280\n" + (mixed ? mixedJob : job));
+  zip.file("Metadata/plate_2.gcode", "; filament_colour = #995F11;#F0F1F280\n" + (external !== undefined ? tpuJob.replace("filament_type = PLA;PLA", "filament_type = PLA;TPU") : mixed ? mixedJob : job));
   zip.file("Metadata/plate_2.json", JSON.stringify({ filament_ids: [0, 1] }));
   zip.file("Metadata/project_settings.config", JSON.stringify({
-    ...(mixed ? mixedProject : {}),
+    ...(external !== undefined ? tpuProject : mixed ? mixedProject : {}),
     printer_model: "Bambu Lab H3C", nozzle_diameter: ["0.4"], filament_map: ["1", "1"],
     filament_type: ["PLA", "PLA"], filament_ids: ["GFA16", "GFL99"], filament_colour: ["#995F11", "#F0F1F280"],
+    ...(external !== undefined ? { filament_type: ["PLA", "TPU"], filament_ids: ["GFA16", "GFU06"], filament_diameter: ["1.75", "2.85"] } : {}),
   }));
   const bytes = await zip.generateAsync({ type: "nodebuffer" });
   await fs.writeFile(filePath, bytes);
@@ -89,6 +91,7 @@ process.exit(0);
     Object.assign(tray[2], { tray_info_idx: "GFA16", tray_color: "3F231CFF" });
     status.raw.device.nozzle.info[0].fila_id = "GFA16";
     tray[0].tray_color = "161616FF";
+    if (external !== undefined) fitTpu285(status, external, { diameter: "0.6" });
     if (unread) for (const tool of status.raw.device.nozzle.info) Object.assign(tool, { stat: tool.stat | 1, sn: undefined });
     if ((await events()).length) atDispatch?.(status.raw);
     else {
@@ -99,7 +102,7 @@ process.exit(0);
   };
   const print = () => printer.print3mf("127.0.0.1", "32XTEST", "DUMMY", {
     projectName: "rack", filePath, bambuModel: "h3c", plateIndex: 1, nozzleDiameters: [0.4],
-    useAMS: true, amsSlots: [36, 28],
+    useAMS: true, amsSlots: [36, external === undefined ? 28 : 255 - external],
   });
   return { print, events, direct, filePath, bytes, printer };
 }
@@ -153,6 +156,28 @@ test("mixed H3C file keeps both physical mappings through native authorization",
   await run.print();
   assert.deepEqual(JSON.parse((await run.events())[0].mapping),[36,28]);
   assert.deepEqual(run.direct,[]);
+});
+
+for (const [dock, flat] of [[7, 248], [0, -1]]) test(`H3C sends dock ${dock + 1}'s external spool beside an AMS-3H one through internal storage`, supported, async t => {
+  const run = await fixture(t, { external: dock });
+  const result = await run.print(), tray = 255 - dock;
+  assert.deepEqual([result.useAMS, result.amsMapping, result.manualFeedSlots], [true, [36, tray], [tray]]);
+  assert.match(result.message, /may pause until you load it/);
+  const [start, authorized] = await run.events();
+  assert.equal(authorized.authorized, true);
+  assert.equal(start.useAMS, "true");
+  assert.deepEqual(JSON.parse(start.mapping), [36, flat]);
+  assert.deepEqual(JSON.parse(start.mapping2), [{ ams_id: 32, slot_id: 8 }, { ams_id: tray, slot_id: 0 }]);
+  // Studio names the real tray here even when the flat mapping can't.
+  assert.deepEqual(JSON.parse(start.info)[1], { ams: tray, targetColor: "84C4E3FF", filamentId: "GFU06", filamentType: "TPU", nozzleId: 1, sourceColor: "#F0F1F280" });
+  assert.deepEqual(run.direct, []);
+});
+
+test("H3C stops before native dispatch when the external spool's filament is cleared", supported, async t => {
+  const run = await fixture(t, { external: 7, atDispatch: raw => { Object.assign(raw.vir_slot[1], { tray_info_idx: "", tray_type: "" }); } });
+  await assert.rejects(run.print(), /No filament is set for the external spool 8-Ext/);
+  assert.equal((await run.events()).some(event => event.authorized), false);
+  assert.deepEqual(run.direct, []);
 });
 
 for (const [field, value] of [['type','HS01'],['diameter','0.4']]) {

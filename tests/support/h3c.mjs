@@ -69,6 +69,25 @@ export function stockRack(docks = [1, 3, 5, 6, 7], change = {}) {
   return status;
 }
 
+// A real H3C lists an external spool for each dock, 255 at dock 1 down to 247 at dock 9. With no filament set, an entry
+// still says 1.75 mm.
+export const TPU75A = {tray_info_idx: 'GFU06', tray_type: 'TPU', tray_color: '84C4E3FF'};
+export function externalSpools(set = {}) {
+  return Array.from({length: 9}, (_, i) => ({id: String(247 + i), tray_diameter: '1.75', tray_info_idx: '', tray_type: '', tray_color: '00000000', ...set[247 + i]}));
+}
+
+// Fit a TPU285 hotend at a dock (0-8), beside its external spool. Unloaded, it is what a real H3C reports at dock 8. No
+// report of a loaded one has been captured: `stat` 160 is how Studio 7aff212e decodes any engaged hotend.
+export function fitTpu285(status, dock, {spool = TPU75A, loaded = false, ...change} = {}) {
+  const {device: {nozzle}} = status.raw, tray = 255 - dock;
+  const tool = {id: 16 + dock, addr_id: dock, base_type: 1, stat: loaded ? 160 : 1, snow: tray << 8, fila_id: '', sn: 'TEST' + dock, type: 'HT01', diameter: '0.4', ...change};
+  nozzle.info = [...nozzle.info.filter(item => item.addr_id !== dock), tool];
+  nozzle.exist |= 1 << tool.id;
+  nozzle.hc |= 1 << dock;
+  status.raw.vir_slot = externalSpools({[tray]: spool});
+  return status;
+}
+
 // Reduced from a two-color H3C slice made with Bambu Studio 2.9.2.
 export const header = `; printer_model = Bambu Lab H3C
 ; nozzle_diameter = 0.4

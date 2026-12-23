@@ -105,7 +105,8 @@ export function flightSnapshot(raw) {
     if (raw.vt_tray)
         snapshot.vt_tray = tray(raw.vt_tray);
     if (Array.isArray(raw.vir_slot))
-        snapshot.vir_slot = raw.vir_slot.slice(0, 4).map(tray);
+        // An H3C reports one per dock, nine in all.
+        snapshot.vir_slot = raw.vir_slot.slice(0, 9).map(tray);
     if (raw.device?.extruder)
         snapshot.extruder = {
             ...fields(raw.device.extruder, ["state"]),

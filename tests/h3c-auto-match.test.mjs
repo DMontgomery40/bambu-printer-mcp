@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import JSZip from "jszip";
 import { proposeFilaments } from "../dist/counterpart/filaments.js";
 import { inspectSlicedPlate } from "../dist/counterpart/sliced-plate.js";
-import { freshH3c, job, mixedJob, mixedProject, tpuJob, tpuProject } from "./support/h3c.mjs";
+import { fitTpu285, freshH3c, job, mixedJob, mixedProject, TPU75A, tpuJob, tpuProject } from "./support/h3c.mjs";
 import { StdioClientTransport } from "./support/stdio.mjs";
 import { trackedMkdtemp } from "./support/temp.mjs";
 
@@ -33,7 +33,7 @@ function rack(docks) {
 }
 
 /** A sliced plate as Studio 02.09.02.65 saves it (bbs_3mf.cpp writes slice_info's filament ids from 1). */
-async function sliced(dir, { gcode = job, project = {}, colors = [WHITE, BLACK], skus = ["GFA00", "GFA00"], plate = [0, 1], diameter = "0.4" } = {}) {
+async function sliced(dir, { gcode = job, project = {}, colors = [WHITE, BLACK], skus = ["GFA00", "GFA00"], types = ["PLA", "PLA"], plate = [0, 1], diameter = "0.4" } = {}) {
   const zip = new JSZip();
   zip.file("3D/3dmodel.model", '<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources/><build/></model>');
   zip.file("Metadata/plate_1.gcode", "; curr_bed_type = Textured PEI Plate\n" + gcode.replace("nozzle_diameter = 0.4\n", `nozzle_diameter = ${diameter}\n`));
@@ -41,7 +41,7 @@ async function sliced(dir, { gcode = job, project = {}, colors = [WHITE, BLACK],
   zip.file("Metadata/project_settings.config", JSON.stringify({ printer_model: "Bambu Lab H3C", nozzle_diameter: [diameter], filament_map: ["1", "1"],
     filament_type: ["PLA", "PLA"], filament_ids: ["GFA00", "GFA00"], filament_colour: colors, curr_bed_type: "Textured PEI Plate", ...project }));
   zip.file("Metadata/slice_info.config", `<?xml version="1.0" encoding="UTF-8"?>\n<config><plate><metadata key="index" value="1"/>${plate.map(i =>
-    `<filament id="${i + 1}" tray_info_idx="${skus[i]}" type="PLA"${colors[i] ? ` color="${colors[i]}"` : ""} used_m="1.00" used_g="3.00" group_id="${i}"/>`).join("")}</plate></config>`);
+    `<filament id="${i + 1}" tray_info_idx="${skus[i]}" type="${types[i]}"${colors[i] ? ` color="${colors[i]}"` : ""} used_m="1.00" used_g="3.00" group_id="${i}"/>`).join("")}</plate></config>`);
   const file = path.join(dir, "imported.gcode.3mf");
   await fs.writeFile(file, await zip.generateAsync({ type: "nodebuffer" }));
   return file;
@@ -164,7 +164,7 @@ for (const [change, replacement] of [
   assert.deepEqual(await run.events(), []);
 });
 
-test("a TPU285 plate stays offline: no AMS-3H dock is offered, matched or accepted for it", async t => {
+test("no AMS-3H dock is offered, matched or accepted for a TPU285 plate", async t => {
   // Dock 7 has a TPU285 hotend of the right size, and the AMS-3H's 1.75 mm spool beside it matches in colour and product.
   const run = await server(t, rack([{ dock: 0, color: WHITE }, { dock: 4, color: BLACK, diameter: "0.6" }, { dock: 7, color: BLACK, diameter: "0.6", type: "HT01" }]),
     { file: { gcode: tpuJob, project: tpuProject } });
@@ -533,4 +533,122 @@ test("automatic resolution never aliases an invalid HT slot to its occupied neig
   const run = await server(t, {connected:true, model:"p1s", serial:"01PTEST", raw:{nozzle_diameter:"0.4"},
     ams:{tray_now:"255",ams:[{id:"128",tray:[tray("1","FFFFFF")]},{id:"0",tray:[tray("0","000000"),tray("1","FFFFFF")]}]}}, {file:mixed});
   assert.deepEqual((await run.resolve()).ams_slots, [1,0]);
+});
+
+// White PLA on a 0.4 mm Standard hotend, and blue 2.85 mm TPU on a 0.6 mm TPU285 one.
+const BLUE = "#84C4E3";
+const soft = { gcode: tpuJob.replace("filament_type = PLA;PLA", "filament_type = PLA;TPU"), types: ["PLA", "TPU"], skus: ["GFA00", "GFU06"], colors: [WHITE, BLUE],
+  project: { ...tpuProject, filament_type: ["PLA", "TPU"], filament_ids: ["GFA00", "GFU06"], filament_diameter: ["1.75", "2.85"] } };
+// Only the TPU part prints, and the file loads it first.
+const softOnly = { ...soft, plate: [1], gcode: soft.gcode.replace("M650.1 S0", "M650.1 S1").replace("M104 I0 S140", "M104 I1 S140")
+  .replaceAll("F623.628 H0.4", "F997.805 H0.6").replace("V10.3938", "V16.6301")
+  .replace("M620 S0A\nT0\nM621 S0A", "M620 S1A\nT1\nM621 S1A").replace(/(G1 X20 Y20 E1\n)[^]*?M621 S1A\n/, "$1") };
+/** White PLA at dock 1, and at another dock black AMS-3H PLA beside a 0.6 mm TPU285 hotend and its external spool. */
+const softRack = (dock = 7, change) => fitTpu285(rack([{ dock: dock ? 0 : 4, color: WHITE }, { dock, color: BLACK }]), dock, { diameter: "0.6", ...change });
+const none = { ams_id: 255, slot_id: 255 };
+
+for (const [name, file, dock, args, wire] of [
+  ["AMS-3H and external spools together", soft, 7, {}, { ams_mapping: [28, 248], ams_mapping2: [{ ams_id: 32, slot_id: 0 }, { ams_id: 248, slot_id: 0 }], use_ams: true }],
+  // Studio leaves the two IDs it uses on other printers out of the flat mapping, and counts only those as external.
+  ["AMS-3H and dock 1's external spool together", soft, 0, {}, { ams_mapping: [32, -1], ams_mapping2: [{ ams_id: 32, slot_id: 4 }, { ams_id: 255, slot_id: 0 }], use_ams: true }],
+  ["dock 8's external spool alone", softOnly, 7, {}, { ams_mapping: [-1, 248], ams_mapping2: [none, { ams_id: 248, slot_id: 0 }], use_ams: true }],
+  ["dock 9's external spool alone", softOnly, 8, {}, { ams_mapping: [-1, 247], ams_mapping2: [none, { ams_id: 247, slot_id: 0 }], use_ams: true }],
+  ["dock 2's external spool alone", softOnly, 1, {}, { ams_mapping: [-1, -1], ams_mapping2: [none, { ams_id: 254, slot_id: 0 }], use_ams: false }],
+  ["dock 1's external spool alone", softOnly, 0, {}, { ams_mapping: [-1, -1], ams_mapping2: [none, { ams_id: 255, slot_id: 0 }], use_ams: false }],
+  ["an explicit slot", softOnly, 7, { auto_match_ams: undefined, ams_slots: [248] }, { ams_mapping: [-1, 248], ams_mapping2: [none, { ams_id: 248, slot_id: 0 }], use_ams: true }],
+  ["an explicit slot from a client that calls it no AMS", softOnly, 7, { auto_match_ams: undefined, ams_slots: [248], use_ams: false },
+    { ams_mapping: [-1, 248], ams_mapping2: [none, { ams_id: 248, slot_id: 0 }], use_ams: true }],
+  ["an explicit project mapping", soft, 7, { auto_match_ams: undefined, ams_mapping: [28, 248] }, { ams_mapping: [28, 248], ams_mapping2: [{ ams_id: 32, slot_id: 0 }, { ams_id: 248, slot_id: 0 }], use_ams: true }],
+]) test("a TPU285 plate is sent as Bambu Studio sends it: " + name, async t => {
+  await Promise.all([false, true].map(async loaded => {
+    const run = await server(t, softRack(dock, { loaded }), { file });
+    const result = await run.print(args);
+    assert.notEqual(result.isError, true, result.content?.[0]?.text);
+    const [upload, publish, ...rest] = await run.events();
+    assert.deepEqual(rest, []);
+    assert.deepEqual(upload, { action: "upload", sha256: run.sha256 });
+    const { ams_mapping, ams_mapping2, use_ams } = publish.print;
+    assert.deepEqual({ ams_mapping, ams_mapping2, use_ams }, wire);
+    // Studio warns that an unloaded external spool may pause the print, and sends it.
+    const reply = JSON.parse(result.content[0].text);
+    assert.deepEqual(reply.manualFeedSlots, loaded ? undefined : [255 - dock]);
+    assert.equal(new RegExp(`${dock + 1}-Ext isn't in its hotend yet`).test(reply.message), !loaded);
+  }));
+});
+
+test("auto-match takes only the external spool the plate was sliced for", async t => {
+  await Promise.all([
+    [{}, /GFU06 \(0\.6 mm TPU285.*No filament is set for the external spool 8-Ext/],
+    [{ ...TPU75A, tray_info_idx: "GFU97" }, /GFU06 \(0\.6 mm TPU285/],
+    [{ ...TPU75A, tray_info_idx: "GFU01" }, /GFU06 \(0\.6 mm TPU285/],
+  ].map(async ([spool, reason]) => {
+    const run = await server(t, softRack(7, { spool }), { file: soft });
+    assert.equal((await run.resolve()).status, "missing");
+    const refused = await run.print();
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0].text, reason);
+    assert.equal(refused.structuredContent.printOutcome, "not-sent");
+    assert.deepEqual(await run.events(), []);
+  }));
+});
+
+for (const [name, change, reason] of [
+  ["another 2.85 mm filament", { spool: { ...TPU75A, tray_info_idx: "GFU97" } }, /8-Ext spool changed/],
+  ["another colour", { spool: { ...TPU75A, tray_color: "000000FF" } }, /8-Ext spool changed/],
+  ["no filament", { spool: {} }, /No filament is set for the external spool 8-Ext/],
+  ["an ordinary hotend", { type: "HS01" }, /8-Ext needs a TPU285 hotend/],
+]) test("an external spool is bound from the match to the print: " + name, async t => {
+  const run = await server(t, softRack(), { file: soft, afterMatch: softRack(7, change) });
+  const refused = await run.print();
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, reason);
+  assert.equal(refused.structuredContent.printOutcome, "not-sent");
+  assert.deepEqual(await run.events(), []);
+});
+
+test("an explicit mapping can't send a plate to the wrong feed", async t => {
+  const run = await server(t, softRack(), { file: soft });
+  for (const [ams_slots, reason, extra] of [
+    [[28, 35], /dock 8 is a TPU285 hotend, which only prints 2\.85 mm TPU from an external spool/],
+    [[28, 28], /one distinct AMS-3H tray or external spool/],
+    [[248, 28], /contradicts declared PLA|flow variant|diameter does not match/],
+    [[28, 255], /1-Ext needs a TPU285 hotend/],
+    [[28, 246], /247–255/],
+    [[28, 256], /247–255/],
+    [[28, 248], /maps an AMS-3H tray, so it can't be sent with use_ams: false/, { use_ams: false }],
+  ]) {
+    const refused = await run.print({ auto_match_ams: undefined, ams_slots, ...extra });
+    assert.equal(refused.isError, true, JSON.stringify(ams_slots));
+    assert.match(refused.content[0].text, reason);
+  }
+  assert.deepEqual(await run.events(), []);
+});
+
+test("a sliced plate's proposal can mix AMS-3H and external spools, and says when one still has to be loaded", async t => {
+  const parts = [{ index: 1, colour: WHITE }, { index: 2, colour: BLUE }];
+  const run = await server(t, softRack(), { file: soft });
+  const proposal = await run.propose(parts);
+  assert.deepEqual([proposal.mapping, proposal.problems], [[{ index: 1, slot: 28 }, { index: 2, slot: 248 }], []]);
+  const spool = proposal.trays.find(tray => tray.slot === 248);
+  assert.deepEqual([spool.label, spool.feed, spool.material, spool.filamentId], ["8-Ext", "external", "TPU", "GFU06"]);
+  assert.match(proposal.proposal[1].note, /Load 8-Ext into its hotend first/);
+  assert.match(proposal.unavailable.find(tray => tray.slot === 35).reason, /dock 8 is a TPU285 hotend/);
+  const identity = slot => { const { colour, material, filamentId } = proposal.trays.find(tray => tray.slot === slot); return { slot, colour, material, filamentId }; };
+  const chosen = await run.propose(parts, { chosen: [{ index: 1, ...identity(28) }, { index: 2, ...identity(248) }] });
+  assert.deepEqual([chosen.mapping, chosen.problems], [proposal.mapping, []]);
+  const loaded = await (await server(t, softRack(7, { loaded: true }), { file: soft })).propose(parts);
+  assert.equal(loaded.proposal[1].note, undefined);
+});
+
+test("a sliced plate's proposal explains an external spool it can't use", async t => {
+  const parts = [{ index: 1, colour: WHITE }, { index: 2, colour: BLUE }];
+  await Promise.all([
+    [{}, /^No filament is set for the external spool 8-Ext\. .*refresh the spools\.$/],
+    [{ ...TPU75A, tray_info_idx: "GFU01" }, /GFU01.*isn't known to be 2\.85 mm/],
+  ].map(async ([spool, reason]) => {
+    const proposal = await (await server(t, softRack(7, { spool }), { file: soft })).propose(parts);
+    assert.equal(proposal.mapping, undefined);
+    assert.match(proposal.unavailable.find(tray => tray.slot === 248).reason, reason);
+    assert.equal(proposal.problems.length, 1);
+  }));
 });
