@@ -137,7 +137,7 @@ function modelXml(objects, transforms, application) {
     write(` </build>\n</model>\n`);
     return done();
 }
-function modelSettingsXml(objects, plates) {
+function modelSettingsXml(objects, plates, plateNames) {
     const partCount = objects.reduce((sum, object) => sum + object.parts.length, 0);
     let first = 1;
     const blocks = objects.map((object, index) => {
@@ -153,10 +153,10 @@ ${partBlocks}
   </object>
 `;
     }).join("");
-    // Plates only when the project uses more than one, so a one-plate file stays as counterpart_make_3mf always wrote it.
-    const plateBlocks = plates <= 1 ? "" : Array.from({ length: plates }, (_, i) => `  <plate>
+    // Preserve the original single-plate format unless the designer named that plate.
+    const plateBlocks = plates <= 1 && !plateNames ? "" : Array.from({ length: plates }, (_, i) => `  <plate>
     <metadata key="plater_id" value="${i + 1}"/>
-    <metadata key="plater_name" value=""/>
+    <metadata key="plater_name" value="${xmlAttribute(plateNames?.[i] ?? "")}"/>
     <metadata key="locked" value="false"/>
 ${objects.flatMap((object, index) => object.plate !== i + 1 ? [] : [`    <model_instance>
       <metadata key="object_id" value="${partCount + 1 + index}"/>
@@ -262,16 +262,16 @@ function filamentColours(parts) {
         fail(`No part uses filament ${missing.join(", ")}, so it has no colour; number the filaments from 1 without gaps.`);
     return colours;
 }
-async function writeAssemblies(objects, outPath, application, transforms = plateTransforms(objects)) {
+async function writeAssemblies(objects, outPath, application, transforms = plateTransforms(objects), labels = {}) {
     const zip = new JSZip();
     const colours = filamentColours(objects.flatMap(object => object.parts));
-    // Only the colours: no process settings, so slice_stl still slices it with its own profiles.
-    if (colours)
-        zip.file("Metadata/project_settings.config", JSON.stringify({ filament_colour: colours }, null, 2));
+    // The 3MF identifies the stock. Printer, filament and process profiles are still chosen for the slice.
+    if (colours || labels.materials)
+        zip.file("Metadata/project_settings.config", JSON.stringify({ filament_colour: colours, filament_type: labels.materials }, null, 2));
     zip.file("[Content_Types].xml", CONTENT_TYPES);
     zip.file("_rels/.rels", RELATIONSHIPS);
     zip.file("3D/3dmodel.model", modelXml(objects, transforms, application));
-    zip.file("Metadata/model_settings.config", modelSettingsXml(objects, Math.max(...objects.map(object => object.plate))));
+    zip.file("Metadata/model_settings.config", modelSettingsXml(objects, Math.max(...objects.map(object => object.plate)), labels.plateNames));
     await publish(outPath, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } }));
 }
 /**
@@ -521,9 +521,27 @@ export async function writeCadProject3mf(manifest, partsDir, inputs, outPath) {
             }
             objects.push({ name: text(entry.name, "object name"), plate, parts });
         }
-        await writeAssemblies(objects, outPath, "bambu-printer-mcp cad_run");
+        const labels = (key, count, limit) => {
+            const values = project[key];
+            if (values === undefined)
+                return;
+            if (!Array.isArray(values) || values.length !== count)
+                fail(`${key} needs exactly ${count} entries in index order.`);
+            return Array.from(values, value => {
+                const name = nonEmptyText(value, key).trim();
+                if (name.length > limit || /[\u0000-\u001f\u007f\ufffe\uffff]/.test(name))
+                    fail(`${key} entries must be single lines of at most ${limit} characters.`);
+                return name;
+            });
+        };
+        await writeAssemblies(objects, outPath, "bambu-printer-mcp cad_run", undefined, {
+            plateNames: labels("plate_names", Math.max(...objects.map(object => object.plate)), 200),
+            materials: labels("materials", Math.max(...objects.flatMap(object => object.parts.map(part => part.filament))), 64),
+        });
         return { base: null, changed: objects.flatMap(object => object.parts.map(part => `${object.name}: ${part.name} (filament ${part.filament}, plate ${object.plate})`)) };
     }
+    if (project.plate_names !== undefined || project.materials !== undefined)
+        fail("plate_names and materials apply only to a new project.");
     const alias = project.base;
     if (typeof alias !== "string" || !Object.prototype.hasOwnProperty.call(inputs, alias))
         fail("The 3MF project's base is not one of this run's inputs.");
