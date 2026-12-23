@@ -148,6 +148,8 @@ M620.10 A0 F623.628 L0 H0.4 T240 P220 S1
 M620.10 A1 F997.805 L0 H0.6 T240 P220 S1 V16.6301`);
 
 // The same plate with the second filament on the 2.85 mm TPU hotend, as Studio 2.9.2.65 writes it: volume type 4, "TPU285".
-export const tpuProject = {...mixedProject, extruder_nozzle_volume_type: ['Standard','TPU285'], filament_volume_map: ['0','4']};
+export const tpuProject = {...mixedProject, extruder_nozzle_volume_type: ['Standard','TPU285'], filament_volume_map: ['0','4'],
+  filament_type:['PLA','TPU'], filament_diameter:['1.75','2.85'], filament_ids:['GFA00','GFU06']};
 export const tpuJob = '; filament_diameter = 1.75,2.85\n' + mixedJob.replace('Standard,High Flow','Standard,TPU285')
+  .replace('filament_type = PLA;PLA','filament_type = PLA;TPU')
   .replace('filament_volume_map = 0,1','filament_volume_map = 0,4').replace('Direct Drive High Flow','Direct Drive TPU285');

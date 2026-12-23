@@ -54,8 +54,10 @@ export declare function supportedNozzle(diameter: unknown, flow: unknown): Filam
 export declare function readFilamentNozzles(value: unknown): FilamentNozzle[];
 export declare function studioFlow(nozzle: FilamentNozzle): StudioFlow;
 export declare function studioVolume(nozzle: FilamentNozzle): number;
-/** Studio treats filament above 2.5 mm as 2.85 mm, which prints only from a TPU285 hotend (v02.09.02.65, FilamentGroup.cpp:43). */
-export declare function is285Filament(diameter: unknown): boolean;
+/** Read the profile's filament stock diameter, not the diameter of the nozzle. */
+export declare function filamentDiameter(value: unknown): number | undefined;
+/** Studio groups filament above 2.5 mm with 2.85 mm TPU (v02.09.02.65, FilamentGroup.cpp:43). */
+export declare function is285Filament(diameter: number): boolean;
 /** The dense nozzle indices are logical groups. The physical AMS-3H
  * tray numbers only enter the job at print time. Studio parses strings
  * with semicolons but parses the enum and numeric vectors with commas. */

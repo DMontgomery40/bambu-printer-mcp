@@ -41,7 +41,7 @@ async function sliced(dir, { gcode = job, project = {}, colors = [WHITE, BLACK],
   zip.file("Metadata/project_settings.config", JSON.stringify({ printer_model: "Bambu Lab H3C", nozzle_diameter: [diameter], filament_map: ["1", "1"],
     filament_type: ["PLA", "PLA"], filament_ids: ["GFA00", "GFA00"], filament_colour: colors, curr_bed_type: "Textured PEI Plate", ...project }));
   zip.file("Metadata/slice_info.config", `<?xml version="1.0" encoding="UTF-8"?>\n<config><plate><metadata key="index" value="1"/>${plate.map(i =>
-    `<filament id="${i + 1}" tray_info_idx="${skus[i]}" type="PLA"${colors[i] ? ` color="${colors[i]}"` : ""} used_m="1.00" used_g="3.00" group_id="${i}"/>`).join("")}</plate></config>`);
+    `<filament id="${i + 1}" tray_info_idx="${skus[i]}" type="${project.filament_type?.[i] ?? "PLA"}"${colors[i] ? ` color="${colors[i]}"` : ""} used_m="1.00" used_g="3.00" group_id="${i}"/>`).join("")}</plate></config>`);
   const file = path.join(dir, "imported.gcode.3mf");
   await fs.writeFile(file, await zip.generateAsync({ type: "nodebuffer" }));
   return file;
@@ -166,8 +166,8 @@ for (const [change, replacement] of [
 
 test("a TPU285 plate stays offline: no AMS-3H dock is offered, matched or accepted for it", async t => {
   // Dock 7 has a TPU285 hotend of the right size, and the AMS-3H's 1.75 mm spool beside it matches in colour and product.
-  const run = await server(t, rack([{ dock: 0, color: WHITE }, { dock: 4, color: BLACK, diameter: "0.6" }, { dock: 7, color: BLACK, diameter: "0.6", type: "HT01" }]),
-    { file: { gcode: tpuJob, project: tpuProject } });
+  const run = await server(t, rack([{ dock: 0, color: WHITE }, { dock: 4, color: BLACK, material: "TPU", sku: "GFU06", diameter: "0.6" }, { dock: 7, color: BLACK, material: "TPU", sku: "GFU06", diameter: "0.6", type: "HT01" }]),
+    { file: { gcode: tpuJob, project: tpuProject, skus: tpuProject.filament_ids } });
   const proposal = await run.propose([{ index: 1, colour: WHITE }, { index: 2, colour: BLACK }]);
   assert.equal(proposal.mapping, undefined, JSON.stringify(proposal));
   assert.equal((await run.resolve()).status, "missing");

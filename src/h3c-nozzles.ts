@@ -101,9 +101,16 @@ export function studioVolume(nozzle:FilamentNozzle): number {
   return STUDIO_FLOWS[nozzle.flow].volume;
 }
 
-/** Studio treats filament above 2.5 mm as 2.85 mm, which prints only from a TPU285 hotend (v02.09.02.65, FilamentGroup.cpp:43). */
-export function is285Filament(diameter: unknown): boolean {
-  return Number(diameter) > 2.5;
+/** Read the profile's filament stock diameter, not the diameter of the nozzle. */
+export function filamentDiameter(value: unknown): number | undefined {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^\d+(\.\d+)?$/.test(value.trim()))) return;
+  const diameter = Number(value);
+  return Number.isFinite(diameter) && diameter > 0 ? diameter : undefined;
+}
+
+/** Studio groups filament above 2.5 mm with 2.85 mm TPU (v02.09.02.65, FilamentGroup.cpp:43). */
+export function is285Filament(diameter: number): boolean {
+  return diameter > 2.5;
 }
 
 /** The dense nozzle indices are logical groups. The physical AMS-3H

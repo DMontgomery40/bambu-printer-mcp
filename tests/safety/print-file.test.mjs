@@ -838,6 +838,13 @@ test('H2C selected variant agrees with supplied logical extruder and flow mappin
     }
   }
 });
+test('H2C does not resolve its startup offset against an H3C TPU285 filament variant',async t=>{
+  const entries=h2cVariantFixture();
+  entries['Metadata/project_settings.config'].filament_extruder_variant[0]='Direct Drive TPU285';
+  entries['Metadata/plate_1.gcode']='; filament_map = 1\n; extruder_type = Direct Drive,Bowden\n; filament_volume_map = 4\n'+
+    entries['Metadata/plate_1.gcode'].replace('Direct Drive Standard','Direct Drive TPU285');
+  await assert.rejects(inspect(t,'',{model:'h2c'},entries),/variant|mapping/);
+});
 test('H2C selected variant bases retain independent material and hardware ceilings',async t=>{
   // Derived target is safe (200), but the PLA base (280) is not.
   for(const [materials,selected,targets] of [

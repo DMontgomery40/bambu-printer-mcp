@@ -126,6 +126,27 @@ test('H3C reads a TPU285 hotend only from a plate sliced for it with 2.85 mm fil
     filament_self_index:['1','2'], nozzle_temperature_initial_layer:['220','220']}),/contradict/);
 });
 
+test('H3C checks the filament size and material in both directions, including the non-TPU285 tool',async()=>{
+  const firstOnly = tpuJob.split('M104 I1 S220')[0].replace('PLA;TPU','TPU;TPU').replace('1.75,2.85','2.85,2.85');
+  await assert.rejects(inspect(firstOnly,{...tpuProject,filament_type:['TPU','TPU'],filament_diameter:['2.85','2.85']}),/diameter|2\.85/);
+  await assert.rejects(inspect(tpuJob,{...tpuProject,filament_diameter:['1.75','1.75']}),/diameter/);
+  await assert.rejects(inspect(tpuJob.replace('PLA;TPU','PLA;PLA'),{...tpuProject,filament_type:['PLA','PLA']}),/TPU/);
+  for (const size of ['Infinity','NaN','0','-2.85','']) {
+    await assert.rejects(inspect(tpuJob.replace('1.75,2.85','1.75,'+size),{...tpuProject,filament_diameter:['1.75',size]}),/diameter|2\.85/);
+  }
+  await assert.rejects(inspect('; filament_diameter = 2.85,1.75\n'+job),/diameter|2\.85/);
+  await assert.rejects(inspect(job,{filament_diameter:['1.75','2.85']}),/diameter|2\.85/);
+  await assert.doesNotReject(inspect(job));
+  await assert.doesNotReject(inspect('; filament_diameter = 1.75,1.75\n'+job));
+});
+
+test('H3C does not accept a 0.2 mm TPU285 nozzle, even on a uniform rack',async()=>{
+  const uniform = '; filament_diameter = 2.85,2.85\n' + job.replace('PLA;PLA','TPU;TPU')
+    .replaceAll('Standard','TPU285').replace('filament_volume_map = 0,0','filament_volume_map = 4,4');
+  await assert.doesNotReject(inspect(uniform));
+  await assert.rejects(inspect(uniform.replace('nozzle_diameter = 0.4','nozzle_diameter = 0.2').replaceAll('H0.4','H0.2')),/TPU285|diameter/);
+});
+
 test('H3C accepts an empty selected diameter list only for a uniform size with a complete flow map',async()=>{
   const project = {...mixedProject, multi_nozzle_diameter_mode:undefined, extruder_nozzle_diameter:['0.4','0.4'],
     filament_diameter_map:['0.4','0.4']};

@@ -29,7 +29,8 @@ import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { profileJsonFiles } from './profile-files.js';
-import { is285Filament, readFilamentNozzles, studioFlow } from "../h3c-nozzles.js";
+import { filamentDiameter, is285Filament, readFilamentNozzles, studioFlow } from "../h3c-nozzles.js";
+import { normalizeMaterial } from "../safety/limits.js";
 /* -------------------------------------------------------------------------- */
 /* Indexing                                                                    */
 /* -------------------------------------------------------------------------- */
@@ -273,16 +274,28 @@ function assertNozzleVariantDeclared(flat, volumeType, machineLeaf) {
     }
 }
 /**
- * The H3C has a separate hotend for 2.85 mm TPU. A filament declaring TPU285, or thicker than 2.5 mm, prints only
+ * The H3C has a separate hotend for 2.85 mm TPU. TPU thicker than 2.5 mm prints only
  * there, and no other filament does (Bambu Studio v02.09.02.65: PrintConfig.cpp:1569, FilamentGroup.cpp:43). Its CLI
  * can't be left to refuse a mismatch: it slices 2.85 mm TPU for a Standard hotend and exits 0.
  */
 function assertH3cFilamentPath(filamentFlats, flows) {
     filamentFlats.forEach((filament, i) => {
-        const { filament_diameter: diameter, filament_extruder_variant: variants } = filament;
-        const needs285 = is285Filament(Array.isArray(diameter) ? diameter[0] : diameter) ||
-            (Array.isArray(variants) && variants.some((variant) => String(variant).endsWith(" TPU285")));
-        if (needs285 === (flows[i] === "TPU285"))
+        const { filament_diameter: raw, filament_extruder_variant: variants, filament_type: material } = filament;
+        const entries = Array.isArray(raw) ? raw : [raw];
+        const diameter = filamentDiameter(entries[0]);
+        if (raw !== undefined && (diameter === undefined || entries.some(value => filamentDiameter(value) !== diameter)))
+            throw new Error(`H3C filament ${i + 1} has a missing or inconsistent filament diameter.`);
+        const needs285 = diameter !== undefined && is285Filament(diameter);
+        const declares285 = (Array.isArray(variants) ? variants : [variants]).some(v => /\bTPU285$/i.test(String(v).trim()));
+        if (declares285 && !needs285)
+            throw new Error(`H3C filament ${i + 1} declares TPU285 but lacks a matching 2.85 mm filament diameter.`);
+        if (needs285 && flows[i] === "TPU285") {
+            const types = Array.isArray(material) ? material : [material];
+            if (!types.length || types.some(value => normalizeMaterial(value) !== "TPU"))
+                throw new Error(`H3C filament ${i + 1} must declare TPU for the TPU285 hotend.`);
+            return;
+        }
+        if (!needs285 && flows[i] !== "TPU285")
             return;
         throw new Error(needs285
             ? `Filament ${i + 1} is 2.85 mm TPU, which prints only from the H3C's TPU285 hotend. Give it a filament_nozzles entry with flow "tpu285" and the 0.4, 0.6 or 0.8 mm diameter of its profile.`

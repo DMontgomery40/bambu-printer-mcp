@@ -601,12 +601,17 @@ test("H3C slices 2.85 mm TPU only for a TPU285 hotend, and 1.75 mm TPU only for 
   await writeProfile(bbl, "machine", { name: "Bambu Lab H3C 0.4 nozzle", inherits: null, printer_model: "Bambu Lab H3C", nozzle_diameter: ["0.4"],
     extruder_type: ["Direct Drive"], extruder_max_nozzle_count: ["9"], printer_extruder_variant: all, extruder_variant_list: [all.join(",")], default_nozzle_volume_type: rack });
   await writeProfile(bbl, "process", { name: "p", inherits: null });
-  const filament = (name, diameter, variants) => writeProfile(bbl, "filament", { name, inherits: null, filament_diameter: [diameter],
+  const filament = (name, diameter, variants, material = "TPU") => writeProfile(bbl, "filament", { name, inherits: null, filament_diameter: diameter === undefined || Array.isArray(diameter) ? diameter : [diameter], filament_type: [material],
     filament_extruder_variant: variants, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"] });
   await filament("75A", "2.85", ["Direct Drive TPU285"]);
   await filament("85A", "1.75", ["Direct Drive Standard", "Direct Drive High Flow"]);
   // Someone's own 2.85 mm preset, saved without the TPU285 variant. Studio goes by its thickness.
   await filament("Mine 2.85", "2.85", ["Direct Drive Standard"]);
+  await filament("Wrong size", "1.75", ["Direct Drive TPU285"]);
+  await filament("Missing size", undefined, ["Direct Drive TPU285"]);
+  await filament("Multiple sizes", ["2.85", "1.75"], ["Direct Drive TPU285"]);
+  await filament("Wrong material", "2.85", ["Direct Drive TPU285"], "PLA");
+  await filament("Invalid size", "Infinity", ["Direct Drive TPU285"]);
   const tempDir = trackedMkdtempSync(path.join(os.tmpdir(), "flat-tpu285-"));
   const flatten = async (filamentLeaves, flows, extra) => {
     const result = await flattenForCli({ machineLeaf: "Bambu Lab H3C 0.4 nozzle", processLeaf: "p", filamentLeaves, profilesRoot: root, tempDir,
@@ -614,6 +619,9 @@ test("H3C slices 2.85 mm TPU only for a TPU285 hotend, and 1.75 mm TPU only for 
     return JSON.parse(await fs.readFile(result.machinePath, "utf8")).nozzle_volume_type;
   };
   assert.deepEqual(await flatten(["75A"], ["tpu285"]), ["TPU285"]);
+  for (const name of ["Wrong size", "Missing size", "Multiple sizes", "Wrong material", "Invalid size"]) {
+    await assert.rejects(flatten([name], ["tpu285"]), /diameter|TPU285|1\.75 mm/);
+  }
   assert.deepEqual(await flatten(["85A", "75A"], ["standard", "tpu285"]), ["Standard"]);
   assert.deepEqual(await flatten(["75A", "85A"], ["tpu285", "high_flow"]), ["TPU285"]);
   assert.deepEqual(await flatten(["85A"]), ["Standard"]);
