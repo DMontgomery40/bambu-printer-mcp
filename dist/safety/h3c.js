@@ -114,12 +114,17 @@ export function checkedH3cDock(raw, trayIndex) {
  * `engaged`: the hotend holds this tray's spool. `empty`: it can load it, if the file does so and the AMS is idle.
  * Studio 2.9.2 DevMapping::QuerySlotFeedBlock permits the motorized AMS-3H to load an empty inlet. On 01.01.03.00 the
  * empty slot byte is FF and the upper byte is 255 - addr_id. A partially loaded tool is neither state.
+ * During preview/listing while another dock is actively printing (`allowBusyAms: true`), `ams_status` is non-zero
+ * (e.g. 768) because the active dock is printing; idle empty docks with `tray.print_status === 0` remain valid
+ * auto-feed docks to display/preview, while actual print dispatch (`checkedFeed`) keeps strict `raw.ams_status === 0`.
  */
-function dockFeed(raw, trayIndex, tray, { nozzle, entries, slot_id, stat }) {
+function dockFeed(raw, trayIndex, tray, { nozzle, entries, slot_id, stat }, allowBusyAms = false) {
     const source = (AMS_3H << 8) | slot_id;
     if ((stat & 32) !== 0 && (stat >> 6) === 2 && nozzle.snow === source)
         return "engaged";
-    if (stat === 0 && raw.ams_status === 0 && rackBits(raw.ams?.tray_reading_bits) === 0n && nozzle.base_type === 0 && /^HS(00|01|05)$/.test(nozzle.type) &&
+    const printing = ["RUNNING", "PREPARE", "PAUSE"].includes(String(raw.gcode_state ?? "").toUpperCase());
+    const amsOk = raw.ams_status === 0 || (allowBusyAms && printing);
+    if (stat === 0 && amsOk && rackBits(raw.ams?.tray_reading_bits) === 0n && nozzle.base_type === 0 && /^HS(00|01|05)$/.test(nozzle.type) &&
         nozzle.fila_id === "" && nozzle.snow === (((255 - slot_id) << 8) | 255) &&
         !entries.some(item => item?.snow === source) && tray.print_status === 0 && [1.75, "1.75"].includes(tray.tray_diameter) &&
         ((rackBits(raw.ams?.tray_read_done_bits) ?? 0n) & (1n << BigInt(trayIndex))) !== 0n)
@@ -139,9 +144,17 @@ export function h3cZoneReady(raw, trayIndex) {
 export function h3cFeed(raw, trayIndex, dock) {
     const find = (entries, id) => Array.isArray(entries) ? entries.find(item => String(item?.id) === String(id)) : undefined;
     const tray = find(find(raw.ams?.ams, AMS_3H)?.tray, dock.slot_id) ?? {};
-    const feed = dockFeed(raw, trayIndex, tray, dock);
+    const feed = dockFeed(raw, trayIndex, tray, dock, true);
     // A spool the printer hasn't described yet has its own reason.
     return feed === "engaged" && tray.tray_info_idx && dock.nozzle.fila_id !== tray.tray_info_idx ? undefined : feed;
+}
+/** Whether an AMS-3H dock is actively feeding or printing during a live job. */
+export function h3cDockPrinting(raw, slotId) {
+    if (!["RUNNING", "PREPARE", "PAUSE"].includes(String(raw.gcode_state ?? "").toUpperCase()))
+        return false;
+    const find = (entries, id) => Array.isArray(entries) ? entries.find(item => String(item?.id) === String(id)) : undefined;
+    const tray = find(find(raw.ams?.ams, AMS_3H)?.tray, slotId);
+    return tray?.print_status === 1 || tray?.print_status === "1";
 }
 function checkedFeed(trayIndex, trayBits, ams, raw, autoFeed, position) {
     if (!(trayBits & (1n << BigInt(trayIndex))))

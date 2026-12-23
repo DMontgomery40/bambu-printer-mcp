@@ -42,7 +42,7 @@ import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, F
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake } from "./design-app-setup.js";
 import { activeRackTray } from "./printers/extruders.js";
 import { AMS_3H, h3cTrayIndex, isH3cTray, rackBits } from "./ams-rack.js";
-import { checkedH3cDock, h3cZoneReady, h3cFeed } from "./safety/h3c.js";
+import { checkedH3cDock, h3cZoneReady, h3cFeed, h3cDockPrinting } from "./safety/h3c.js";
 import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, matchDocks, nozzleWords, readFilamentNozzles, studioFlow, supportedNozzle, unloadedDock } from "./h3c-nozzles.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF, extractBambuTemplateSettings, getCollarCharmRolePolicy, hasBambuProjectSettings, hasSlicerSettingsFile, parse3MF, withExtractedSettingsCleanup } from './3mf_parser.js';
@@ -2179,7 +2179,9 @@ class BambuPrinterMCPServer {
                 }
                 const feed = h3cFeed(raw, tray.slot, dock);
                 if (!feed) {
-                    tray.hardwareIssue = `The hotend at ${tray.label} is neither loaded with this spool nor empty and ready to load it. Load this spool into it on the printer, then refresh the spools.`;
+                    tray.hardwareIssue = h3cDockPrinting(raw, dock.slot_id)
+                        ? `${tray.label} is currently feeding or printing.`
+                        : `The hotend at ${tray.label} is neither loaded with this spool nor empty and ready to load it. Load this spool into it on the printer, then refresh the spools.`;
                     continue;
                 }
                 tray.tool = feed === "empty" ? { ...tool, empty: true } : tool;

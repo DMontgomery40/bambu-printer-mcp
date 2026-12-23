@@ -279,3 +279,21 @@ test('H3C refuses gaps in rack calibration, presence, tray binding and fresh pri
   stale.observation.requestedAt -= 60000;
   assert.throws(() => validatePrinterState(stale, job), /stale/i);
 });
+
+test('H3C dispatch strictly requires ams_status === 0 for empty docks even when gcode_state is RUNNING', async () => {
+  const { h3cFeed, checkedH3cDock } = await import('../dist/safety/h3c.js');
+  const status = readyToLoad();
+  // Unreliable bit 0 set on empty auto-feed dock 8 (slot 36) while AMS is busy during a print.
+  status.raw.device.nozzle.info[0].stat = 1;
+  status.raw.ams_status = 768;
+
+  // When IDLE with non-zero ams_status, preview still blocks the empty dock.
+  status.raw.gcode_state = 'IDLE';
+  assert.equal(h3cFeed(status.raw, 36, checkedH3cDock(status.raw, 36)), undefined);
+
+  // When RUNNING with non-zero ams_status, preview allows the idle empty dock...
+  status.raw.gcode_state = 'RUNNING';
+  assert.equal(h3cFeed(status.raw, 36, checkedH3cDock(status.raw, 36)), 'empty');
+  // ...while dispatch (validatePrinterState / h3cFeeds) still refuses it.
+  assert.throws(() => validatePrinterState(status, { ...job, rackAutoFeedPositions: [0], requireIdle: false }), /engaged|ready to load/i);
+});

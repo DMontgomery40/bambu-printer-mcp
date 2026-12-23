@@ -534,3 +534,49 @@ test("automatic resolution never aliases an invalid HT slot to its occupied neig
     ams:{tray_now:"255",ams:[{id:"128",tray:[tray("1","FFFFFF")]},{id:"0",tray:[tray("0","000000"),tray("1","FFFFFF")]}]}}, {file:mixed});
   assert.deepEqual((await run.resolve()).ams_slots, [1,0]);
 });
+
+test("H3C keeps idle empty auto-feed docks visible in proposals while another dock is printing, and names a loading dock accurately", async t => {
+  // Mirrors a live 9-dock H3C rack during an active print (gcode_state RUNNING, ams_status 768):
+  // docks 1,3,5,7,9 engaged (dock 7 picked up at id 0 and actively printing), docks 2,4,6 empty auto-feed (stat 1), dock 8 TPU285.
+  const status = rack([
+    { dock: 0, color: "#5B6579", stat: 160 },
+    { dock: 1, color: "#C2E189", stat: 0 },
+    { dock: 2, color: "#FEC600", stat: 160 },
+    { dock: 3, color: "#E8DBB7", stat: 0 },
+    { dock: 4, color: "#77EDD7", stat: 160 },
+    { dock: 5, color: "#939393", stat: 0 },
+    { dock: 6, color: "#F9C1BD", stat: 176 },
+    { dock: 7, color: "#FF6A13", stat: 0, type: "HT01" },
+    { dock: 8, color: "#3F231C", stat: 160 },
+  ]);
+  status.raw.gcode_state = "RUNNING";
+  status.raw.ams_status = 768;
+  // Unreliable bit 0 set on empty auto-feed docks as H3C 01.01.03.00 reports them; picked dock 7 at id 0.
+  for (const d of [1, 3, 5]) status.raw.device.nozzle.info[d].stat = 1;
+  status.raw.device.nozzle.info[7].base_type = 1;
+  status.raw.device.nozzle.info[7].snow = (255 - 7) << 8;
+  status.raw.device.nozzle.info[6].id = 0;
+  status.raw.device.nozzle.exist = (status.raw.device.nozzle.exist & ~(1 << 22)) | 1;
+  status.raw.ams.ams[0].tray[6].print_status = 1;
+
+  const run = await server(t, status);
+  const proposal = await run.propose([]);
+  // All 8 Standard docks (1..7 and 9) remain available for preview; only TPU285 dock 8 is unavailable.
+  assert.deepEqual(proposal.trays.map(tr => tr.slot), [28, 29, 30, 31, 32, 33, 34, 36]);
+  assert.deepEqual(proposal.unavailable?.map(tr => tr.slot), [35]);
+  assert.match(proposal.unavailable[0].reason, /TPU285/);
+
+  // While the active dock is transiently mid-feed (bit 5 set without engagement), it reports feeding/printing rather than unloaded.
+  const loading = structuredClone(status);
+  loading.raw.device.nozzle.info[6].stat = 32;
+  const runLoading = await server(t, loading);
+  const loadingProposal = await runLoading.propose([]);
+  assert.deepEqual(loadingProposal.trays.map(tr => tr.slot), [28, 29, 30, 31, 32, 33, 36]);
+  const dock7 = loadingProposal.unavailable.find(tr => tr.slot === 34);
+  assert.ok(dock7, "loading dock stays visible in unavailable");
+  assert.match(dock7.reason, /currently feeding or printing/);
+
+  // Dispatch still refuses empty docks while ams_status !== 0.
+  assert.match((await run.print({ auto_match_ams: undefined, ams_slots: [29, 31] })).content[0].text, /not ready|busy|engaged|print/i);
+  assert.deepEqual(await run.events(), []);
+});

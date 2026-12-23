@@ -36,6 +36,8 @@ export declare function checkedH3cDock(raw: Record<string, any>, trayIndex: numb
 export declare function h3cZoneReady(raw: Record<string, any>, trayIndex: number): boolean;
 /** The same feed check before a spool is offered. */
 export declare function h3cFeed(raw: Record<string, any>, trayIndex: number, dock: ReturnType<typeof checkedH3cDock>): "engaged" | "empty" | undefined;
+/** Whether an AMS-3H dock is actively feeding or printing during a live job. */
+export declare function h3cDockPrinting(raw: Record<string, any>, slotId: number): boolean;
 /** The same live unit and presence bits gate printing, slot edits and drying. */
 export declare function rackUnit(raw: Record<string, any>): Record<string, any>;
 export declare function idleZone(zone: RackZone): boolean;
