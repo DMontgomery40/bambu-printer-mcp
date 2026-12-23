@@ -13,4 +13,4 @@ export declare const SUPPORT_TYPES: readonly ["normal(auto)", "tree(auto)", "nor
 /** Validate the tool arguments; undefined when none are given. */
 export declare function parseProcessOverrides(args: Record<string, unknown> | undefined, nozzleDiameter: number): ProcessOverrides | undefined;
 /** The process profile with the overrides written over its values. */
-export declare function applyProcessOverrides(profile: Record<string, unknown>, overrides: ProcessOverrides): Record<string, unknown>;
+export declare function applyProcessOverrides(profile: Record<string, unknown>, overrides: ProcessOverrides, slicer: "bambustudio" | "orcaslicer" | "orcaslicer-bambulab"): Record<string, unknown>;

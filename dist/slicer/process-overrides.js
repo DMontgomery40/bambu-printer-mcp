@@ -64,7 +64,7 @@ export function parseProcessOverrides(args, nozzleDiameter) {
     return Object.keys(overrides).length ? overrides : undefined;
 }
 /** The process profile with the overrides written over its values. */
-export function applyProcessOverrides(profile, overrides) {
+export function applyProcessOverrides(profile, overrides, slicer) {
     const { wall_loops_floor: wallFloor, sparse_infill_density_floor: densityFloor, ...exact } = overrides;
     const out = { ...profile };
     const number = (value) => {
@@ -75,5 +75,13 @@ export function applyProcessOverrides(profile, overrides) {
         out.wall_loops = wallFloor;
     if (densityFloor !== undefined && (number(out.sparse_infill_density) ?? -1) < Number.parseFloat(densityFloor))
         out.sparse_infill_density = densityFloor;
+    // At 100% the slicer only accepts sparse patterns it can also use on a top surface.
+    // Studio offers Rectilinear here in its UI. Its preset spells that "zig-zag", distinct from "zigzag".
+    if (exact.sparse_infill_density === "100%") {
+        const rectilinear = slicer === "bambustudio" ? "zig-zag" : "rectilinear";
+        const solid = [rectilinear, "concentric", "alignedrectilinear", "hilbertcurve", "archimedeanchords", "octagramspiral"];
+        if (!solid.includes(String(out.sparse_infill_pattern)))
+            out.sparse_infill_pattern = rectilinear;
+    }
     return { ...out, ...exact };
 }

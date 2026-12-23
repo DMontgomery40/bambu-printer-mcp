@@ -1993,7 +1993,7 @@ export class STLManipulator extends EventEmitter {
               settingsBundle.settingsArg = [
                 machinePath,
                 this.writeTempJson(outputBase, 'process_override',
-                  applyProcessOverrides(this.readJsonFile(processPath), bambuOptions.processOverrides)),
+                  applyProcessOverrides(this.readJsonFile(processPath), bambuOptions.processOverrides, profileSlicerType)),
                 ...rest,
               ].join(';');
             }
