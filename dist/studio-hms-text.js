@@ -51,14 +51,15 @@ function load(file) {
 /** Bambu Studio's downloaded text for a 16-hex HMS code or an 8-hex print_error code, by serial prefix, else from hms_en.json. */
 export function studioDownloadedText(kind, code, serial) {
     const config = studioConfigPath();
-    if (!config)
-        return undefined;
-    const directory = path.join(path.dirname(config), "hms");
     const prefix = serial.trim().toUpperCase().slice(0, 3);
     const files = [...(/^[0-9A-Z]{3}$/.test(prefix) ? [`hms_en_${prefix}.json`] : []), "hms_en.json"];
     // Bambu Studio 2.9+ stores server-pushed tables under hms/cloud/ and bundled copies under
     // hms/local/, while earlier versions write directly into hms/. Prefer cloud, then local, then legacy hms/.
-    const directories = [path.join(directory, "cloud"), path.join(directory, "local"), directory];
+    const directories = [];
+    if (config) {
+        const directory = path.join(path.dirname(config), "hms");
+        directories.push(path.join(directory, "cloud"), path.join(directory, "local"), directory);
+    }
     // Look only in the selected Studio tree. Never use a local table to decide
     // severity, hide a code or authorize an operation.
     const slicer = process.env.SLICER_PATH;

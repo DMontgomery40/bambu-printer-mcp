@@ -14,6 +14,19 @@ export type Make3mfResult = {
         color?: string;
     }[];
 };
+/**
+ * Usable plate area per printable Bambu model in bed coordinates (mm), from Bambu Studio 02.09.02.65
+ * machine presets (`printable_area`, `printable_height`, `bed_exclude_area`, and dual-extruder overlap
+ * of `extruder_printable_area`). Never a thermal or print-safety limit.
+ */
+export declare const PLATE_AREAS: Readonly<Record<string, {
+    x: number;
+    y: number;
+    width: number;
+    depth: number;
+    height: number;
+}>>;
+export declare function plateLayoutSupported(model: unknown): boolean;
 export declare function makeCounterpart3mf(args: Record<string, unknown>, model?: string | undefined): Promise<Make3mfResult>;
 /**
  * Write the 3MF a cad_run design script returned as project_3mf() (src/cad/project3mf.py): `manifest` is the

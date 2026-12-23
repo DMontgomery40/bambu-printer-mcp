@@ -308,6 +308,8 @@ function configureFilamentNozzles(args: Record<string,unknown>, model:string, sl
   const profiles = options.loadFilaments?.split(';');
   if (!profiles || profiles.some(p => !p.trim()) || (profiles.length !== nozzles.length && profiles.length !== 1))
     throw new Error("Supply one compatible filament profile for all slots or one profile per H3C nozzle choice.");
+  if (profiles.length === 1 && nozzles.length > 1)
+    options.loadFilaments = Array(nozzles.length).fill(profiles[0]).join(';');
   options.slicePlate ??= 1;
   if (!Number.isSafeInteger(options.slicePlate) || options.slicePlate < 1)
     throw new Error("Select one H3C plate with slice_plate (starts at 1).");
@@ -5699,8 +5701,19 @@ class BambuPrinterMCPServer {
             const rackSlicing = normalizeModel(model) === "h3c" && hasRackSlicing();
             result = designContext(model, undefined, rackSlicing);
             if (!args?.configured_only && host && bambuSerial && bambuToken && !statusOnlyPrinterName(bambuSerial, model)) {
+              const rawLimit = Number(process.env.DESIGN_CONTEXT_LIVE_MS?.trim() || 3000);
+              const liveLimitMs = Number.isFinite(rawLimit) && rawLimit >= 0 && rawLimit <= 60_000 ? rawLimit : 3000;
+              let timer: NodeJS.Timeout | undefined;
               try {
-                const status = await this.bambu.getSafetyStatus(host, bambuSerial, bambuToken);
+                const live = this.bambu.getSafetyStatus(host, bambuSerial, bambuToken);
+                live.catch(() => undefined);
+                const status = await Promise.race([
+                  live,
+                  new Promise<never>((_, reject) => {
+                    timer = setTimeout(() => reject(new Error("The printer did not answer in time.")), liveLimitMs);
+                    timer.unref?.();
+                  }),
+                ]);
                 const seen = checkedSpoolModel(status, model);
                 const receivedAt = status.observation?.receivedAt;
                 if (!status.connected || status.observation?.source !== "mqtt" || !Number.isSafeInteger(receivedAt) ||
@@ -5709,7 +5722,8 @@ class BambuPrinterMCPServer {
                 const {trays} = normalizePrinterFilamentInventory(status, profiles, seen);
                 if (seen !== "h3c") trays.push(...externalSpools(status, profiles, seen));
                 result = designContext(seen, {raw:status.raw, receivedAt, trays}, rackSlicing);
-              } catch { /* Offline design keeps the configured limits and unknown inventory. */ }
+              } catch { /* Offline or slow design read keeps the configured limits and unknown inventory. */ }
+              finally { clearTimeout(timer); }
             }
             break;
           }

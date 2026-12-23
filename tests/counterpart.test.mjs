@@ -331,7 +331,16 @@ test("Print Together handles nine independent tools and shared groups. An unsafe
   const item={stl_path:f.base,name:"Box"};
   const out_path=path.join(f.directory,"rejected.3mf");
   const attempt=(parts,model="h3c")=>makeCounterpart3mf({out_path,layout:"plate",parts},model);
-  await assert.rejects(attempt([item,item],"p1s"), /H3C/);
+  await assert.rejects(attempt([item,item],"p3c"), /configured printable Bambu Lab/);
+  await assert.rejects(attempt([item,item],""), /configured printable Bambu Lab/);
+  const p1sOut = path.join(f.directory, "p1s-plate.3mf");
+  const p1sPlate = await makeCounterpart3mf({out_path:p1sOut,layout:"plate",parts:[item,{...item,filament:2}]}, "p1s");
+  assert.equal(p1sPlate.objects, 2);
+  const p1sModel = (await readModel(p1sOut)).model;
+  for (const match of p1sModel.matchAll(/<item objectid="\d+" transform="([^"]+)"/g)) {
+    const x = Number(match[1].split(" ")[9]);
+    assert.ok(x >= 18 + 6 - 10, `P1S plate keeps clear of 18 mm front-left exclude strip (got x=${x})`);
+  }
   await assert.rejects(attempt([item]), /two projects/);
   await assert.rejects(attempt([item,{...item,filament:3}]), /gaps/);
   await assert.rejects(attempt(Array(10).fill(item)), /nine docks/);
@@ -362,7 +371,53 @@ test("design context keeps configured limits offline without exposing host, seri
   assert.deepEqual(result.structuredContent.volumeMm,[180,180,180]);
   assert.equal(result.structuredContent.maxC.bed,80);
   assert.doesNotMatch(result.content[0].text,/030FIXTURE|printer-secret|127\.0\.0\.1|loaded|tools/);
-  assert.equal((await client.callTool({name:"counterpart_printer_info",arguments:{}})).structuredContent.capabilities.plateLayout,undefined);
+  const info = (await client.callTool({name:"counterpart_printer_info",arguments:{}})).structuredContent;
+  assert.equal(info.capabilities.plateLayout, true);
+  assert.equal(info.capabilities.plateFilamentLimit, undefined);
+});
+
+test("design context bounds unreachable live reads and still returns configured volume and thermal limits", async t => {
+  const { client } = await server(t, {
+    BAMBU_MODEL: "p1s",
+    BAMBU_SERIAL: "01PFIXTURE",
+    PRINTER_HOST: "192.0.2.1",
+    BAMBU_TOKEN: "test-token",
+    DESIGN_CONTEXT_LIVE_MS: "250",
+    MCP_HTTP_JSON_RESPONSE: "0",
+  });
+  const started = Date.now();
+  const result = await client.callTool({ name: "counterpart_design_context", arguments: {} });
+  const elapsed = Date.now() - started;
+  assert.ok(!result.isError, result.content?.[0]?.text);
+  assert.ok(elapsed < 2500, `expected bounded live fallback, took ${elapsed}ms`);
+  assert.equal(result.structuredContent.inventory, "unknown");
+  assert.equal(result.structuredContent.model, "P1S");
+  assert.deepEqual(result.structuredContent.volumeMm, [256, 256, 256]);
+  assert.equal(result.structuredContent.maxC.nozzle, 300);
+  assert.equal(result.structuredContent.maxC.bed, 100);
+});
+
+test("H3C unsliced proposal never reuses an assigned tray for painted slots", async () => {
+  const { proposeFilaments } = await import("../dist/counterpart/filaments.js");
+  const trays = [
+    { slot: 28, label: "Dock 1", name: "Black PLA", colour: "#000000", material: "PLA", filamentId: "GFA00", feed: "ams", sliceable: true, profile: "/p.json" },
+    { slot: 29, label: "Dock 2", name: "White PLA", colour: "#FFFFFF", material: "PLA", filamentId: "GFA00", feed: "ams", sliceable: true, profile: "/p.json" },
+  ];
+  const distinct = proposeFilaments({
+    trays, printerModel: "h3c",
+    filaments: [{ index: 1, name: "Body", colour: "#000000", material: "PLA" }],
+    painted: [{ index: 2, colour: "#000000", material: "PLA" }],
+  });
+  assert.equal(distinct.problems.length, 0);
+  assert.deepEqual(distinct.mapping, [{ index: 1, slot: 28 }, { index: 2, slot: 29 }]);
+
+  const shortage = proposeFilaments({
+    trays: [trays[0]], printerModel: "h3c",
+    filaments: [{ index: 1, name: "Body", colour: "#000000", material: "PLA" }],
+    painted: [{ index: 2, colour: "#000000", material: "PLA" }],
+  });
+  assert.equal(shortage.mapping, undefined);
+  assert.equal(shortage.problems[0]?.code, "insufficient-spools");
 });
 
 test("counterpart_make_3mf refuses overwrites, missing directories, bad parts and unknown arguments", async t => {

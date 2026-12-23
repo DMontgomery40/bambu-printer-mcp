@@ -286,17 +286,44 @@ async function writeAssemblies(objects: Assembly[], outPath: string, application
   await publish(outPath, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } }));
 }
 
+/**
+ * Usable plate area per printable Bambu model in bed coordinates (mm), from Bambu Studio 02.09.02.65
+ * machine presets (`printable_area`, `printable_height`, `bed_exclude_area`, and dual-extruder overlap
+ * of `extruder_printable_area`). Never a thermal or print-safety limit.
+ */
+export const PLATE_AREAS: Readonly<Record<string, { x: number; y: number; width: number; depth: number; height: number }>> = {
+  p1p: { x: 18, y: 0, width: 238, depth: 256, height: 250 },
+  p1s: { x: 18, y: 0, width: 238, depth: 256, height: 250 },
+  p2s: { x: 0, y: 0, width: 256, depth: 256, height: 256 },
+  x1c: { x: 18, y: 0, width: 238, depth: 256, height: 250 },
+  x1e: { x: 18, y: 0, width: 238, depth: 256, height: 250 },
+  a1: { x: 0, y: 0, width: 256, depth: 256, height: 256 },
+  a1mini: { x: 0, y: 0, width: 180, depth: 180, height: 180 },
+  h2d: { x: 25, y: 0, width: 300, depth: 320, height: 325 },
+  h2dpro: { x: 25, y: 0, width: 300, depth: 320, height: 325 },
+  h2s: { x: 0, y: 0, width: 340, depth: 320, height: 340 },
+  h2c: { x: 25, y: 0, width: 300, depth: 320, height: 325 },
+  h3c: { x: 0, y: 0, width: 330, depth: 320, height: 325 },
+  x2d: { x: 20.5, y: 0, width: 235.5, depth: 256, height: 260 },
+};
+
+export function plateLayoutSupported(model: unknown): boolean {
+  const key = normalizeModel(model);
+  return !!key && Object.prototype.hasOwnProperty.call(PLATE_AREAS, key);
+}
+
 /** Place each independent project flat on its own base, retaining orientation
  * and scale. Pack the full XY envelopes, including overhangs, so parts whose
  * bases fit can never intersect higher up. Studio still checks the final
  * toolpaths, supports, brim and purge tower when the person picks spools. */
 function independentTransforms(parts: Part[], model: string | undefined): number[][] {
-  if (model !== "h3c") fail("Choose a configured H3C to arrange independent projects on a plate.");
+  const area = model && Object.prototype.hasOwnProperty.call(PLATE_AREAS, model) ? PLATE_AREAS[model] : undefined;
+  if (!area) fail("Choose a configured printable Bambu Lab printer (BAMBU_MODEL) to arrange independent projects on a plate.");
   if (parts.length < 2) fail("Select at least two projects for a shared plate.");
   const filaments = new Set(parts.map(p => p.filament));
   if (filaments.size !== Math.max(...filaments)) fail("Number the plate's filaments from 1 without gaps.");
-  if (filaments.size > AMS_3H_DOCKS) fail("The H3C has nine docks. Use a shared spool for some projects or split the plate.");
-  const [width, depth, height] = MACHINE_LIMITS[model].volume;
+  if (model === "h3c" && filaments.size > AMS_3H_DOCKS) fail("The H3C has nine docks. Use a shared spool for some projects or split the plate.");
+  const { width, depth, height } = area;
   const margin = 6, gap = 8;
   const boxes = parts.map(({name, mesh: {min, max}}, index) => {
     const [w, d, h] = max.map((v, axis) => v - min[axis]);
@@ -334,7 +361,7 @@ function independentTransforms(parts: Part[], model: string | undefined): number
     score = right * back;
     const transforms: number[][] = [];
     ordered.forEach(({ index, min }, i) => {
-      transforms[index] = [placed[i].x + (width - right) / 2 - min[0], placed[i].y + (depth - back) / 2 - min[1], -min[2]];
+      transforms[index] = [area.x + placed[i].x + (width - right) / 2 - min[0], area.y + placed[i].y + (depth - back) / 2 - min[1], -min[2]];
     });
     best = transforms;
   }
