@@ -98,6 +98,9 @@ export type PrinterInfo = {
         /** Independent STL projects can be placed together with counterpart_make_3mf. */
         plateLayout?: boolean;
         plateFilamentLimit?: number;
+        /** counterpart_filament_presets lists installed slicer presets and slice_stl compiles custom_filaments. */
+        filamentPresets?: boolean;
+        customFilaments?: boolean;
     };
 };
 export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
@@ -238,6 +241,14 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
                     description: string;
                 };
                 plateLayout: {
+                    type: string;
+                    description: string;
+                };
+                filamentPresets: {
+                    type: string;
+                    description: string;
+                };
+                customFilaments: {
                     type: string;
                     description: string;
                 };

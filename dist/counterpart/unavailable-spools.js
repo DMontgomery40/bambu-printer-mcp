@@ -2,13 +2,15 @@ export const UNAVAILABLE_SPOOLS_OUTPUT = {
     type: "array",
     description: "Loaded spools this request can't use, each with a reason to show. For display only: none can be chosen. name, colour, material and filamentId are there only when the printer reported them. Omitted when every loaded spool is in trays.",
     items: { type: "object", properties: {
-            slot: { type: "integer" }, label: { type: "string" }, name: { type: "string" }, colour: { type: "string" }, material: { type: "string" },
+            slot: { type: "integer" }, label: { type: "string" }, name: { type: "string" }, colour: { type: "string" },
+            opacity: { type: "string", enum: ["opaque", "translucent", "clear"] },
+            material: { type: "string" },
             filamentId: { type: "string" }, feed: { type: "string" }, reason: { type: "string", minLength: 1 },
         }, required: ["slot", "label", "feed", "reason"] },
 };
 function unavailableSpool(spool, reason) {
-    const { slot, label, name, colour, material, filamentId, feed } = spool;
-    return { slot, label, ...(name ? { name } : {}), ...(colour ? { colour } : {}), ...(material ? { material } : {}),
+    const { slot, label, name, colour, opacity, material, filamentId, feed } = spool;
+    return { slot, label, ...(name ? { name } : {}), ...(colour ? { colour } : {}), ...(opacity ? { opacity } : {}), ...(material ? { material } : {}),
         ...(filamentId ? { filamentId } : {}), feed, reason };
 }
 function missingDetails({ material, colour, filamentId }) {

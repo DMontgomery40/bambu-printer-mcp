@@ -9,6 +9,7 @@ export { NO_COLOUR_NAMES, loadColourNames, bambuTrayLabel, spoolName } from "./s
 import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, matchDocks, nozzleWords, unloadedDock } from "../h3c-nozzles.js";
 import { blockingTool, missingProfilesMessage, proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT } from "./single-spool.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
+import { normalizeFilamentColour } from "../slicer/filament-presets.js";
 import { applySlicedPlate, serves, SLICED_PROJECT_INPUT, wrongDiameter } from "./sliced-plate.js";
 import { splitSpools, UNAVAILABLE_SPOOLS_OUTPUT } from "./unavailable-spools.js";
 /** A colour this close (OKLab) to the asked-for one is the same colour to a person. */
@@ -29,8 +30,16 @@ function oklab(hex) {
     return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
         0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s];
 }
-/** Perceptual distance between two `#RRGGBB` colours (0 identical, about 1 black to white). Alpha is ignored. */
+function isClearHex(hex) {
+    const m = /^#?[0-9a-fA-F]{6}([0-9a-fA-F]{2})$/.exec(hex.trim());
+    return m !== null && m[1].toUpperCase() === "00";
+}
+/** Perceptual distance between two `#RRGGBB` / `#RRGGBBAA` colours (0 identical, about 1 black to white).
+ * Clear (`alpha == 00`) matches clear closely and is never mistaken for jet black `#000000`. */
 export function colourDistance(a, b) {
+    const clearA = isClearHex(a), clearB = isClearHex(b);
+    if (clearA || clearB)
+        return clearA && clearB ? 0 : 0.75;
     const left = oklab(a), right = oklab(b);
     if (!left || !right)
         return Number.POSITIVE_INFINITY;
@@ -299,7 +308,7 @@ export function proposeFilaments(input) {
         for (const [i, choice] of input.chosen.entries()) {
             const tray = live.find(item => item.slot === choice.slot);
             const filament = input.filaments[i];
-            if (!tray || (choice.colour !== undefined && choice.colour.toUpperCase() !== tray.colour.toUpperCase())
+            if (!tray || (choice.colour !== undefined && (normalizeFilamentColour(choice.colour) ?? choice.colour.toUpperCase()) !== (normalizeFilamentColour(tray.colour) ?? tray.colour.toUpperCase()))
                 || (choice.material !== undefined && materialOf(choice.material) !== materialOf(tray.material)) || (choice.filamentId !== undefined && choice.filamentId !== tray.filamentId)) {
                 problems.push({ code: "spool-changed", index: filament.index, message: "A chosen filament changed. Choose the current spools and try again." });
                 continue;
@@ -471,7 +480,9 @@ export const PROPOSE_FILAMENTS_OUTPUT_SCHEMA = {
         mixedFeeds: { type: "boolean", const: true, description: "One print can use trays with different feeds together. When absent, every chosen tray must have the same feed." },
         trays: { type: "array", items: { type: "object", properties: {
                     nozzle: FILAMENT_NOZZLE_SCHEMA,
-                    slot: { type: "integer" }, label: { type: "string" }, name: { type: "string" }, colour: { type: "string" }, material: { type: "string" },
+                    slot: { type: "integer" }, label: { type: "string" }, name: { type: "string" }, colour: { type: "string" },
+                    opacity: { type: "string", enum: ["opaque", "translucent", "clear"] },
+                    material: { type: "string" },
                     filamentId: { type: "string" }, feed: { type: "string" }, sliceable: { type: "boolean" }, profile: { type: "string" },
                     manualFeedNote: { type: "string", minLength: 1, description: "Only a person can load this spool, and its hotend is empty. Show this whenever the tray is suggested or chosen, before printing." },
                 }, required: ["slot", "label", "name", "colour", "material", "filamentId", "feed", "sliceable"] } },

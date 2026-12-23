@@ -53,6 +53,8 @@ export function bambuPrinterInfo(options) {
             partMeshes: true,
             ...(!statusOnly && plateLayoutSupported(model) && (!options.slicerType || BAMBU_CLI_SLICERS.includes(options.slicerType))
                 ? { plateLayout: true, ...(model === "h3c" ? { plateFilamentLimit: AMS_3H_DOCKS } : {}) } : {}),
+            ...(!statusOnly && (!options.slicerType || BAMBU_CLI_SLICERS.includes(options.slicerType))
+                ? { filamentPresets: true, customFilaments: true } : {}),
             filaments: statusOnly ? "none" : "ams",
             pause: !statusOnly,
             resume: !statusOnly,

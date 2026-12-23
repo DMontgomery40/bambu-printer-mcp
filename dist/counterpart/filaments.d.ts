@@ -17,6 +17,7 @@ export type ProposalTray = {
     label: string;
     name: string;
     colour: string;
+    opacity?: "opaque" | "translucent" | "clear";
     material: string;
     filamentId: string;
     feed: string;
@@ -86,7 +87,8 @@ export type FilamentProposal = {
 };
 /** A colour this close (OKLab) to the asked-for one is the same colour to a person. */
 export declare const SAME_COLOUR = 0.08;
-/** Perceptual distance between two `#RRGGBB` colours (0 identical, about 1 black to white). Alpha is ignored. */
+/** Perceptual distance between two `#RRGGBB` / `#RRGGBBAA` colours (0 identical, about 1 black to white).
+ * Clear (`alpha == 00`) matches clear closely and is never mistaken for jet black `#000000`. */
 export declare function colourDistance(a: string, b: string): number;
 type Match = {
     slot: number;
@@ -298,6 +300,10 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
                 readonly colour: {
                     readonly type: "string";
                 };
+                readonly opacity: {
+                    readonly type: "string";
+                    readonly enum: readonly ["opaque", "translucent", "clear"];
+                };
                 readonly selection: {
                     readonly type: "object";
                     readonly properties: {
@@ -367,6 +373,10 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
                     colour: {
                         type: string;
                     };
+                    opacity: {
+                        type: string;
+                        enum: string[];
+                    };
                     material: {
                         type: string;
                     };
@@ -408,6 +418,10 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
                     };
                     readonly colour: {
                         readonly type: "string";
+                    };
+                    readonly opacity: {
+                        readonly type: "string";
+                        readonly enum: readonly ["opaque", "translucent", "clear"];
                     };
                     readonly material: {
                         readonly type: "string";

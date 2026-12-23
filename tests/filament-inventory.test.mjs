@@ -1008,14 +1008,14 @@ test("nine loaded H3C docks with five unknown hotends all reach the client, and 
   });
   await t.test("the published schema lets only an unavailable row leave out what the printer didn't report", async () => {
     const {trays, unavailable} = published.properties;
-    assert.deepEqual(Object.keys(unavailable.items.properties), ["slot", "label", "name", "colour", "material", "filamentId", "feed", "reason"]);
+    assert.deepEqual(Object.keys(unavailable.items.properties), ["slot", "label", "name", "colour", "opacity", "material", "filamentId", "feed", "reason"]);
     assert.deepEqual(unavailable.items.required, ["slot", "label", "feed", "reason"]);
     assert.ok(!published.required.includes("unavailable"));
     const answer = await propose({});
     const without = (row, field) => Object.fromEntries(Object.entries(row).filter(([key]) => key !== field));
     for (const field of Object.keys(unavailable.items.properties)) {
       assert.equal(valid({...answer, unavailable: [without(answer.unavailable[0], field)]}).valid, !unavailable.items.required.includes(field), field);
-      if (field !== "reason") assert.equal(valid({...answer, trays: [without(answer.trays[0], field)]}).valid, false, `a selectable spool needs its ${field}`);
+      if (field !== "reason" && field !== "opacity") assert.equal(valid({...answer, trays: [without(answer.trays[0], field)]}).valid, false, `a selectable spool needs its ${field}`);
     }
     assert.ok(trays.items.required.includes("colour") && trays.items.required.includes("material"));
   });

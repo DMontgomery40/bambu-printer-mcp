@@ -4,6 +4,7 @@ import { h3cHotendStat } from "../safety/h3c.js";
 import { isDualNozzleModel, MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
 import { nozzleTypeAndFlow, reportedNozzles, SERIAL_MODELS } from "../safety/printer-state.js";
 import { feedFromBambuReport } from "../slicer/filament-feed.js";
+import { filamentOpacity, normalizeFilamentColour } from "../slicer/filament-presets.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
 const bounded = (s) => s?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim().slice(0, 80) || undefined;
 export function reportedTools(raw, model) {
@@ -61,9 +62,11 @@ export function designContext(model, observation, rackSlicing = false) {
             return [];
         const slot = t.ams_id !== null && t.ams_id >= 128 ? t.ams_id : t.slot;
         const material = bounded(t.tray_type), name = bounded(t.spool_name), label = bounded(t.label);
-        const colour = /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(t.tray_color?.trim() ?? "")?.[1]?.toUpperCase();
+        const colour = normalizeFilamentColour(t.tray_color) ?? undefined;
+        const opacity = filamentOpacity(t.tray_color, name ?? material);
         return [{ slot, feed: slot >= 254 || (key === "h3c" && isH3cExternal(slot)) ? "external" : "ams", ...(label ? { label } : {}),
-                ...(material ? { material } : {}), ...(name && name !== material ? { name } : {}), ...(colour ? { colour: "#" + colour } : {}) }];
+                ...(material ? { material } : {}), ...(name && name !== material ? { name } : {}), ...(colour ? { colour } : {}),
+                ...(opacity !== "opaque" ? { opacity } : {}) }];
     }).slice(0, 64);
     return { ...base, observedAt: new Date(receivedAt).toISOString(), inventory: feed.known ? "reported" : "partial",
         ...(feed.known ? { amsSlots: feed.ams_slots } : {}), ...(key !== "h3c" ? { externalHolders: feed.external } : {}),
@@ -80,7 +83,8 @@ export const DESIGN_CONTEXT_OUTPUT_SCHEMA = {
         amsSlots: integer, externalHolders: integer,
         tools: { type: "array", items: { type: "object", properties: { id: integer, diameterMm: { type: "number" }, type: text, flow: text, dock: integer, slot: integer },
                 required: ["id", "diameterMm"] } },
-        loaded: { type: "array", items: { type: "object", properties: { slot: integer, feed: text, label: text, material: text, name: text, colour: text },
+        loaded: { type: "array", items: { type: "object", properties: { slot: integer, feed: text, label: text, material: text, name: text, colour: text,
+                    opacity: { type: "string", enum: ["opaque", "translucent", "clear"] } },
                 required: ["slot", "feed"] } },
     },
     required: ["contract", "inventory"],

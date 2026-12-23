@@ -38,6 +38,7 @@ export declare function designContext(model: string | undefined, observation?: {
     contract: string;
 } | {
     loaded: {
+        opacity?: "clear" | "translucent" | undefined;
         colour?: string | undefined;
         name?: string | undefined;
         material?: string | undefined;
@@ -177,6 +178,10 @@ export declare const DESIGN_CONTEXT_OUTPUT_SCHEMA: {
                     };
                     readonly colour: {
                         type: string;
+                    };
+                    readonly opacity: {
+                        readonly type: "string";
+                        readonly enum: readonly ["opaque", "translucent", "clear"];
                     };
                 };
                 readonly required: readonly ["slot", "feed"];
