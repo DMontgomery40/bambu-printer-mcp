@@ -53,7 +53,7 @@ const second = { ...mixed, plate: [1], gcode: mixedJob.replace("M650.1 S0", "M65
   .replace("M620 S0A\nT0\nM621 S0A", "M620 S1A\nT1\nM621 S1A").replace(/(G1 X20 Y20 E1\n)[^]*?M621 S1A\n/, "$1") };
 
 /** The real MCP server and dispatch checks. Only the printer's reports and network endpoints are stand-ins. */
-async function server(t, status, { file: plate, args = {} } = {}) {
+async function server(t, status, { file: plate, args = {}, afterMatch } = {}) {
   const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-h3c-auto-match-"));
   const log = path.join(dir, "events.jsonl"), slicer = path.join(dir, "bambu-studio");
   await fs.writeFile(log, "");
@@ -63,7 +63,8 @@ async function server(t, status, { file: plate, args = {} } = {}) {
     import { createHash } from "node:crypto";
     import { BambuImplementation } from ${JSON.stringify(printerModule)};
     const record = event => appendFileSync(${JSON.stringify(log)}, JSON.stringify(event) + "\\n");
-    const report = async () => ({ ...${JSON.stringify(status)}, observation: { source: "mqtt", requestedAt: Date.now(), receivedAt: Date.now() } });
+    const reports = [${JSON.stringify(status)}];
+    const report = async () => ({ ...(reports.shift() ?? ${JSON.stringify(afterMatch ?? status)}), observation: { source: "mqtt", requestedAt: Date.now(), receivedAt: Date.now() } });
     const cached = async () => { throw new Error("An H3C match needs a fresh report"); };
     Object.assign(BambuImplementation.prototype, { getStatus: ${status.model === "h3c" ? "cached" : "report"}, getSafetyStatus: report,
       ftpUpload: async (_host, _token, file) => record({ action: "upload", sha256: createHash("sha256").update(readFileSync(file)).digest("hex") }),
@@ -147,6 +148,21 @@ for (const [name, plate, docks, missing, message] of [
     assert.deepEqual(await run.events(), []);
   });
 }
+
+for (const [change, replacement] of [
+  ["another colour", { color: "#FF0000" }],
+  ["a different filament ID", { sku: "GFA01" }],
+  ["an incomplete colour", { color: "#" }],
+]) test("automatic H3C matching binds the selected spool through initial preflight: " + change, async t => {
+  const first = { dock: 0, color: BLACK }, second = { dock: 1, color: WHITE };
+  const afterMatch = rack([{ ...first, ...replacement }, second]);
+  const run = await server(t, rack([first, second]), { afterMatch });
+  const refused = await run.print();
+  assert.equal(refused.isError, true);
+  assert.equal(refused.structuredContent.printOutcome, "not-sent");
+  assert.match(refused.content[0].text, /AMS-3H 1 spool changed/);
+  assert.deepEqual(await run.events(), []);
+});
 
 test("an explicit H3C mapping to the wrong tool still stops at the dispatch check", async t => {
   const run = await server(t, rack([{ dock: 0, color: BLACK }, { dock: 4, color: BLACK, ...HF06 }, { dock: 8, color: WHITE }]), { file: mixed });

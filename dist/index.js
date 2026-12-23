@@ -4794,6 +4794,7 @@ class BambuPrinterMCPServer {
                         }
                         let finalAmsMapping = parsedAmsMapping;
                         let finalAmsSlots;
+                        let matchedRack;
                         let useAMS = args?.use_ams !== undefined ? Boolean(args.use_ams) : (!!finalAmsMapping && finalAmsMapping.length > 0);
                         const hasUserAmsMapping = hasAmsMappingInput(args?.ams_mapping);
                         const hasUserAmsSlots = Array.isArray(args?.ams_slots);
@@ -4846,6 +4847,14 @@ class BambuPrinterMCPServer {
                             }
                             finalAmsMapping = undefined;
                             finalAmsSlots = resolved.ams_slots;
+                            if (hotends) {
+                                matchedRack = new Map(resolved.matches.map(match => {
+                                    const rgb = normalizeRgbColor(match.matched_color);
+                                    if (!rgb)
+                                        throw new Error("The matched AMS-3H spool has no verified colour. Check the loaded spools and choose again.");
+                                    return [match.slot, { filamentId: match.tray_info_idx, rgb: rgb.toUpperCase() }];
+                                }));
+                            }
                             useAMS = finalAmsSlots.length > 0;
                         }
                         if (requiresProjectMapping &&
@@ -4884,6 +4893,7 @@ class BambuPrinterMCPServer {
                             useAMS: useAMS,
                             amsMapping: finalAmsMapping,
                             amsSlots: finalAmsSlots,
+                            ...(matchedRack ? { matchedRack } : {}),
                             bedType: printBedType,
                             ...callerPrintOptions(args),
                             timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : undefined,
