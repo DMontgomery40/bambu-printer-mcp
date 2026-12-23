@@ -1,5 +1,5 @@
 import { normalize3mfMetadata } from "../slicer/3mf-xml.js";
-import { h3cNozzleArgs, type FilamentNozzle } from "../h3c-nozzles.js";
+import { h3cNozzleArgs, type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
 import { inspectPrintFile } from "../safety/print-file.js";
 import { customGcodesWithPauses, layerTops, machinePauseGcode, pausedLayers, readPlateGcode, readProjectCustomGcodes } from "../slicer/layer-pauses.js";
 import * as THREE from 'three';
@@ -188,7 +188,7 @@ export interface BambuSliceOptions {
   filamentColours?: string[];  // positional #RRGGBB per loaded filament slot
   bedType?: string;            // Bambu bed type, e.g. textured_plate or cool_plate
   nozzleType?: string;         // installed hotend material written into the machine preset
-  nozzleVolumeType?: 'Standard' | 'High Flow'; // installed nozzle flow, the machine preset's nozzle_volume_type
+  nozzleVolumeType?: StudioFlow; // installed nozzle flow, the machine preset's nozzle_volume_type
   filamentNozzles?: FilamentNozzle[];
   enableTimelapse?: boolean;   // --enable-timelapse: timelapse-aware slicing
   allowMixTemp?: boolean;      // --allow-mix-temp: allow mixed-temp filaments

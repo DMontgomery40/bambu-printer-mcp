@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { supportedNozzle, type FilamentNozzle } from '../h3c-nozzles.js';
+import { is285Filament, studioVolume, supportedNozzle, type FilamentNozzle } from '../h3c-nozzles.js';
 import { readBoundedPrintFile, loadSafe3mfArchive } from './archive.js';
 import { projectFilaments, type ProjectFilament } from "../ams-mapping.js";
 import { MACHINE_LIMITS, fileModelFitsPrinter, isDualNozzleModel, normalizeMaterial, normalizeModel, validateStartupPurgeTemperature, validateTemperature } from './limits.js';
@@ -71,7 +71,7 @@ function consistent<T>(values: unknown[], convert: (v: unknown)=>T|undefined, fi
   return converted[0]!;
 }
 // Studio uses the Standard filament variant for Hybrid (volume 2).
-const filamentFlows:Record<string,string>={'0':'Standard','1':'High Flow','2':'Standard','3':'TPU High Flow','5':'E3D High Flow'};
+const filamentFlows:Record<string,string>={'0':'Standard','1':'High Flow','2':'Standard','3':'TPU High Flow','4':'TPU285','5':'E3D High Flow'};
 
 /** Studio writes a dense virtual rack for Nozzle Manual jobs. A filament's
  * group indexes that rack, never the physical dock. Require both the
@@ -133,7 +133,7 @@ function inspectRack(project: Metadata, headers: Metadata[], groups: number[], p
   return groups.map((group,i) => {
     const nozzle = rack[group];
     if (!nozzle || ids[i] !== String(group) || !NUMBER.test(projectDiameters[i]) || Number(projectDiameters[i]) !== nozzle.diameter ||
-        volumes[i] !== (nozzle.flow === 'standard' ? '0' : '1'))
+        volumes[i] !== String(studioVolume(nozzle)))
       return fail(`H3C filament ${i+1} diameter or flow contradicts its hotend group`);
     return nozzle;
   });
@@ -162,7 +162,7 @@ function firstLayerTemperatures(project:Metadata, headers:Metadata[], count:numb
   const table=temperatures(project[key]);
   const variants=list(project.filament_extruder_variant);
   const ids=list(project.filament_self_index);
-  const validVariant=(value:string)=>/^(Direct Drive|Bowden) (Standard|High Flow|Hybrid|TPU High Flow|E3D High Flow)$/.test(value);
+  const validVariant=(value:string)=>/^(Direct Drive|Bowden) (Standard|High Flow|Hybrid|TPU High Flow|TPU285|E3D High Flow)$/.test(value);
   if(!table || variants.length!==table.length || ids.length!==table.length ||
      variants.some(v=>!validVariant(v)) || ids.some(id=>!/^[1-9]\d*$/.test(id) || Number(id)>count))
     return fail(`unknown or malformed ${field} variant table`);
@@ -909,6 +909,9 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
       const flow=volumes && filamentFlows[volumes[index]];
       if(!flow || variants[index]!==`Direct Drive ${flow}` || flow.toLowerCase().replace(/ /g,'_')!==(filamentNozzles?.[index].flow ?? nozzleFlows![0]))
         fail('H3C selected filament flow contradicts the nozzle flow');
+      const diameters=metadataValues(headers,['filament_diameter']);
+      if(flow==='TPU285' && (!diameters.length || diameters.some(value=>!is285Filament(list(value)[index]))))
+        fail('H3C TPU285 hotend needs 2.85 mm filament');
     }
   }
   return {model,nozzleDiameters,materials,usedFilamentPositions:[...used].sort((a,b)=>a-b),plateInternalPath,sha256,maxNozzleTemperature,maxBedTemperature,maxChamberTemperature,bedType,selectsAms,nozzleTypes,nozzleFlows,filamentNozzleIndices,

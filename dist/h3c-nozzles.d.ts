@@ -2,8 +2,9 @@
  * and a separate, ordered hotend choice for each project filament. */
 export type FilamentNozzle = {
     diameter: number;
-    flow: "standard" | "high_flow";
+    flow: "standard" | "high_flow" | "tpu285";
 };
+export type StudioFlow = "Standard" | "High Flow" | "TPU285";
 /**
  * The nozzle a sliced file needs, in the file's words, and the tool a dock reports, in the printer's. `type` is there only
  * when the file declares one. An `empty` hotend prints only from a file that loads it (`autoFeed`).
@@ -44,14 +45,17 @@ export declare const FILAMENT_NOZZLE_SCHEMA: {
         };
         readonly flow: {
             readonly type: "string";
-            readonly enum: readonly ["standard", "high_flow"];
-            readonly description: "Installed hotend flow variant.";
+            readonly enum: readonly ["standard", "high_flow", "tpu285"];
+            readonly description: "Installed hotend flow variant. tpu285 is the 2.85 mm TPU hotend (0.4, 0.6 or 0.8 mm). Only 2.85 mm filament profiles use it, and they use no other.";
         };
     };
 };
 export declare function supportedNozzle(diameter: unknown, flow: unknown): FilamentNozzle | undefined;
 export declare function readFilamentNozzles(value: unknown): FilamentNozzle[];
-export declare function studioFlow(nozzle: FilamentNozzle): "Standard" | "High Flow";
+export declare function studioFlow(nozzle: FilamentNozzle): StudioFlow;
+export declare function studioVolume(nozzle: FilamentNozzle): number;
+/** Studio treats filament above 2.5 mm as 2.85 mm, which prints only from a TPU285 hotend (v02.09.02.65, FilamentGroup.cpp:43). */
+export declare function is285Filament(diameter: unknown): boolean;
 /** The dense nozzle indices are logical groups. The physical AMS-3H
  * tray numbers only enter the job at print time. Studio parses strings
  * with semicolons but parses the enum and numeric vectors with commas. */

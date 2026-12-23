@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import JSZip from "jszip";
 import { proposeFilaments } from "../dist/counterpart/filaments.js";
 import { inspectSlicedPlate } from "../dist/counterpart/sliced-plate.js";
-import { freshH3c, job, mixedJob, mixedProject } from "./support/h3c.mjs";
+import { freshH3c, job, mixedJob, mixedProject, tpuJob, tpuProject } from "./support/h3c.mjs";
 import { StdioClientTransport } from "./support/stdio.mjs";
 import { trackedMkdtemp } from "./support/temp.mjs";
 
@@ -161,6 +161,25 @@ for (const [change, replacement] of [
   assert.equal(refused.isError, true);
   assert.equal(refused.structuredContent.printOutcome, "not-sent");
   assert.match(refused.content[0].text, /AMS-3H 1 spool changed/);
+  assert.deepEqual(await run.events(), []);
+});
+
+test("a TPU285 plate stays offline: no AMS-3H dock is offered, matched or accepted for it", async t => {
+  // Dock 7 has a TPU285 hotend of the right size, and the AMS-3H's 1.75 mm spool beside it matches in colour and product.
+  const run = await server(t, rack([{ dock: 0, color: WHITE }, { dock: 4, color: BLACK, diameter: "0.6" }, { dock: 7, color: BLACK, diameter: "0.6", type: "HT01" }]),
+    { file: { gcode: tpuJob, project: tpuProject } });
+  const proposal = await run.propose([{ index: 1, colour: WHITE }, { index: 2, colour: BLACK }]);
+  assert.equal(proposal.mapping, undefined, JSON.stringify(proposal));
+  assert.equal((await run.resolve()).status, "missing");
+  for (const [args, reason] of [
+    [{}, /could not find loaded AMS trays.*TPU285/],
+    [{ auto_match_ams: undefined, ams_slots: [28, 35] }, /dock 8 is a TPU285 hotend, which only prints 2\.85 mm TPU from an external spool/],
+    [{ auto_match_ams: undefined, ams_slots: [28, 32] }, /flow variant is unknown or does not match/],
+  ]) {
+    const result = await run.print(args);
+    assert.equal(result.isError, true, JSON.stringify(args));
+    assert.match(result.content[0].text, reason);
+  }
   assert.deepEqual(await run.events(), []);
 });
 

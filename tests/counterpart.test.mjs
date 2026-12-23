@@ -537,6 +537,42 @@ test("Studio slices two joined parts of one assembly with different H3C diameter
   assert.match(incompatible.content[0].text,/compatible/);
 });
 
+test("Studio slices 2.85 mm TPU 75A on the TPU285 hotend, alone and beside a Standard body, and 85A on a 1.75 mm one", {skip:!studio}, async t => {
+  const f = parts(t);
+  const scratch = trackedMkdtempSync(path.join(os.tmpdir(),"counterpart-studio-"));
+  const {client} = await server(t, {SLICER_TYPE:"bambustudio",SLICER_PATH:studio,BAMBU_MODEL:"h3c",BAMBU_SERIAL:"32XTEST",
+    TMPDIR:scratch, TMP:scratch, TEMP:scratch, HOME:scratch, BAMBU_PROFILES_ROOT:""});
+  t.after(() => fs.rmSync(scratch,{recursive:true,force:true}));
+  const profiles = path.resolve(path.dirname(studio),"../Resources/profiles/BBL/filament");
+  const profile = name => path.join(profiles,name+".json");
+  const [soft, firm, body] = ["Bambu TPU 75A(2.85mm) @BBL H3C","Bambu TPU 85A @BBL H3C","Bambu PETG Basic @BBL H3C"].map(profile);
+  const tpu285 = {diameter:0.4,flow:"tpu285"}, standard = {diameter:0.4,flow:"standard"};
+  const joined = path.join(f.directory,"tpu.3mf");
+  await makeCounterpart3mf({out_path:joined,parts:[{stl_path:f.base,name:"Body"},{stl_path:f.side,name:"Contact",filament:2}]});
+  const slice = async (stl_path, load_filaments, filament_nozzles, nozzle_diameter = "0.4") => {
+    const result = await client.callTool({name:"slice_stl",arguments:{stl_path,load_filaments,nozzle_diameter,use_printer_filaments:false,...(filament_nozzles && {filament_nozzles})}});
+    if (result.isError) return {refused:result.content[0].text};
+    const zip = await JSZip.loadAsync(fs.readFileSync(result.structuredContent.path));
+    const gcode = await zip.file("Metadata/plate_1.gcode").async("string");
+    return {info:await zip.file("Metadata/slice_info.config").async("string"),
+      header:Object.fromEntries([...gcode.matchAll(/^; ([a-z_]+) = (.*)$/gm)].map(([,key,value])=>[key,value.trim()]))};
+  };
+  const alone = await slice(f.side, soft, [tpu285]);
+  assert.match(alone.info,/<filament id="1" tray_info_idx="GFU06"[^>]*nozzle_diameter="0.40" volume_type="TPU285"/);
+  assert.deepEqual(["nozzle_volume_type","filament_volume_map","filament_diameter","print_extruder_variant"].map(key=>alone.header[key]),
+    ["TPU285","4","2.85",'"Direct Drive TPU285"']);
+  const beside = await slice(joined, [body,soft].join(";"), [standard,tpu285]);
+  assert.match(beside.info,/<filament id="1"[^>]*volume_type="Standard"/);
+  assert.match(beside.info,/<filament id="2" tray_info_idx="GFU06"[^>]*volume_type="TPU285"/);
+  const wide = await slice(f.side, profile("Bambu TPU 75A(2.85mm) @BBL H3C 0.6 nozzle"), [{...tpu285,diameter:0.6}], "0.6");
+  assert.match(wide.info,/nozzle_diameter="0.60" volume_type="TPU285"/);
+  const ordinary = await slice(f.side, firm, [standard]);
+  assert.match(ordinary.info,/<filament id="1" tray_info_idx="GFU04"[^>]*volume_type="Standard"/);
+  assert.equal(ordinary.header.filament_diameter,"1.75");
+  for (const nozzles of [undefined,[standard]]) assert.match((await slice(f.side, soft, nozzles)).refused,/2\.85 mm TPU.*tpu285/);
+  assert.match((await slice(f.side, firm, [tpu285])).refused,/1\.75 mm filament/);
+});
+
 test("counterpart tools declare outputSchemas and return structuredContent with the same JSON as text", async t => {
   const { client, tools } = await server(t, { MCP_HTTP_JSON_RESPONSE: "0" });
   for (const [name, schema] of [["counterpart_printer_info", PRINTER_INFO_OUTPUT_SCHEMA], ["counterpart_print_progress", PRINT_PROGRESS_OUTPUT_SCHEMA], ["counterpart_make_3mf", MAKE_3MF_OUTPUT_SCHEMA]]) {

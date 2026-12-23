@@ -23,7 +23,7 @@
  * BBL only. Other vendors are out of scope and rejected explicitly so we
  * fail loud rather than producing dangerous gcode for hardware we don't own.
  */
-import { type FilamentNozzle } from "../h3c-nozzles.js";
+import { type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
 export type ProfileKind = "machine" | "process" | "filament";
 export interface FlattenedProfiles {
     machinePath: string;
@@ -63,7 +63,7 @@ export interface FlattenOptions {
      * (= "Standard" on stock BBL machines). Pass "High Flow" when HF
      * nozzles are installed.
      */
-    nozzleVolumeType?: "Standard" | "High Flow";
+    nozzleVolumeType?: StudioFlow;
     filamentNozzles?: FilamentNozzle[];
     /** BambuStudio display name, e.g. "Textured PEI Plate" or "Cool Plate". */
     bedType?: string;

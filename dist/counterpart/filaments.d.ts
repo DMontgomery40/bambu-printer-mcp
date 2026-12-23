@@ -341,8 +341,8 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
                             };
                             readonly flow: {
                                 readonly type: "string";
-                                readonly enum: readonly ["standard", "high_flow"];
-                                readonly description: "Installed hotend flow variant.";
+                                readonly enum: readonly ["standard", "high_flow", "tpu285"];
+                                readonly description: "Installed hotend flow variant. tpu285 is the 2.85 mm TPU hotend (0.4, 0.6 or 0.8 mm). Only 2.85 mm filament profiles use it, and they use no other.";
                             };
                         };
                     };

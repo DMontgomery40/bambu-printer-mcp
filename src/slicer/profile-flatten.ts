@@ -30,7 +30,7 @@ import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { profileJsonFiles } from './profile-files.js';
-import { readFilamentNozzles, studioFlow, type FilamentNozzle } from "../h3c-nozzles.js";
+import { is285Filament, readFilamentNozzles, studioFlow, type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
 
 export type ProfileKind = "machine" | "process" | "filament";
 
@@ -73,7 +73,7 @@ export interface FlattenOptions {
    * (= "Standard" on stock BBL machines). Pass "High Flow" when HF
    * nozzles are installed.
    */
-  nozzleVolumeType?: "Standard" | "High Flow";
+  nozzleVolumeType?: StudioFlow;
   filamentNozzles?: FilamentNozzle[];
   /** BambuStudio display name, e.g. "Textured PEI Plate" or "Cool Plate". */
   bedType?: string;
@@ -312,7 +312,7 @@ function applyIncludes(
  */
 function deriveNozzleVolumeType(
   flat: Record<string, unknown>,
-  override?: "Standard" | "High Flow"
+  override?: StudioFlow
 ): void {
   if (override) {
     const count = inferExtruderCount(flat);
@@ -389,6 +389,23 @@ function assertNozzleVariantDeclared(
         `for extruder ${i + 1} (declared: ${declared.join(", ") || "none"}).`
     );
   }
+}
+
+/**
+ * The H3C has a separate hotend for 2.85 mm TPU. A filament declaring TPU285, or thicker than 2.5 mm, prints only
+ * there, and no other filament does (Bambu Studio v02.09.02.65: PrintConfig.cpp:1569, FilamentGroup.cpp:43). Its CLI
+ * can't be left to refuse a mismatch: it slices 2.85 mm TPU for a Standard hotend and exits 0.
+ */
+function assertH3cFilamentPath(filamentFlats: Record<string, unknown>[], flows: string[]): void {
+  filamentFlats.forEach((filament, i) => {
+    const { filament_diameter: diameter, filament_extruder_variant: variants } = filament;
+    const needs285 = is285Filament(Array.isArray(diameter) ? diameter[0] : diameter) ||
+      (Array.isArray(variants) && variants.some((variant) => String(variant).endsWith(" TPU285")));
+    if (needs285 === (flows[i] === "TPU285")) return;
+    throw new Error(needs285
+      ? `Filament ${i + 1} is 2.85 mm TPU, which prints only from the H3C's TPU285 hotend. Give it a filament_nozzles entry with flow "tpu285" and the 0.4, 0.6 or 0.8 mm diameter of its profile.`
+      : `Filament ${i + 1} is 1.75 mm filament, which can't print from the H3C's TPU285 hotend. Give it a standard or high_flow entry in filament_nozzles.`);
+  });
 }
 
 /** Best-effort extruder count for fallback nozzle_volume_type sizing. */
@@ -748,6 +765,7 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
     if (machineFlat.printer_model !== "Bambu Lab H3C" || opts.sourceProfiles?.machine ||
         nozzles.length !== filamentFlats.length || String(machineFlat.extruder_max_nozzle_count) !== "9")
       throw new Error("H3C requires its bundled machine and one nozzle choice per declared filament slot.");
+    assertH3cFilamentPath(filamentFlats, nozzles.map(studioFlow));
     const sizes = new Set(nozzles.map(n => n.diameter));
     if (sizes.size === 1 && Number(machineFlat.nozzle_diameter) !== nozzles[0].diameter)
       throw new Error("For a single H3C diameter, select the matching nozzle_diameter machine preset.");
@@ -767,6 +785,9 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
 
   // CLI-specific post-processing on machine profile only.
   deriveNozzleVolumeType(machineFlat, opts.nozzleVolumeType);
+  // Without a choice per filament, every filament prints from the primary flow.
+  if (!opts.filamentNozzles && machineFlat.printer_model === "Bambu Lab H3C")
+    assertH3cFilamentPath(filamentFlats, filamentFlats.map(() => String((machineFlat.nozzle_volume_type as unknown[])[0])));
   if (opts.nozzleVolumeType) assertNozzleVariantDeclared(machineFlat, opts.nozzleVolumeType, opts.machineLeaf);
   applyMachineModelBedMetadata(machineFlat, machineIndex);
   // A standalone custom machine can accompany process/filament profiles that

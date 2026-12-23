@@ -7,7 +7,7 @@ import JSZip from 'jszip';
 import { inspectPrintFile } from '../../dist/safety/print-file.js';
 import { trackedMkdtemp } from '../support/temp.mjs';
 
-import { header, startup, job, mixedJob, mixedProject } from '../support/h3c.mjs';
+import { header, startup, job, mixedJob, mixedProject, tpuJob, tpuProject } from '../support/h3c.mjs';
 
 async function inspect(text, project, model='h3c') {
   const dir=await trackedMkdtemp(path.join(os.tmpdir(),'bambu-h3c-'));
@@ -107,6 +107,23 @@ test('H3C verifies a mixed rack, outgoing and incoming flush diameters and every
   await assert.rejects(inspect(mixedJob),/H3C/);
   await assert.rejects(inspect(mixedJob.replaceAll('0.6','0.2'),{
     ...mixedProject,filament_diameter_map:['0.4','0.2'],extruder_nozzle_diameter:['0.4','0.2']}),/unsupported H3C diameter/);
+});
+
+test('H3C reads a TPU285 hotend only from a plate sliced for it with 2.85 mm filament',async()=>{
+  const result = await inspect(tpuJob,tpuProject);
+  assert.deepEqual(result.filamentNozzles,[{diameter:0.4,flow:'standard'},{diameter:0.6,flow:'tpu285'}]);
+  for (const [from,to] of [
+    ['filament_diameter = 1.75,2.85','filament_diameter = 1.75,1.75'], ['; filament_diameter = 1.75,2.85\n',''],
+    ['filament_volume_map = 0,4','filament_volume_map = 0,3'], ['filament_volume_map = 0,4','filament_volume_map = 0,0'],
+    ['Direct Drive TPU285','Direct Drive Standard'], ['Standard,TPU285','Standard,TPU High Flow'],
+  ]) {
+    assert.ok(tpuJob.includes(from),from);
+    await assert.rejects(inspect(tpuJob.replace(from,to),tpuProject),/H3C/,to);
+  }
+  // Studio's CLI writes this, and exits 0, when nothing asks for the TPU285 hotend: 2.85 mm filament on a Standard one.
+  const unasked = '; filament_diameter = 2.85,2.85\n' + job.replaceAll('Direct Drive Standard','Direct Drive TPU285');
+  await assert.rejects(inspect(unasked,{filament_extruder_variant:['Direct Drive TPU285','Direct Drive TPU285'],
+    filament_self_index:['1','2'], nozzle_temperature_initial_layer:['220','220']}),/contradict/);
 });
 
 test('H3C accepts an empty selected diameter list only for a uniform size with a complete flow map',async()=>{

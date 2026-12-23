@@ -7,6 +7,7 @@ import os from "node:os";
 import JSZip from "jszip";
 import { fileURLToPath } from "node:url";
 
+import { h3cNozzleArgs, readFilamentNozzles } from "../../dist/h3c-nozzles.js";
 import { flattenForCli, detectProfilesRoot } from "../../dist/slicer/profile-flatten.js";
 import { STLManipulator } from "../../dist/stl/stl-manipulator.js";
 
@@ -581,6 +582,50 @@ test("H3C default dock capabilities flatten to one standard extruder", async () 
   assert.deepEqual(flat.default_nozzle_volume_type, defaults);
 });
 
+test("H3C filament_nozzles pass Studio its own names and values for each flow", () => {
+  const nozzles = [{ diameter: 0.6, flow: "tpu285" }, { diameter: 0.4, flow: "standard" }, { diameter: 0.4, flow: "high_flow" }];
+  const args = h3cNozzleArgs(readFilamentNozzles(nozzles));
+  const value = (flag) => args[args.indexOf(flag) + 1];
+  assert.equal(value("--nozzle-volume-type"), "TPU285");
+  assert.equal(value("--extruder-nozzle-volume-type"), "TPU285,Standard,High Flow");
+  assert.equal(value("--filament-volume-map"), "4,0,1");
+  assert.equal(value("--extruder-nozzle-diameter"), "0.6,0.4,0.4");
+  assert.throws(() => readFilamentNozzles([{ diameter: 0.2, flow: "tpu285" }]), /Unsupported H3C nozzle/);
+});
+
+test("H3C slices 2.85 mm TPU only for a TPU285 hotend, and 1.75 mm TPU only for the others", async () => {
+  const { root, bbl } = await makeSyntheticTree();
+  const all = ["Direct Drive Standard", "Direct Drive High Flow", "Direct Drive TPU285"];
+  const rack = Array(9).fill("Standard");
+  rack[7] = "TPU285";
+  await writeProfile(bbl, "machine", { name: "Bambu Lab H3C 0.4 nozzle", inherits: null, printer_model: "Bambu Lab H3C", nozzle_diameter: ["0.4"],
+    extruder_type: ["Direct Drive"], extruder_max_nozzle_count: ["9"], printer_extruder_variant: all, extruder_variant_list: [all.join(",")], default_nozzle_volume_type: rack });
+  await writeProfile(bbl, "process", { name: "p", inherits: null });
+  const filament = (name, diameter, variants) => writeProfile(bbl, "filament", { name, inherits: null, filament_diameter: [diameter],
+    filament_extruder_variant: variants, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"] });
+  await filament("75A", "2.85", ["Direct Drive TPU285"]);
+  await filament("85A", "1.75", ["Direct Drive Standard", "Direct Drive High Flow"]);
+  // Someone's own 2.85 mm preset, saved without the TPU285 variant. Studio goes by its thickness.
+  await filament("Mine 2.85", "2.85", ["Direct Drive Standard"]);
+  const tempDir = trackedMkdtempSync(path.join(os.tmpdir(), "flat-tpu285-"));
+  const flatten = async (filamentLeaves, flows, extra) => {
+    const result = await flattenForCli({ machineLeaf: "Bambu Lab H3C 0.4 nozzle", processLeaf: "p", filamentLeaves, profilesRoot: root, tempDir,
+      ...(flows ? { filamentNozzles: flows.map((flow) => ({ diameter: 0.4, flow })), nozzleVolumeType: { standard: "Standard", high_flow: "High Flow", tpu285: "TPU285" }[flows[0]] } : {}), ...extra });
+    return JSON.parse(await fs.readFile(result.machinePath, "utf8")).nozzle_volume_type;
+  };
+  assert.deepEqual(await flatten(["75A"], ["tpu285"]), ["TPU285"]);
+  assert.deepEqual(await flatten(["85A", "75A"], ["standard", "tpu285"]), ["Standard"]);
+  assert.deepEqual(await flatten(["75A", "85A"], ["tpu285", "high_flow"]), ["TPU285"]);
+  assert.deepEqual(await flatten(["85A"]), ["Standard"]);
+  assert.deepEqual(await flatten(["85A"], undefined, { nozzleVolumeType: "High Flow" }), ["High Flow"]);
+  // Studio's CLI slices the first of these for a Standard hotend and exits 0, so a mismatch must stop here.
+  for (const [filaments, flows] of [[["75A"]], [["75A"], ["standard"]], [["75A"], ["high_flow"]], [["Mine 2.85"]], [["Mine 2.85"], ["standard"]]])
+    await assert.rejects(flatten(filaments, flows), /Filament 1 is 2\.85 mm TPU.*flow "tpu285"/);
+  await assert.rejects(flatten(["85A", "75A"]), /Filament 2 is 2\.85 mm TPU/);
+  await assert.rejects(flatten(["85A"], ["tpu285"]), /Filament 1 is 1\.75 mm filament.*standard or high_flow/);
+  await assert.rejects(flatten(["75A", "85A"], ["tpu285"]), /one nozzle choice per declared filament slot/);
+});
+
 test("mismatched nozzle_volume_type entries throw (hardware invariant)", async () => {
   const { root, bbl } = await makeSyntheticTree();
 
@@ -688,6 +733,29 @@ test("end-to-end against real BBL tree: H2S 0.6 nozzle takes High Flow, A1 refus
     if (/not found in index/i.test(error?.message || "")) return;
     assert.match(error.message, /declares no High Flow variant/);
   }
+});
+
+test("end-to-end against real BBL tree: H3C TPU 75A resolves to the TPU285 hotend and TPU 85A to the others", async (t) => {
+  const profilesRoot = detectProfilesRoot();
+  try {
+    await fs.access(path.join(profilesRoot, "BBL", "filament", "Bambu TPU 75A(2.85mm) @BBL H3C.json"));
+  } catch {
+    t.skip("Installed BambuStudio profiles do not include H3C TPU285 presets");
+    return;
+  }
+  const tempDir = await trackedMkdtemp(path.join(os.tmpdir(), "flat-h3c-tpu-"));
+  await Promise.all([[0.4, "0.20mm Standard @BBL H3C"], [0.6, "0.30mm Standard @BBL H3C 0.6 nozzle"], [0.8, "0.40mm Standard @BBL H3C 0.8 nozzle"]].map(async ([diameter, process]) => {
+    const size = diameter === 0.4 ? "" : ` ${diameter} nozzle`;
+    const flatten = (leaf, flow) => flattenForCli({ machineLeaf: `Bambu Lab H3C ${diameter} nozzle`, processLeaf: process, filamentLeaves: [`${leaf} @BBL H3C${size}`],
+      profilesRoot, tempDir, ...(flow ? { filamentNozzles: [{ diameter, flow }], nozzleVolumeType: { standard: "Standard", high_flow: "High Flow", tpu285: "TPU285" }[flow] } : {}) });
+    const soft = await flatten("Bambu TPU 75A(2.85mm)", "tpu285");
+    const [machine, filament] = await Promise.all([soft.machinePath, soft.filamentPaths[0]].map(async (file) => JSON.parse(await fs.readFile(file, "utf8"))));
+    assert.deepEqual(machine.nozzle_volume_type, ["TPU285"]);
+    assert.deepEqual([filament.filament_id, filament.filament_diameter, filament.filament_extruder_variant], ["GFU06", ["2.85"], ["Direct Drive TPU285"]]);
+    await flatten("Bambu TPU 85A", "high_flow");
+    await assert.rejects(flatten("Bambu TPU 75A(2.85mm)"), /2\.85 mm TPU/);
+    await assert.rejects(flatten("Bambu TPU 85A", "tpu285"), /1\.75 mm filament/);
+  }));
 });
 
 test("end-to-end: H2D matches GUI-sliced ground-truth shape for nozzle_volume_type", async (t) => {
