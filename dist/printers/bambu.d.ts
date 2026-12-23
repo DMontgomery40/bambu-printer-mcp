@@ -50,6 +50,8 @@ interface BambuPrintOptionsInternal {
         filamentId: string;
         rgb: string;
     }>;
+    /** Spools a person chose, checked against every report up to the print command. */
+    expectedSpools?: PrinterStateRequirements["expectedSpools"];
     /**
      * Per-used-filament absolute tray index, one entry per position in the
      * selected plate's `filament_ids`. Example: plate uses project filament 1

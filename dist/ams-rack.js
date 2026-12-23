@@ -52,3 +52,7 @@ export function h3cRackSlot(value) {
 export function h3cTrayLabel(value) {
     return isH3cExternal(value) ? `${h3cDock(value) + 1}-Ext` : `AMS-3H ${h3cDock(value) + 1}`;
 }
+/** Studio's warning for an external spool whose hotend is empty (SelectMachine.cpp CheckWarningSlotNotLoaded): it still sends the print. */
+export function h3cManualFeedNote(value) {
+    return `The external spool ${h3cTrayLabel(value)} isn't in its hotend yet, so the printer may pause until you load it.`;
+}

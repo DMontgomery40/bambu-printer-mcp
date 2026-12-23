@@ -109,6 +109,12 @@ export declare function resolveBblMachineProfile(profilesRoot: string, machineLe
  * does. Used by set_ams_slot to read filament_id, type and temperature range.
  */
 export declare function resolveBblFilamentProfile(profilesRoot: string, filamentName: string): Promise<Record<string, unknown>>;
+/**
+ * The H3C has a separate hotend for 2.85 mm TPU. TPU thicker than 2.5 mm prints only
+ * there, and no other filament does (Bambu Studio v02.09.02.65: PrintConfig.cpp:1569, FilamentGroup.cpp:43). Its CLI
+ * can't be left to refuse a mismatch: it slices 2.85 mm TPU for a Standard hotend and exits 0.
+ */
+export declare function assertH3cFilamentPath(filamentFlats: Record<string, unknown>[], flows: string[]): void;
 /** Best-effort extruder count for fallback nozzle_volume_type sizing. */
 /** BambuStudio's built-in filament_colour default. */
 export declare const DEFAULT_FILAMENT_COLOUR = "#00AE42";

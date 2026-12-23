@@ -397,7 +397,7 @@ function assertNozzleVariantDeclared(
  * there, and no other filament does (Bambu Studio v02.09.02.65: PrintConfig.cpp:1569, FilamentGroup.cpp:43). Its CLI
  * can't be left to refuse a mismatch: it slices 2.85 mm TPU for a Standard hotend and exits 0.
  */
-function assertH3cFilamentPath(filamentFlats: Record<string, unknown>[], flows: string[]): void {
+export function assertH3cFilamentPath(filamentFlats: Record<string, unknown>[], flows: string[]): void {
   filamentFlats.forEach((filament, i) => {
     const { filament_diameter: raw, filament_extruder_variant: variants, filament_type: material } = filament;
     const entries = Array.isArray(raw) ? raw : [raw];

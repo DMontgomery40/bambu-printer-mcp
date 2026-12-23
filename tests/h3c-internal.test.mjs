@@ -15,7 +15,7 @@ const supported = { skip: !isBambuNativePlatform() };
 // Exercise real 3MF inspection, fresh-state checks and native authorization. Only the
 // helper and the printer's network endpoints are stand-ins.
 // `external`: the second filament is 2.85 mm TPU, from the external spool of a TPU285 hotend at that dock.
-async function fixture(t, { storage = {}, atDispatch, beforeTransfer, response = "success", mixed = false, unread = false, external } = {}) {
+async function fixture(t, { storage = {}, options = {}, atDispatch, beforeTransfer, response = "success", mixed = false, unread = false, external } = {}) {
   const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-h3c-internal-"));
   const filePath = path.join(dir, "rack.gcode.3mf");
   const zip = new JSZip();
@@ -102,7 +102,7 @@ process.exit(0);
   };
   const print = () => printer.print3mf("127.0.0.1", "32XTEST", "DUMMY", {
     projectName: "rack", filePath, bambuModel: "h3c", plateIndex: 1, nozzleDiameters: [0.4],
-    useAMS: true, amsSlots: [36, external === undefined ? 28 : 255 - external],
+    useAMS: true, amsSlots: [36, external === undefined ? 28 : 255 - external], ...options,
   });
   return { print, events, direct, filePath, bytes, printer };
 }
@@ -171,6 +171,16 @@ for (const [dock, flat] of [[7, 248], [0, -1]]) test(`H3C sends dock ${dock + 1}
   // Studio names the real tray here even when the flat mapping can't.
   assert.deepEqual(JSON.parse(start.info)[1], { ams: tray, targetColor: "84C4E3FF", filamentId: "GFU06", filamentType: "TPU", nozzleId: 1, sourceColor: "#F0F1F280" });
   assert.deepEqual(run.direct, []);
+});
+
+test("the native route reports hand feeding from its last report, and checks the chosen spools in every one", supported, async t => {
+  const expectedSpools = [{ index: 2, slot: 248, colour: "#84C4E3", material: "TPU", filamentId: "GFU06" }];
+  const loaded = await fixture(t, { external: 7, options: { expectedSpools }, atDispatch: raw => { fitTpu285({ raw }, 7, { diameter: "0.6", loaded: true }); } });
+  assert.equal((await loaded.print()).manualFeedSlots, undefined);
+  assert.deepEqual((await loaded.events()).map(event => !!event.authorized), [false, true]);
+  const other = await fixture(t, { external: 7, options: { expectedSpools: [{ ...expectedSpools[0], filamentId: "GFU97" }] } });
+  await assert.rejects(other.print(), /chosen for filament 2 changed/);
+  assert.deepEqual(await other.events(), []);
 });
 
 test("H3C stops before native dispatch when the external spool's filament is cleared", supported, async t => {

@@ -670,14 +670,17 @@ test("a stock H3C rack offers every loaded dock except the TPU285 one, which say
 
 test("an H3C's 2.85 mm external spool is offered with its own hotend and profile, and only to parts that ask for its material", async t => {
   const {fitTpu285, TPU75A} = await import("./support/h3c.mjs");
-  const profile = (name, filament_id, flow) => [`${name} @BBL H3C.json`, {name: `${name} @BBL H3C`, filament_id, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"], filament_extruder_variant: ["Direct Drive " + flow]}];
+  const profile = (name, filament_id, flow, diameter) => [`${name} @BBL H3C.json`, {name: `${name} @BBL H3C`, filament_id, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"],
+    filament_extruder_variant: ["Direct Drive " + flow], filament_type: [flow === "TPU285" ? "TPU" : "PLA"], filament_diameter: [diameter]}];
   const soft = options => status => fitTpu285(status, 7, options);
-  const {propose, report} = await nineDockServer(t, {docks: [], change: soft(), extraFiles: Object.fromEntries([profile("Bambu PLA Basic", "GFA00", "Standard"), profile("Bambu TPU 75A", "GFU06", "TPU285")])});
+  const {propose, report} = await nineDockServer(t, {docks: [], change: soft(), extraFiles: Object.fromEntries([profile("Bambu PLA Basic", "GFA00", "Standard", "1.75"), profile("Bambu TPU 75A", "GFU06", "TPU285", "2.85")])});
   const blue = {index: 2, colour: "#84C4E3"}, ask = {per_filament_nozzles: true};
   const mixed = await propose({...ask, filaments: [BLACK, {...blue, material: "TPU"}]});
   assert.deepEqual([mixed.mapping, mixed.problems], [[{index: 1, slot: 28}, {index: 2, slot: 248}], []]);
   const spool = mixed.trays.find(tray => tray.slot === 248);
   assert.deepEqual([spool.feed, spool.label, spool.nozzle, path.basename(spool.profile)], ["external", "8-Ext · 0.4 mm TPU285", {diameter: 0.4, flow: "tpu285"}, "Bambu TPU 75A @BBL H3C.json"]);
+  const byHand = "The external spool 8-Ext isn't in its hotend yet, so the printer may pause until you load it.";
+  assert.deepEqual([mixed.mixedFeeds, mixed.trays.flatMap(tray => tray.manualFeedNote ? [[tray.slot, tray.manualFeedNote]] : [])], [true, [[248, byHand]]]);
   // The colour alone never puts a part on soft 2.85 mm TPU. A person still can.
   const byColour = await propose({...ask, filaments: [BLACK, blue], painted: [{index: 3, colour: "#84C4E3"}]});
   assert.deepEqual(byColour.problems, []);
@@ -687,15 +690,26 @@ test("an H3C's 2.85 mm external spool is offered with its own hotend and profile
   assert.deepEqual(picked.mapping, [{index: 1, slot: 28}, {index: 2, slot: 248}]);
   const nine = Array.from({length: 9}, (_, i) => ({index: i + 1}));
   assert.equal((await propose({...ask, filaments: nine})).problems[0].code, "nozzle-mismatch", "eight PLA docks can't take nine parts");
-  // print_3mf takes this selection as it is.
-  const single = await propose({...ask, single: {feed: "external"}});
-  assert.deepEqual(single.single.selection, {material: "TPU", useAms: false, amsSlots: [248], autoMatchAms: false});
   assert.equal((await propose({...ask, single: {}})).single.selectedSlot, 28);
+  // Nobody has loaded this one, so it waits for a person to pick it.
+  for (const single of [{feed: "external"}, {material: "TPU"}]) {
+    const answer = await propose({...ask, single});
+    assert.deepEqual([answer.single.needsChoice, answer.single.selection, answer.mapping, answer.problems.map(({code}) => code), answer.mixedFeeds], [true, undefined, undefined, ["manual-feed"], true]);
+    assert.ok(answer.single.note.startsWith(byHand));
+    assert.equal(answer.trays.find(tray => tray.slot === 248).manualFeedNote, byHand);
+  }
+  // print_3mf takes this selection as it is.
+  const selection = {material: "TPU", useAms: false, amsSlots: [248], autoMatchAms: false};
+  const asked = await propose({...ask, single: {slot: 248}});
+  assert.deepEqual([asked.single.needsChoice, asked.single.selection, asked.trays.find(tray => tray.slot === 248).manualFeedNote], [false, selection, byHand]);
+  await report([], soft({loaded: true}));
+  const loaded = await propose({...ask, single: {feed: "external"}});
+  assert.deepEqual([loaded.single.selection, loaded.trays.some(tray => tray.manualFeedNote)], [selection, false]);
   // A uniform Standard slice can't use it, and neither can anything until a person sets its filament.
   for (const [options, args, reason] of [
     [{}, {single: {}}, /8-Ext has a different flow rating/],
     [{spool: {}}, {...ask, single: {}}, /^No filament is set for the external spool 8-Ext\./],
-    [{spool: {...TPU75A, tray_info_idx: "GFU01"}}, {...ask, single: {}}, /No compatible TPU profile for 8-Ext/],
+    [{spool: {...TPU75A, tray_info_idx: "GFU01"}}, {...ask, single: {}}, /No compatible TPU profile for 8-Ext.*It needs one for 2\.85 mm filament\./],
     [{stat: 3}, {...ask, single: {}}, /dock 8 is unverified/],
   ]) {
     await report([], soft(options));
@@ -703,6 +717,35 @@ test("an H3C's 2.85 mm external spool is offered with its own hotend and profile
     assert.ok(!offered(answer).includes(248));
     assert.match(answer.unavailable.find(row => row.slot === 248).reason, reason);
   }
+});
+
+test("a profile slice_stl would refuse for its filament diameter is never offered", async t => {
+  const {fitTpu285} = await import("./support/h3c.mjs");
+  const custom = (filament_id, flow, filament_diameter, filament_type) => [filament_id + ".json", {name: filament_id, filament_id, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"],
+    filament_extruder_variant: ["Direct Drive " + flow], filament_type, ...(filament_diameter === undefined ? {} : {filament_diameter})}];
+  const ask = {per_filament_nozzles: true};
+  const cases = [
+    [["2.85"], true], ["2.85", true], [["2.85", "2.85"], true],
+    [undefined, false], [["1.75"], false], [[], false], [[""], false], [["soft"], false], [["Infinity"], false], [["2.85", "1.75"], false],
+    [["2.85", "3.00"], false], [["0x42"], false], [["2.85e0"], false], [[["2.85"]], false],
+    [["2.85"], false, ["PLA"]], [["2.85"], false, []], [["2.85"], false, null],
+  ];
+  const profiles = cases.map(([diameter, , material = ["TPU"]], i) => custom("PSOFT" + i, "TPU285", diameter, material));
+  const {propose: offer, report} = await nineDockServer(t, {docks: [], extraFiles: Object.fromEntries([custom("GFA00", "Standard"), ...profiles])});
+  for (const [i, [diameter, offers]] of cases.entries()) {
+    const spool = {tray_info_idx: "PSOFT" + i, tray_type: "TPU", tray_color: "84C4E3FF"};
+    await report([], status => fitTpu285(status, 7, {spool, loaded: true}));
+    const plate = await offer({...ask, filaments: [BLACK, {index: 2, colour: "#84C4E3", material: "TPU"}]});
+    assert.equal(offered(plate).includes(248), offers, JSON.stringify(diameter));
+    const single = await offer({...ask, single: {material: "TPU"}});
+    assert.equal(single.single.selectedSlot, offers ? 248 : undefined);
+    if (!offers) assert.match(plate.unavailable.find(row => row.slot === 248).reason, /It needs one for 2\.85 mm filament\./);
+    // PLA whose profile leaves the diameter out keeps Studio's 1.75 mm default.
+    assert.ok(offered(plate).includes(28));
+  }
+  // The other way round: a Standard hotend can't print 2.85 mm filament.
+  const {propose} = await nineDockServer(t, {docks: [], extraFiles: Object.fromEntries([custom("GFA00", "Standard", ["2.85"])])});
+  assert.deepEqual((await propose({...ask, single: {}})).trays, []);
 });
 
 test("five H3C docks with a genuine fault each stay unavailable for their own reason", async t => {
