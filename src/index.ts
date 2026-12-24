@@ -66,7 +66,18 @@ import { CadEngine } from "./cad-engine.js";
 import { CadRefusal } from "./cad/refusal.js";
 import { CAD_TOOLS, cadEnabled } from "./cad/contracts.js";
 import { cadExamplesTool } from "./cad/examples.js";
-import { DESIGN_GUIDANCE_TOOL, designGuidance } from "./design-guidance.js";
+import {
+  DESIGN_GUIDANCE_TOOL,
+  buildMultiPrinterElicitation,
+  buildZeroPrinterElicitation,
+  designGuidance,
+  designPromptText,
+  parseConfiguredPrintersEnv,
+  printerChoiceToContext,
+  resolveZeroPrinterChoice,
+  validateDesignGuidanceArgs,
+  type PrinterGuidanceContext,
+} from "./design-guidance.js";
 import { BlenderMcpBridge } from "./blender-mcp-bridge.js";
 import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, FUSION_NEW_DESIGN_OUTPUT_SCHEMA, FUSION_STATUS_OUTPUT_SCHEMA, FusionMcpBridge, addinAddress } from "./fusion-mcp-bridge.js";
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake, type BlenderAddonHandshake } from "./design-app-setup.js";
@@ -131,6 +142,8 @@ dotenv.config();
 captureServerLog();
 
 const CAD_ENABLED = cadEnabled();
+const CONFIGURED_BAMBU_HOST = Boolean((process.env.BAMBU_PRINTER_HOST || process.env.PRINTER_HOST || "").trim());
+const CONFIGURED_BAMBU_SERIAL = Boolean((process.env.BAMBU_PRINTER_SERIAL || process.env.BAMBU_SERIAL || "").trim());
 const DEFAULT_HOST = process.env.BAMBU_PRINTER_HOST || process.env.PRINTER_HOST || "localhost";
 const DEFAULT_BAMBU_SERIAL = process.env.BAMBU_PRINTER_SERIAL || process.env.BAMBU_SERIAL || "";
 const DEFAULT_BAMBU_TOKEN =
@@ -1812,6 +1825,7 @@ class BambuPrinterMCPServer {
   private httpRuntime?: { transport: StreamableHTTPServerTransport; httpServer: HttpServer };
   private shuttingDown = false;
   private readonly confirmationTimeoutMs = parseConfirmationTimeout(process.env.BAMBU_CONFIRMATION_TIMEOUT_MS);
+  private elicitedGuidanceContext?: { key: string; ctx: PrinterGuidanceContext };
 
   constructor() {
     this.runtimeConfig = readRuntimeConfig();
@@ -2990,25 +3004,130 @@ class BambuPrinterMCPServer {
     };
   }
 
+  private printerGuidanceContext(): PrinterGuidanceContext {
+    const slicerType = normalizeSlicerType(DEFAULT_SLICER_TYPE);
+    if (DEFAULT_BAMBU_MODEL) {
+      return { printerType: "bambu", bambuModel: DEFAULT_BAMBU_MODEL, slicerType };
+    }
+    if (this.elicitedGuidanceContext) {
+      return this.elicitedGuidanceContext.ctx;
+    }
+    const envPrinters = parseConfiguredPrintersEnv(process.env.BAMBU_PRINTERS, process.env.PRINTERS);
+    if (envPrinters.length === 1) {
+      return printerChoiceToContext(envPrinters[0], slicerType);
+    }
+    return { printerType: "bambu", bambuModel: undefined, slicerType };
+  }
+
+  private async resolveDesignGuidanceContext(args: Record<string, unknown>): Promise<PrinterGuidanceContext> {
+    const { bambuModel, availablePrinters } = validateDesignGuidanceArgs(args);
+    const slicerType = normalizeSlicerType(DEFAULT_SLICER_TYPE);
+    if (bambuModel) {
+      return { printerType: "bambu", bambuModel, slicerType };
+    }
+    const envPrinters = parseConfiguredPrintersEnv(process.env.BAMBU_PRINTERS, process.env.PRINTERS);
+    const printers = availablePrinters !== undefined ? availablePrinters : envPrinters;
+    if (printers.length === 1) {
+      return printerChoiceToContext(printers[0], slicerType);
+    }
+    if (printers.length > 1) {
+      const { message, options, cacheKey } = buildMultiPrinterElicitation(printers);
+      if (this.elicitedGuidanceContext?.key === cacheKey) {
+        return this.elicitedGuidanceContext.ctx;
+      }
+      if (!this.server.getClientCapabilities()?.elicitation) {
+        return {};
+      }
+      try {
+        const response = await this.server.elicitInput({
+          mode: "form" as const,
+          message,
+          requestedSchema: {
+            type: "object",
+            properties: {
+              printer: {
+                type: "string",
+                title: "Printer",
+                description: "Which connected printer are you designing for?",
+                oneOf: options.map(({ const: value, title }) => ({ const: value, title })),
+              },
+            },
+            required: ["printer"],
+          },
+        }, { timeout: this.confirmationTimeoutMs });
+        if (response.action === "accept" && typeof response.content?.printer === "string") {
+          const matched = options.find(opt => opt.const === response.content?.printer);
+          if (matched) {
+            const ctx = printerChoiceToContext(matched.printer, slicerType);
+            this.elicitedGuidanceContext = { key: cacheKey, ctx };
+            return ctx;
+          }
+        }
+      } catch {
+        // Fall back gracefully to neutral guidance when elicitation is unsupported, declines, or times out.
+      }
+      return {};
+    }
+    const hasConfiguredSinglePrinter = Boolean(DEFAULT_BAMBU_MODEL || CONFIGURED_BAMBU_HOST || CONFIGURED_BAMBU_SERIAL);
+    if (availablePrinters === undefined && hasConfiguredSinglePrinter) {
+      return this.printerGuidanceContext();
+    }
+    const cacheKey = "zero-printers";
+    if (this.elicitedGuidanceContext?.key === cacheKey) {
+      return this.elicitedGuidanceContext.ctx;
+    }
+    if (!this.server.getClientCapabilities()?.elicitation) {
+      return {};
+    }
+    try {
+      const { message, options } = buildZeroPrinterElicitation("bambu");
+      const response = await this.server.elicitInput({
+        mode: "form" as const,
+        message,
+        requestedSchema: {
+          type: "object",
+          properties: {
+            printer: {
+              type: "string",
+              title: "Printer Model",
+              description: "Which Bambu Lab printer model are you designing for?",
+              oneOf: options,
+            },
+          },
+          required: ["printer"],
+        },
+      }, { timeout: this.confirmationTimeoutMs });
+      if (response.action === "accept" && typeof response.content?.printer === "string") {
+        const ctx = resolveZeroPrinterChoice(response.content.printer, slicerType);
+        this.elicitedGuidanceContext = { key: cacheKey, ctx };
+        return ctx;
+      }
+    } catch {
+      // Fall back gracefully to neutral guidance when elicitation is unsupported, declines, or times out.
+    }
+    return {};
+  }
+
   /** The FDM design guidance as MCP prompts: the client decides when to attach each one. */
   setupPromptHandlers() {
     this.server.setRequestHandler(ListPromptsRequestSchema, async () => ({
       prompts: [...DESIGN_PROMPTS.filter(p => CAD_ENABLED || p.name !== "cad_design"), FDM_SLICING_PROMPT].map(({ name, title, description }) => ({ name, title, description })),
     }));
     this.server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+      const ctx = this.printerGuidanceContext();
       if (request.params.name === FDM_SLICING_PROMPT.name) {
         // The slicer slice_stl uses by default, and what it applies there (as counterpart_printer_info reports it).
         const slicerType = normalizeSlicerType(DEFAULT_SLICER_TYPE);
         return {
           description: FDM_SLICING_PROMPT.description,
-          messages: [{ role: "user" as const, content: { type: "text" as const, text: slicingGuidance(slicerType, bambuSliceCapabilities(slicerType)) } }],
+          messages: [{ role: "user" as const, content: { type: "text" as const, text: slicingGuidance(slicerType, bambuSliceCapabilities(slicerType), ctx) } }],
         };
       }
       const prompt = DESIGN_PROMPTS.find(item => item.name === request.params.name && (CAD_ENABLED || item.name !== "cad_design"));
       if (!prompt) throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: ${request.params.name}`);
       return {
         description: prompt.description,
-        messages: [{ role: "user" as const, content: { type: "text" as const, text: prompt.text } }],
+        messages: [{ role: "user" as const, content: { type: "text" as const, text: designPromptText(prompt.name, ctx) ?? prompt.text } }],
       };
     });
   }
@@ -6060,9 +6179,11 @@ class BambuPrinterMCPServer {
             result = await partMeshes(args ?? {});
             break;
 
-          case "design_guidance":
-            result = designGuidance(args ?? {});
+          case "design_guidance": {
+            const guidanceCtx = await this.resolveDesignGuidanceContext(args ?? {});
+            result = designGuidance(args ?? {}, guidanceCtx);
             break;
+          }
 
           case "cad_examples":
             result = cadExamplesTool(args ?? {});

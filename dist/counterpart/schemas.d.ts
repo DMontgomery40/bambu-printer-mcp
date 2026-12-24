@@ -166,7 +166,7 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
             properties: {
                 kind: {
                     type: string;
-                    enum: ("bambu" | "octoprint" | "klipper" | "prusa" | "duet" | "repetier" | "creality")[];
+                    enum: ("prusa" | "klipper" | "octoprint" | "duet" | "repetier" | "creality" | "bambu")[];
                 };
                 model: {
                     type: string;
