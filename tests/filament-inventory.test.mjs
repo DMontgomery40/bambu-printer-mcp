@@ -580,10 +580,10 @@ const WHITE = {index: 2, name: "Letters", colour: "#FFFFFF", material: "PLA"};
 const YELLOW = {index: 3, name: "Dial", colour: "#FEC600", material: "PLA"};
 
 /** Nine loaded docks behind the real server. Every reply is checked against the schema tools/list publishes. */
-async function nineDockServer(t, {docks, stat = 4, extraFiles, change = status => status, bambuModel = "h3c"} = {}) {
+async function nineDockServer(t, {docks, stat = 4, extraFiles, change = status => status, bambuModel = "h3c", rackRules = true} = {}) {
   const {nineDocks} = await import("./support/h3c.mjs");
   const tool = "counterpart_propose_filaments", profile = "Bambu PLA Basic @BBL H3C";
-  const {client, report} = await inventoryFixture(t, {binary: "bin/studio", profiles: "profiles", override: true, rackRules: true,
+  const {client, report} = await inventoryFixture(t, {binary: "bin/studio", profiles: "profiles", override: true, rackRules,
     bambuModel, status: change(nineDocks(docks, stat)), tool, args: {filaments: []},
     extraFiles: extraFiles ?? {[profile + ".json"]: {name: profile, filament_id: "GFA00",
       compatible_printers: ["Bambu Lab H3C 0.4 nozzle"], filament_extruder_variant: ["Direct Drive Standard"]}}});
@@ -746,6 +746,24 @@ test("a profile slice_stl would refuse for its filament diameter is never offere
   // The other way round: a Standard hotend can't print 2.85 mm filament.
   const {propose} = await nineDockServer(t, {docks: [], extraFiles: Object.fromEntries([custom("GFA00", "Standard", ["2.85"])])});
   assert.deepEqual((await propose({...ask, single: {}})).trays, []);
+});
+
+test("uniform H3C slicing never offers a 2.85 mm profile on the Standard path, even without rack rules", async t => {
+  const wrong = {name: "PLA Basic", filament_id: "GFA00", filament_diameter: ["2.85"],
+    compatible_printers: ["Bambu Lab H3C 0.4 nozzle"], filament_extruder_variant: ["Direct Drive Standard"]};
+  for (const rackRules of [false,true]) {
+    const {propose} = await nineDockServer(t, {docks:[], rackRules, extraFiles: {"wide.json":wrong}});
+    for (const request of [{}, {per_filament_nozzles:false}, {per_filament_nozzles:true}]) {
+      assert.deepEqual(offered(await propose({...request, single:{}})), []);
+      assert.deepEqual(offered(await propose({...request, filaments:[BLACK]})), []);
+    }
+    assert.ok(offered(await propose({sliced:true,filaments:[BLACK]})).includes(28), "a sliced file needs no local preset");
+  }
+  const good = {name:"PLA alternative", filament_id:"GFA00", compatible_printers:wrong.compatible_printers, filament_diameter:["1.75"]};
+  const {propose} = await nineDockServer(t,{docks:[], extraFiles:{"wide.json":wrong, "usable.json":good}});
+  const single = await propose({single:{}});
+  assert.equal(single.trays.length,9);
+  assert.ok(single.trays.every(tray => tray.profile.endsWith("usable.json")));
 });
 
 test("five H3C docks with a genuine fault each stay unavailable for their own reason", async t => {

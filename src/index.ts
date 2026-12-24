@@ -747,7 +747,7 @@ function resolveFilamentProfileCandidates(
   trayInfoIdx: string,
   bambuModel?: string,
   nozzleDiameter?: string,
-  requiredFlow?: StudioFlow
+  h3c?: {flow: StudioFlow; perFilament: boolean}
 ): {
   baseName: string | null;
   paths: string[];
@@ -771,6 +771,17 @@ function resolveFilamentProfileCandidates(
 
   const resolvedPaths: string[] = [];
   let resolution: "exact-model-nozzle" | "model" | "generic" | "unresolved" = "unresolved";
+  // Both uniform and per-filament slicing check the stock diameter after resolving includes.
+  // Only the latter asks Studio to select a Direct Drive variant for each spool.
+  const printable = (entry: FilamentProfileEntry) => {
+    if (!h3c) return true;
+    try {
+      const flat = flattenByName(entry.name, index.byName);
+      assertH3cFilamentPath([flat], [h3c.flow]);
+      return !h3c.perFilament || (targetPreset && Array.isArray(flat.compatible_printers) && flat.compatible_printers.includes(targetPreset) &&
+        Array.isArray(flat.filament_extruder_variant) && flat.filament_extruder_variant.includes("Direct Drive " + h3c.flow));
+    } catch { return false; }
+  };
 
   // Prefer instantiable profiles with the same effective filament_id whose
   // compatible_printers explicitly includes the requested Bambu printer (+ nozzle).
@@ -780,19 +791,8 @@ function resolveFilamentProfileCandidates(
   if (printerName) {
     const matchingEntries = (index.entriesByFilamentId.get(normalizedId) ?? []).filter((entry) => {
       if (!entry.instantiable) return false;
-      if (requiredFlow && targetPreset) {
-        // Studio's H3C profiles commonly supply the flow variants via include.
-        // Resolve the same chain as the slicer before offering a dock.
-        if (!entry.compatiblePrinters.includes(targetPreset)) return false;
-        try {
-          const flat = flattenByName(entry.name, index.byName);
-          assertH3cFilamentPath([flat], [requiredFlow]);
-          return Array.isArray(flat.compatible_printers) && flat.compatible_printers.includes(targetPreset) &&
-            Array.isArray(flat.filament_extruder_variant) && flat.filament_extruder_variant.includes("Direct Drive " + requiredFlow);
-        } catch { return false; }
-      }
-      if (targetPreset) return entry.compatiblePrinters.includes(targetPreset);
-      return modelPresetPattern ? entry.compatiblePrinters.some((cp) => modelPresetPattern.test(cp)) : false;
+      if (targetPreset) return entry.compatiblePrinters.includes(targetPreset) && printable(entry);
+      return modelPresetPattern && entry.compatiblePrinters.some((cp) => modelPresetPattern.test(cp)) && printable(entry);
     });
 
     if (matchingEntries.length > 0) {
@@ -808,7 +808,7 @@ function resolveFilamentProfileCandidates(
   }
 
   // A filename alone cannot establish flow compatibility.
-  if (requiredFlow) return {baseName, paths:[], resolution:"unresolved"};
+  if (h3c?.perFilament) return {baseName, paths:[], resolution:"unresolved"};
   const candidateNames: string[] = [];
 
   if (modelCode && normalizedNozzle) {
@@ -827,6 +827,7 @@ function resolveFilamentProfileCandidates(
     if (!candidateEntry || resolvedPaths.includes(candidateEntry.filePath)) continue;
     if (!candidateEntry.instantiable || !byId.includes(candidateEntry)) continue;
     if (normalizedModel && candidateEntry.compatiblePrinters.length) continue;
+    if (!printable(candidateEntry)) continue;
     resolvedPaths.push(candidateEntry.filePath);
     if (resolution === "unresolved") {
       if (candidateIndex === 0 && modelCode && normalizedNozzle) {
@@ -2652,7 +2653,7 @@ class BambuPrinterMCPServer {
             tray.nozzleIssue = `Cannot verify a supported H3C nozzle for ${tray.label}. Check its size and flow.`;
             continue;
           }
-          const profile = resolveFilamentProfileCandidates(profiles, tray.tray_info_idx ?? "", model, String(nozzle.diameter), studioFlow(nozzle));
+          const profile = resolveFilamentProfileCandidates(profiles, tray.tray_info_idx ?? "", model, String(nozzle.diameter), {flow: studioFlow(nozzle), perFilament: true});
           tray.nozzle = nozzle;
           tray.label = `${tray.label} · ${nozzle.diameter} mm ${studioFlow(nozzle)}`;
           tray.resolved_profile_path = profile.resolution === "exact-model-nozzle" ? profile.paths[0] : null;
@@ -2661,6 +2662,8 @@ class BambuPrinterMCPServer {
               ? "It needs one for 2.85 mm filament." : "Choose another dock."}`;
           continue;
         }
+        const uniform = resolveFilamentProfileCandidates(profiles, tray.tray_info_idx ?? "", model, nozzleDiameter, {flow, perFilament: false});
+        tray.resolved_profile_path = uniform.paths[0] ?? null;
         if (Number.isFinite(diameter) && Math.abs(tool.diameterMm - diameter) > 0.0001)
           tray.nozzleIssue = `${tray.label} has a ${tool.diameterMm} mm nozzle. This profile needs ${diameter} mm. Choose a matching dock or change the printer profile.`;
         else if (tool.flow !== expected)
