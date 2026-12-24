@@ -27,6 +27,8 @@ async function fixture(t, { storage = {}, options = {}, atDispatch, beforeTransf
     filament_type: ["PLA", "PLA"], filament_ids: ["GFA16", "GFL99"], filament_colour: ["#995F11", "#F0F1F280"],
     ...(external !== undefined ? { filament_type: ["PLA", "TPU"], filament_ids: ["GFA16", "GFU06"], filament_diameter: ["1.75", "2.85"] } : {}),
   }));
+  // Compare byte-identical jobs even when the two transfers cross a ZIP timestamp boundary.
+  zip.forEach((_, entry) => { entry.date = new Date("2020-01-01T00:00:00Z"); });
   const bytes = await zip.generateAsync({ type: "nodebuffer" });
   await fs.writeFile(filePath, bytes);
 
