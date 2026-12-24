@@ -231,16 +231,18 @@ export function proposeFilaments(input) {
         else if (row.verdict === "closest") {
             // The colour may be loaded but not chosen: on another feed (one print feeds from one source), in another
             // material, unavailable, or on a spool another colour of this model already prints from. Say which, never "isn't loaded".
-            const words = colourWords(filament.colour);
             const loaded = menu.find(item => item.slot !== tray.slot && colourDistance(item.colour, filament.colour) <= SAME_COLOUR);
             const blocked = unavailable.find(item => item.colour && colourDistance(item.colour, filament.colour) <= SAME_COLOUR);
             const wanted = materialOf(filament.material);
+            // A colour near the requested one may be on a different product. Describe the spool itself.
+            const alternate = loaded ?? blocked;
+            const words = alternate ? alternate.name || alternate.material || alternate.colour : colourWords(filament.colour);
             row.note = !loaded && blocked ? `${words} is loaded on ${blocked.label}, but that spool can’t be used now. Closest available: ${describe(tray)}.`
                 : !loaded ? `${words} isn’t loaded. Closest loaded: ${describe(tray)}.`
                     : rack ? `${words} is loaded on ${loaded.label}, but this sliced plate can’t print this part from there. Closest that fits: ${describe(tray)}.`
                         : mixedFeeds && !suitsExternal(filament, loaded) ? `${words} is loaded on ${loaded.label} in 2.85 mm ${loaded.material}. Closest here: ${describe(tray)}.`
                             : !mixedFeeds && loaded.feed !== tray.feed ? `${words} is loaded on ${loaded.label}, but one print feeds from one source. Closest here: ${describe(tray)}.`
-                                : wanted && materialOf(loaded.material) !== wanted ? `${words} is loaded on ${loaded.label} in ${loaded.material}, not ${filament.material}. Closest in ${filament.material}: ${describe(tray)}.`
+                                : wanted && materialOf(loaded.material) !== wanted ? `${loaded.label} holds ${words}. This part needs ${filament.material}. The closest match is ${describe(tray)}.`
                                     : `${words} is on ${loaded.label}, which another colour of this model already prints from. Closest other spool: ${describe(tray)}.`;
         }
         if (match.materialMismatch)

@@ -229,6 +229,23 @@ test("filament inventory remains available when the profile directory cannot be 
   assert.equal(inventory.recommended, null);
 });
 
+test("an RFID reread keeps the tray visible without recommending the previous spool", async t => {
+  const ams={tray_now:"0", tray_reading_bits:"1", tray_exist_bits:"1", ams:[{id:"0",tray:[
+    {id:"0", state:11, tray_info_idx:"GFL99", tray_type:"PLA", tray_color:"000000FF", tag_uid:"0123456789AB"}
+  ]}]};
+  const opts={binary:"Bambu Studio/bambu-studio.exe",profiles:"Bambu Studio/resources/profiles",
+    status:{connected:true,model:"P2S",status:"IDLE",ams,raw:{ams}}};
+  const {inventory}=await inventoryFixture(t,opts);
+  assert.equal(inventory.recommended,null);
+  assert.equal(inventory.trays[0].loaded,false);
+  assert.equal(inventory.trays[0].tray_color,null);
+  const {inventory:proposal}=await inventoryFixture(t,{...opts,tool:"counterpart_propose_filaments",args:{filaments:[],single:{slot:0}}});
+  assert.deepEqual(proposal.trays,[]);
+  assert.equal(proposal.unavailable?.[0]?.label, "A1");
+  assert.equal(proposal.unavailable[0].colour,undefined);
+  assert.equal(proposal.unavailable[0].name,undefined);
+});
+
 test("counterpart_propose_filaments reads the live AMS once: Studio's colour names, tray labels, and an AMS-HT as print_3mf numbers it", async t => {
   const status = { connected: true, model: "P2S", status: "IDLE", ams: { ams: [
     { id: "0", tray: [{ id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "000000FF" }, { id: "1", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tag_uid: "0123456789AD", tray_color: "FEC600FF" }] },

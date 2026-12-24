@@ -5,7 +5,7 @@ import { h3cFeeds } from "./h3c.js";
 import type { FilamentNozzle } from "../h3c-nozzles.js";
 import type { ProjectFilament } from "../ams-mapping.js";
 import { checkExpectedSpool, type ExpectedSpool } from "./expected-spools.js";
-import { trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
+import { trayIdNumber, trayPresent, trayReading } from "../counterpart/tray-presence.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import type { BambuClient } from "bambu-node";
 import { isDualNozzleModel, normalizeMaterial, normalizeModel } from "./limits.js";
@@ -475,6 +475,8 @@ function mappedTray(raw: Record<string,any>, index: number): Record<string,any> 
     if (present === undefined) throw new Error("AMS slot presence report is malformed.");
     if (!present) throw new Error(`AMS mapped slot ${index} is reported empty.`);
   }
+  if (raw.ams?.tray_reading_bits !== undefined && trayReading(raw.ams, unit, slot, false))
+    throw new Error(`The printer is still reading AMS slot ${index}. Refresh its filament before printing.`);
   return tray;
 }
 

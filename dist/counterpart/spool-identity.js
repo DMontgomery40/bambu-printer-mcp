@@ -75,6 +75,12 @@ export function bambuTrayLabel(amsId, trayId) {
 export function spoolName(product, colourName) {
     return (colourName ? colourName + " " + product : product).trim().slice(0, 128);
 }
+/** A tray being read can still carry every detail of the old spool, including its profile. */
+export function inventorySpool(tray, { ams, unit, local, external }) {
+    if (external || !trayReading(ams, unit, local, hasSpoolTag(tray)))
+        return tray;
+    return undefined;
+}
 /** Report only the identity associated with this physical spool. Never resolve a manual spool by colour. */
 export function spoolIdentity(tray, observation, names) {
     const { serial, ams, unit, local, slot, external } = observation;

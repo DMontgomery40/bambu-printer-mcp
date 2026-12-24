@@ -18,6 +18,9 @@ export function activeSpool(raw, model, serial, names = NO_COLOUR_NAMES) {
     const ams = raw.ams, rack = usesAms3h(raw, model);
     const dual = normalizeModel(model) ? isDualNozzleModel(model) : (Array.isArray(raw.device?.extruder?.info) && raw.device.extruder.info.length > 1);
     const active = activeExtruder(raw), snow = unsigned32(active?.snow);
+    // A V2 update can contain only the parked extruder. The old tray_now may refer to its spool.
+    if ((dual || rack) && raw.device?.extruder !== undefined && !active)
+        return;
     if (active && (snow === undefined || snow === 0xffff))
         return;
     let unit, local, slot, external;

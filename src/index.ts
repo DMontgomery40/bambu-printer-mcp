@@ -102,7 +102,7 @@ import { trayIdNumber, trayPresent } from "./counterpart/tray-presence.js";
 import type { IncompleteSpool } from "./counterpart/unavailable-spools.js";
 import { inspectSlicedPlate, readSlicedProject, slicedNozzle, type RackTool } from "./counterpart/sliced-plate.js";
 import { PROPOSE_FILAMENTS_INPUT_PROPERTIES, PROPOSE_FILAMENTS_OUTPUT_SCHEMA, bambuTrayLabel, loadColourNames, proposeFilaments, type ColourNames, type ProposalTray } from "./counterpart/filaments.js";
-import { spoolIdentity } from "./counterpart/spool-identity.js";
+import { inventorySpool, spoolIdentity } from "./counterpart/spool-identity.js";
 import { DESIGN_PROMPTS, FDM_CAPABILITY_GUIDANCE, FDM_CAPABILITY_RESOURCE, FDM_CAPABILITY_URI, FDM_FIT_GUIDANCE, FDM_FIT_RESOURCE, FDM_FIT_URI, FDM_SLICING_PROMPT, SERVER_INSTRUCTIONS, slicingGuidance } from "./design-guidance.js";
 import { bambuProgress, offlineProgress } from "./counterpart/progress.js";
 import { makeCounterpart3mf } from "./counterpart/make-3mf.js";
@@ -862,6 +862,9 @@ function trayEntry(
   bambuModel?: string,
   nozzleDiameter?: string
 ): PrinterFilamentInventory["trays"][number] {
+  const observation = {serial:ids.serial, ams:ids.ams, unit:ids.amsId, local:ids.trayId, slot:ids.slot, external:ids.external};
+  const identity = spoolIdentity(tray, observation, profiles.names);
+  tray = inventorySpool(tray, observation);
   const trayInfoIdx = typeof tray?.tray_info_idx === "string" ? tray.tray_info_idx : null;
   const profileResolution = trayInfoIdx
     ? resolveFilamentProfileCandidates(profiles, trayInfoIdx, bambuModel, nozzleDiameter)
@@ -872,7 +875,6 @@ function trayEntry(
     profileResolution.resolution === "generic" ? "low" :
     "none";
   const trayType = typeof tray?.tray_type === "string" ? tray.tray_type : null;
-  const identity = spoolIdentity(tray, {serial:ids.serial, ams:ids.ams, unit:ids.amsId, local:ids.trayId, slot:ids.slot, external:ids.external}, profiles.names);
   const traySubBrands = typeof tray?.tray_sub_brands === "string" ? tray.tray_sub_brands : null;
   const trayColor = typeof tray?.tray_color === "string" ? tray.tray_color : null;
   const displayParts = [

@@ -3,7 +3,7 @@ import { studioDownloadedText } from "../studio-hms-text.js";
 import { h3cManualFeedRefusal } from "../ams-rack.js";
 import { h3cFeeds } from "./h3c.js";
 import { checkExpectedSpool } from "./expected-spools.js";
-import { trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
+import { trayIdNumber, trayPresent, trayReading } from "../counterpart/tray-presence.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import { isDualNozzleModel, normalizeMaterial, normalizeModel } from "./limits.js";
 import { assertNotStatusOnly, statusOnlyModel, statusOnlyModelFromSerial } from "./status-only-models.js";
@@ -466,6 +466,8 @@ function mappedTray(raw, index) {
         if (!present)
             throw new Error(`AMS mapped slot ${index} is reported empty.`);
     }
+    if (raw.ams?.tray_reading_bits !== undefined && trayReading(raw.ams, unit, slot, false))
+        throw new Error(`The printer is still reading AMS slot ${index}. Refresh its filament before printing.`);
     return tray;
 }
 /** Verifies reported configuration, not a physical nozzle/spool inspection. */
