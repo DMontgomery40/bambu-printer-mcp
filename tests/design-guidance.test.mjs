@@ -31,6 +31,7 @@ import {
   resolvePrinterProfile,
   buildMultiPrinterElicitation,
   resolveZeroPrinterChoice,
+  printerChoiceToContext,
 } from "../dist/design-guidance.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -710,4 +711,76 @@ test("cache isolation, conflicting env precedence, serial-only identity, concurr
   await new Promise(resolve => setTimeout(resolve, 300));
   const afterCancel = await cancelClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor" } });
   assert.equal(afterCancel.structuredContent.printer_profile.bambuModel, "p1s", "cancelled elicitation must not poison cache");
+});
+
+test("polish regressions: Prusa normalization, title suffix preservation, H3C/dual-nozzle slicing notes, shared-waiter abort, and bounded cache", async t => {
+  // Item 3: explicit type is never overridden by name; bare 'mini' and 'PrusaSlicer' never misclassify as Prusa.
+  assert.deepEqual(printerChoiceToContext({ name: "PrusaSlicer", type: "bambu" }), { printerType: "bambu" });
+  assert.equal(resolvePrinterProfile(printerChoiceToContext({ name: "Monoprice Select Mini", model: "Select Mini" })).family, "unknown");
+  assert.equal(resolvePrinterProfile(printerChoiceToContext({ name: "PrusaSlicer" })).family, "unknown");
+  assert.equal(resolvePrinterProfile(printerChoiceToContext({ name: "Bench", model: "Prusa MK4S" })).family, "prusa");
+  assert.equal(resolvePrinterProfile(printerChoiceToContext({ name: "Bench", model: "CORE One" })).family, "prusa");
+  assert.equal(resolvePrinterProfile(printerChoiceToContext({ name: "Bench", model: "Prusa Mini+" })).family, "prusa");
+
+  // Item 8: long identical names truncate only the prefix, preserving distinguishing (a1mini) / (h3c) suffixes within 80 chars.
+  const longName = "Workshop Enclosure Printer Bay Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa";
+  const titled = buildMultiPrinterElicitation([
+    { name: longName, model: "a1mini", type: "bambu" },
+    { name: longName, model: "h3c", type: "bambu" },
+  ]);
+  assert.ok(titled.options[0].title.length <= 80 && titled.options[0].title.endsWith(" (a1mini)"));
+  assert.ok(titled.options[1].title.length <= 80 && titled.options[1].title.endsWith(" (h3c)"));
+  assert.notEqual(titled.options[0].title, titled.options[1].title);
+
+  // Item 5 & 6: H3C uses tray/feed capacity wording; dual-nozzle notes two external spools without AMS report unknown feed capacity.
+  const h3cSlice = slicingGuidance("bambustudio", { supports: true, orient: true }, { printerType: "bambu", bambuModel: "h3c" });
+  assert.match(h3cSlice, /tray\/feed capacity/i);
+  const h2dSlice = slicingGuidance("bambustudio", { supports: true, orient: true }, { printerType: "bambu", bambuModel: "h2d" });
+  assert.match(h2dSlice, /two external spools.*without an AMS.*unknown/i);
+  assert.match(h2dSlice, /nozzle-assignment note/i);
+
+  // Item 4: when caller A cancels a shared in-flight elicitation while caller B is still waiting, caller B still succeeds and caches.
+  let sharedElicits = 0;
+  const sharedClient = await server(t, { ...CLEAN_PRINTER_ENV }, {
+    elicitation: async () => {
+      sharedElicits += 1;
+      await new Promise(resolve => setTimeout(resolve, 180));
+      return { action: "accept", content: { printer: "h2d" } };
+    },
+  });
+  const acA = new AbortController();
+  setTimeout(() => acA.abort(), 40);
+  const pA = sharedClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor" } }, undefined, { signal: acA.signal });
+  const pB = sharedClient.callTool({ name: "design_guidance", arguments: { name: "fdm_flexures" } });
+  const [resA, resB] = await Promise.allSettled([pA, pB]);
+  assert.equal(resA.status, "rejected", "cancelled waiter A rejects cleanly");
+  assert.equal(resB.status, "fulfilled", "remaining waiter B still receives selection");
+  assert.equal(resB.value.structuredContent.printer_profile.bambuModel, "h2d");
+  assert.equal(sharedElicits, 1);
+  // Subsequent call hits the cached selection with 0 additional elicitations.
+  const afterShared = await sharedClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor" } });
+  assert.equal(afterShared.structuredContent.printer_profile.bambuModel, "h2d");
+  assert.equal(sharedElicits, 1);
+
+  // Item 7: cache is capped at 64 entries (oldest evicted) and declined requests do not cache.
+  let capElicits = 0;
+  const capClient = await server(t, { BAMBU_MODEL: "p1s" }, {
+    elicitation: async () => {
+      capElicits += 1;
+      return { action: "accept", content: { printer: "opt_0" } };
+    },
+  });
+  const pair = (i) => [
+    { id: `a-${i}`, name: `Alpha ${i}`, model: "h2d", type: "bambu" },
+    { id: `b-${i}`, name: `Beta ${i}`, model: "p1s", type: "bambu" },
+  ];
+  for (let i = 0; i < 65; i += 1) {
+    await capClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor", available_printers: pair(i) } });
+  }
+  assert.equal(capElicits, 65);
+  // Entry 64 is still cached; entry 0 was evicted so re-querying entry 0 re-elicits.
+  await capClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor", available_printers: pair(64) } });
+  assert.equal(capElicits, 65);
+  await capClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor", available_printers: pair(0) } });
+  assert.equal(capElicits, 66);
 });

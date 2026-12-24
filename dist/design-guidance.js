@@ -42,6 +42,30 @@ function sanitizeElicitationTitle(value) {
         return cleaned;
     return `${cleaned.slice(0, MAX_ELICITATION_TITLE_LENGTH - 1).trimEnd()}…`;
 }
+function formatElicitationTitleWithSuffix(name, suffix) {
+    const cleanName = name.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+    const cleanSuffix = suffix ? suffix.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim() : "";
+    if (!cleanSuffix)
+        return sanitizeElicitationTitle(cleanName);
+    const suffixText = ` (${cleanSuffix})`;
+    if (cleanName.length + suffixText.length <= MAX_ELICITATION_TITLE_LENGTH) {
+        return `${cleanName}${suffixText}`;
+    }
+    const maxNameLen = MAX_ELICITATION_TITLE_LENGTH - suffixText.length;
+    if (maxNameLen <= 1) {
+        return sanitizeElicitationTitle(suffixText.trim());
+    }
+    return `${cleanName.slice(0, maxNameLen - 1).trimEnd()}…${suffixText}`;
+}
+function isExplicitPrusaModel(value) {
+    const cleaned = value.replace(/\bprusa\s*slicer\b/gi, "").trim();
+    if (!cleaned)
+        return false;
+    return (/\bprusa\b/i.test(cleaned) ||
+        /\bmk[234](?:s|s\+)?\b/i.test(cleaned) ||
+        /\bcore\s*one\b/i.test(cleaned) ||
+        /\bprusa\s*(?:mini|xl)\b/i.test(cleaned));
+}
 function normalizeBambuModelKey(value) {
     if (typeof value !== "string" || CONTROL_CHARS_RE.test(value))
         return undefined;
@@ -727,60 +751,66 @@ export function parseConfiguredPrintersEnv(...rawValues) {
 export function printerChoiceToContext(choice, defaultSlicerType) {
     const allowedType = normalizeAllowedPrinterType(choice.type);
     const rawModel = typeof choice.model === "string" && !CONTROL_CHARS_RE.test(choice.model) ? choice.model.trim() : undefined;
-    if (allowedType && allowedType.canonical !== "bambu") {
-        return { printerType: allowedType.canonical, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
+    if (allowedType) {
+        if (allowedType.canonical !== "bambu") {
+            return { printerType: allowedType.canonical, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
+        }
+        const bambuModel = normalizeBambuModelKey(rawModel) ?? normalizeBambuModelKey(choice.name);
+        return {
+            printerType: "bambu",
+            ...(bambuModel ? { bambuModel } : {}),
+            ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}),
+        };
     }
     if (rawModel) {
         const normalizedBambu = normalizeBambuModelKey(rawModel);
         if (normalizedBambu) {
             return { printerType: "bambu", bambuModel: normalizedBambu, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
         }
-        const lowerModel = rawModel.toLowerCase();
-        if (lowerModel.includes("prusa") || /\b(mk[34]|core\s*one|xl|mini\+?)\b/.test(lowerModel)) {
+        if (isExplicitPrusaModel(rawModel)) {
             return { printerType: "prusa", ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
         }
-        if (allowedType?.canonical === "bambu") {
-            return { printerType: "bambu", ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
-        }
     }
-    const lowerName = choice.name.toLowerCase();
     const modelFromName = normalizeBambuModelKey(choice.name);
     if (modelFromName) {
         return { printerType: "bambu", bambuModel: modelFromName, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
     }
-    for (const [token, mapped] of [
-        ["prusa", "prusa"],
-        ["klipper", "klipper"],
-        ["moonraker", "klipper"],
-        ["octoprint", "octoprint"],
-        ["duet", "duet"],
-        ["repetier", "repetier"],
-        ["flashforge", "flashforge"],
-        ["creality", "creality"],
+    const cleanedName = choice.name.replace(/\bprusa\s*slicer\b/gi, "").trim();
+    if (isExplicitPrusaModel(cleanedName)) {
+        return { printerType: "prusa", ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
+    }
+    for (const [pattern, mapped] of [
+        [/\bklipper\b/i, "klipper"],
+        [/\bmoonraker\b/i, "klipper"],
+        [/\boctoprint\b/i, "octoprint"],
+        [/\bduet\b/i, "duet"],
+        [/\brepetier\b/i, "repetier"],
+        [/\bflashforge\b/i, "flashforge"],
+        [/\bcreality\b/i, "creality"],
     ]) {
-        if (lowerName.includes(token)) {
+        if (pattern.test(cleanedName)) {
             return { printerType: mapped, ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}) };
         }
     }
     return {
-        ...(allowedType ? { printerType: allowedType.canonical } : {}),
         ...(defaultSlicerType ? { slicerType: defaultSlicerType } : {}),
     };
 }
 export function buildMultiPrinterElicitation(printers) {
     const options = printers.map((printer, index) => {
         const constValue = `opt_${index}`;
-        const safeName = sanitizeElicitationTitle(printer.name);
-        const nameCompact = safeName.toLowerCase().replace(/[\s_-]/g, "");
+        const cleanName = printer.name.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+        const nameCompact = cleanName.toLowerCase().replace(/[\s_-]/g, "");
         const modelCompact = printer.model?.toLowerCase().replace(/[\s_-]/g, "");
         const typeCompact = printer.type?.toLowerCase().replace(/[\s_-]/g, "");
-        let title = safeName;
+        let suffix;
         if (printer.model && modelCompact && !nameCompact.includes(modelCompact)) {
-            title = sanitizeElicitationTitle(`${safeName} (${printer.model})`);
+            suffix = printer.model;
         }
         else if (!printer.model && printer.type && typeCompact && !nameCompact.includes(typeCompact)) {
-            title = sanitizeElicitationTitle(`${safeName} (${printer.type})`);
+            suffix = printer.type;
         }
+        const title = formatElicitationTitleWithSuffix(cleanName, suffix);
         return { const: constValue, title, printer };
     });
     const canonical = printers
@@ -901,10 +931,10 @@ const SLICER_NAMES = {
 function slicingColoursLine(profile) {
     switch (profile.family) {
         case "h3c":
-            return `- Colours: a slice in more colours than the printer can feed (fewer loaded feeds than colours) is refused with needs-more-filaments, its filament_changes and a plain message; when the printer can't be asked it succeeds with filament_feed and a note. On an H3C (9-dock AMS-3H toolchanger, 330×320×325 mm, 65 °C heated chamber), 1.75 mm TPU feeds inside the 9-dock AMS-3H rack for direct multi-material and multi-shore printing across docks (TPU for AMS via the automatic inlet; softer 85A/90A/95A via the soft-TPU bypass on eligible docks, avoiding docks 2 and 4 without bypass and dock 6 for multi-material TPU), while only a TPU285 (HT**) hotend (e.g., dock 8, 8-Ext) is for 2.85 mm TPU from an external spool; AMS-3H trays and external TPU285 dock spools combine on one multi-material project (keep all materials in a multi-part .3mf). With the 5 translucent Bambu PLA Palette CMYKW spools, Bambu Studio 2.9.1+ ("Use official mixing kit") optically mixes 180+ colors across 5 PrintTools with minimal purge (PLA Palette only; vertical and curved walls mix best, while flat top surfaces primarily show the final top layer's color). One colour is the default only when the printer cannot feed the requested materials (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
+            return `- Colours: a slice in more colours than the printer's tray/feed capacity is refused with needs-more-filaments, its filament_changes and a plain message; when the printer can't be asked it succeeds with filament_feed and a note. On an H3C (9-dock AMS-3H toolchanger, 330×320×325 mm, 65 °C heated chamber), 1.75 mm TPU feeds inside the 9-dock AMS-3H rack for direct multi-material and multi-shore printing across docks (TPU for AMS via the automatic inlet; softer 85A/90A/95A via the soft-TPU bypass on eligible docks, avoiding docks 2 and 4 without bypass and dock 6 for multi-material TPU), while only a TPU285 (HT**) hotend (e.g., dock 8, 8-Ext) is for 2.85 mm TPU from an external spool; AMS-3H trays and external TPU285 dock spools combine on one multi-material project (keep all materials in a multi-part .3mf). With the 5 translucent Bambu PLA Palette CMYKW spools, Bambu Studio 2.9.1+ ("Use official mixing kit") optically mixes 180+ colors across 5 PrintTools with minimal purge (PLA Palette only; vertical and curved walls mix best, while flat top surfaces primarily show the final top layer's color). One colour is the default only when the printer cannot feed the requested materials (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
         case "bambu_dual": {
             const specs = bambuSpecs(profile.bambuModel);
-            return `- Colours: a slice in more colours than the printer can feed (no AMS, or fewer filaments than colours) is refused with needs-more-filaments, its filament_changes and a plain message; when the printer can't be asked it succeeds with filament_feed and a note. On ${profile.label} (dual physical nozzles, ${formatVolume(specs.volume)}, ${specs.chamber} °C heated chamber), pairing two materials across the right/main and left/deputy nozzles eliminates purge between those two materials, while AMS units feeding the same nozzle share that nozzle's melt path. One colour is the default only when the printer cannot feed the requested materials (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
+            return `- Colours: a slice in more colours than the printer's confirmed tray/feed capacity is refused with needs-more-filaments, its filament_changes and a plain message; when the printer can't be asked — or when running two external spools (one per physical nozzle) without an AMS — feed capacity is reported as unknown with filament_feed and a nozzle-assignment note rather than automatically refusing for a missing AMS. On ${profile.label} (dual physical nozzles, ${formatVolume(specs.volume)}, ${specs.chamber} °C heated chamber), pairing two materials across the right/main and left/deputy nozzles eliminates purge between those two materials, while AMS units feeding the same nozzle share that nozzle's melt path. One colour is the default only when the printer cannot feed the requested materials (fdm_multicolor); slice with manual_filament_changes: true only when the person will change filament by hand.`;
         }
         case "bambu_enclosed_single": {
             const specs = bambuSpecs(profile.bambuModel);

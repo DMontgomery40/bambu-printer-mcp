@@ -2519,53 +2519,117 @@ class BambuPrinterMCPServer {
         }
         return this.elicitedGuidanceCache.get(state.cacheKey) ?? {};
     }
+    setElicitedGuidanceCache(cacheKey, ctx) {
+        if (this.elicitedGuidanceCache.has(cacheKey)) {
+            this.elicitedGuidanceCache.delete(cacheKey);
+        }
+        else if (this.elicitedGuidanceCache.size >= BambuPrinterMCPServer.MAX_ELICITED_GUIDANCE_CACHE) {
+            const oldest = this.elicitedGuidanceCache.keys().next().value;
+            if (oldest !== undefined) {
+                this.elicitedGuidanceCache.delete(oldest);
+                if (!this.pendingGuidanceElicitations.has(oldest)) {
+                    this.guidanceCacheGenerations.delete(oldest);
+                }
+            }
+        }
+        this.elicitedGuidanceCache.set(cacheKey, ctx);
+    }
+    nextGuidanceGeneration(cacheKey) {
+        if (!this.guidanceCacheGenerations.has(cacheKey) && this.guidanceCacheGenerations.size >= BambuPrinterMCPServer.MAX_ELICITED_GUIDANCE_CACHE) {
+            for (const candidate of this.guidanceCacheGenerations.keys()) {
+                if (!this.pendingGuidanceElicitations.has(candidate)) {
+                    this.guidanceCacheGenerations.delete(candidate);
+                    this.elicitedGuidanceCache.delete(candidate);
+                    break;
+                }
+            }
+        }
+        const generation = (this.guidanceCacheGenerations.get(cacheKey) ?? 0) + 1;
+        this.guidanceCacheGenerations.set(cacheKey, generation);
+        return generation;
+    }
     async elicitAndCacheGuidance(cacheKey, run, signal) {
         if (signal?.aborted)
             return {};
         const cached = this.elicitedGuidanceCache.get(cacheKey);
         if (cached)
             return cached;
-        const existing = this.pendingGuidanceElicitations.get(cacheKey);
-        if (existing) {
-            if (!signal)
-                return (await existing) ?? {};
-            return await new Promise((resolve) => {
-                const onAbort = () => resolve({});
-                signal.addEventListener("abort", onAbort, { once: true });
-                existing.then((value) => {
-                    signal.removeEventListener("abort", onAbort);
-                    resolve(signal.aborted ? {} : (value ?? {}));
-                }, () => {
-                    signal.removeEventListener("abort", onAbort);
-                    resolve({});
-                });
-            });
-        }
-        if (!this.server.getClientCapabilities()?.elicitation) {
-            return {};
-        }
-        const generation = (this.guidanceCacheGenerations.get(cacheKey) ?? 0) + 1;
-        this.guidanceCacheGenerations.set(cacheKey, generation);
-        const promise = (async () => {
-            try {
-                const resolved = await run(signal);
-                if (!resolved || signal?.aborted || this.guidanceCacheGenerations.get(cacheKey) !== generation) {
+        let entry = this.pendingGuidanceElicitations.get(cacheKey);
+        if (!entry) {
+            if (!this.server.getClientCapabilities()?.elicitation) {
+                return {};
+            }
+            const controller = new AbortController();
+            const generation = this.nextGuidanceGeneration(cacheKey);
+            const cleanupUncachedGeneration = () => {
+                if (!this.elicitedGuidanceCache.has(cacheKey) && this.guidanceCacheGenerations.get(cacheKey) === generation) {
+                    this.guidanceCacheGenerations.delete(cacheKey);
+                }
+            };
+            const promise = (async () => {
+                try {
+                    const resolved = await run(controller.signal);
+                    if (!resolved || controller.signal.aborted || this.guidanceCacheGenerations.get(cacheKey) !== generation) {
+                        cleanupUncachedGeneration();
+                        return undefined;
+                    }
+                    this.setElicitedGuidanceCache(cacheKey, resolved);
+                    return resolved;
+                }
+                catch {
+                    cleanupUncachedGeneration();
                     return undefined;
                 }
-                this.elicitedGuidanceCache.set(cacheKey, resolved);
-                return resolved;
+            })();
+            entry = { promise, controller, waiters: 0 };
+            this.pendingGuidanceElicitations.set(cacheKey, entry);
+            const currentEntry = entry;
+            void promise.finally(() => {
+                if (this.pendingGuidanceElicitations.get(cacheKey) === currentEntry) {
+                    this.pendingGuidanceElicitations.delete(cacheKey);
+                }
+            });
+        }
+        const activeEntry = entry;
+        activeEntry.waiters += 1;
+        let released = false;
+        const releaseWaiter = (aborted) => {
+            if (released)
+                return;
+            released = true;
+            activeEntry.waiters = Math.max(0, activeEntry.waiters - 1);
+            if (aborted && activeEntry.waiters === 0 && !activeEntry.controller.signal.aborted) {
+                activeEntry.controller.abort();
             }
-            catch {
-                return undefined;
+        };
+        if (!signal) {
+            try {
+                return (await activeEntry.promise) ?? {};
             }
-        })();
-        this.pendingGuidanceElicitations.set(cacheKey, promise);
-        void promise.finally(() => {
-            if (this.pendingGuidanceElicitations.get(cacheKey) === promise) {
-                this.pendingGuidanceElicitations.delete(cacheKey);
+            finally {
+                releaseWaiter(false);
             }
+        }
+        return await new Promise((resolve) => {
+            const onAbort = () => {
+                releaseWaiter(true);
+                resolve({});
+            };
+            if (signal.aborted) {
+                onAbort();
+                return;
+            }
+            signal.addEventListener("abort", onAbort, { once: true });
+            activeEntry.promise.then((value) => {
+                signal.removeEventListener("abort", onAbort);
+                releaseWaiter(false);
+                resolve(signal.aborted ? {} : (value ?? {}));
+            }, () => {
+                signal.removeEventListener("abort", onAbort);
+                releaseWaiter(false);
+                resolve({});
+            });
         });
-        return (await promise) ?? {};
     }
     async resolveDesignGuidanceContext(args, signal) {
         // Validate topic name and arguments FIRST before inspecting config or eliciting.
@@ -5804,6 +5868,7 @@ class BambuPrinterMCPServer {
         }
     }
 }
+BambuPrinterMCPServer.MAX_ELICITED_GUIDANCE_CACHE = 64;
 const server = new BambuPrinterMCPServer();
 process.once("SIGINT", () => { void server.shutdown(130); });
 process.once("SIGTERM", () => { void server.shutdown(143); });
