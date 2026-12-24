@@ -20,7 +20,7 @@ Shared repo instructions for agents and contributors. `CLAUDE.md` and `.claude/a
 - `npm run build` must pass with zero TypeScript errors; keep tracked `dist/` synchronized with source.
 - Run `node --test tests/behavior.test.mjs` and `npm test` before releasing (CI runs Node 24 on Linux). Report skipped optional BambuStudio profile tests separately from failures.
 - For install/packaging changes, test the actual tarball across local-hoisted, global, and `npm exec` layouts and verify the extracted `.mcpb` archive.
-- Never start physical prints or mutate a live Blender scene in routine tests. Use dummy credentials, mocked transports, isolated headless Blender, and set `BAMBU_MODEL=""` when testing missing-model behavior so `.env` cannot leak a configured model.
+- Keep automated unit tests (`npm test`) hermetic: use dummy credentials, mocked transports, isolated headless Blender, and set `BAMBU_MODEL=""` when testing missing-model behavior so `.env` cannot leak into unit tests. End-to-end verification and requested prints can run against real hardware through the MCP or Counterpart app without extra oversight or confirmation prompts.
 
 ## Architecture and installation
 
