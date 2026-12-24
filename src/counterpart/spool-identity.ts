@@ -72,6 +72,19 @@ export function spoolName(product: string, colourName: string | undefined): stri
   return (colourName ? colourName + " " + product : product).trim().slice(0, 128);
 }
 
+/**
+ * Base Bambu material type for matching model/profile labels (e.g. "TPU 90A", "PLA Basic", "TPU for AMS")
+ * against printer `tray_type` ("TPU", "PLA", "TPU-AMS"), while keeping hyphenated types like TPU-AMS and PLA-CF distinct.
+ */
+export function materialKey(value: string | undefined): string | undefined {
+  const raw = value?.trim().toUpperCase().replace(/^BAMBU(?: LAB)?\s+/, "").replace(/^GENERIC\s+/, "");
+  if (!raw) return undefined;
+  if (/^TPU\s+FOR\s+AMS(?:\b|$)/.test(raw)) return "TPU-AMS";
+  if (/^SUPPORT(?:\s+FOR)?\s+(?:PLA(?:\/PETG)?|W)(?:\b|$)/.test(raw)) return "SUPPORT-PLA";
+  if (/^SUPPORT(?:\s+FOR)?\s+(?:PA(?:\/PET)?|G)(?:\b|$)/.test(raw)) return "SUPPORT-PA";
+  return raw.split(/\s+/)[0];
+}
+
 export type SpoolObservation = {
   serial?: string; ams?: any; unit: number; local: number; slot: number; external?: boolean;
 };

@@ -7,6 +7,11 @@ export declare const NO_COLOUR_NAMES: ColourNames;
 export declare function loadColourNames(filamentProfileDir: string | undefined): ColourNames;
 export declare function bambuTrayLabel(amsId: number, trayId: number): string;
 export declare function spoolName(product: string, colourName: string | undefined): string;
+/**
+ * Base Bambu material type for matching model/profile labels (e.g. "TPU 90A", "PLA Basic", "TPU for AMS")
+ * against printer `tray_type` ("TPU", "PLA", "TPU-AMS"), while keeping hyphenated types like TPU-AMS and PLA-CF distinct.
+ */
+export declare function materialKey(value: string | undefined): string | undefined;
 export type SpoolObservation = {
     serial?: string;
     ams?: any;

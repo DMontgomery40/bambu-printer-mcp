@@ -1328,7 +1328,7 @@ export class BambuImplementation {
     const rack = model === "h3c";
     const usesH2ProjectFile = isH2 || isP2S || rack;
     if (rack && !options.amsMapping?.length && !options.amsSlots?.length)
-      throw new Error("H3C printing requires an explicit AMS-3H mapping, or the external spool of a TPU285 hotend.");
+      throw new Error("H3C printing requires an explicit AMS-3H mapping, or a dock external spool mapping.");
     const remoteProjectPath = isH2 || isA1 || rack ? remoteFileName : `cache/${remoteFileName}`;
     const remoteUploadPath = `/${remoteProjectPath}`;
     const projectUrl = rack ? `ftp://${remoteProjectPath}` : usesH2ProjectFile

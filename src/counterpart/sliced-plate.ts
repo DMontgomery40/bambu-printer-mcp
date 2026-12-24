@@ -5,7 +5,7 @@
 import { dockFits, nozzleWords, unloadedDock, type DockTool, type SlicedNozzle } from "../h3c-nozzles.js";
 import { externalTrayForNozzle } from "../ams-mapping.js";
 import { isDualNozzleModel } from "../safety/limits.js";
-import { not285 } from "../safety/h3c.js";
+import { needsTpu285, not285 } from "../safety/h3c.js";
 import { inspectPrintFile } from "../safety/print-file.js";
 import type { PaintedFilament, ProposalFilament, ProposalTray } from "./filaments.js";
 
@@ -81,10 +81,14 @@ export function serves(plate: SlicedPlate, part: SlicedPart, tray: ProposalTray)
   return materialKey(tray.material) === materialKey(part.material) && dockFits(plate.tools?.get(tray.slot), part.nozzle) && !wrongDiameter(plate, part, tray);
 }
 
-/** Why a spool can't go through the TPU285 hotend it sits at. Only the file's own 2.85 mm filament or another known one can. */
+/** Why a spool's diameter doesn't match the hotend at its dock (2.85 mm TPU285 vs 1.75 mm). */
 export function wrongDiameter(plate: SlicedPlate, part: SlicedPart, tray: ProposalTray): string | undefined {
   const tool = plate.tools?.get(tray.slot);
-  return tool?.flow === "tpu285" && !tool.spool285 && tray.filamentId !== part.filamentId ? not285(tray.label, tray.material, tray.filamentId) : undefined;
+  if (tool?.flow === "tpu285" && !tool.spool285 && tray.filamentId !== part.filamentId)
+    return not285(tray.label, tray.material, tray.filamentId);
+  if (tool && tool.flow !== "tpu285" && tool.spool285)
+    return needsTpu285(tray.label, tray.material, tray.filamentId);
+  return undefined;
 }
 
 /** The request as the file defines it: the file's materials and printed slots, and no H3C dock that can't serve any part. */

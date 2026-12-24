@@ -33,6 +33,7 @@ export declare function checkedH3cDock(raw: Record<string, any>, trayIndex: numb
     index: number;
     slot_id: number;
     stat: number;
+    tpu285: boolean;
 };
 /** The report's own entry for an external spool. A real H3C lists all nine, 247-255, with or without a filament set. */
 export declare function h3cExternalSpool(raw: Record<string, any>, trayIndex: number): Record<string, any> | undefined;
@@ -42,9 +43,10 @@ export declare function h3cExternalSpool(raw: Record<string, any>, trayIndex: nu
  * Studio never reads the field, so it can support a spool here but not rule one out.
  */
 export declare function is285Spool(tray: Record<string, any>, sliced?: string): boolean;
-/** A person sets an external spool's filament, so these are the words for the two ways that can be missing or wrong. */
-export declare function externalSpoolIssue(raw: Record<string, any>, trayIndex: number, sliced?: string): string | undefined;
+/** A person sets an external spool's filament, so these are the words for the ways that can be missing or mismatched. */
+export declare function externalSpoolIssue(raw: Record<string, any>, trayIndex: number, sliced?: string, tpu285?: boolean): string | undefined;
 export declare function not285(label: string, material: string, filamentId: string): string;
+export declare function needsTpu285(label: string, material: string, filamentId: string): string;
 /** Drying affects only the docks in that zone. */
 export declare function h3cZoneReady(raw: Record<string, any>, trayIndex: number): boolean;
 /** The same feed check before a spool is offered. */

@@ -1,5 +1,5 @@
 import { rackZones, remoteDrying } from "../ams-3h.js";
-import { AMS_3H, h3cExternalTray, h3cTrayIndex } from "../ams-rack.js";
+import { AMS_3H, h3cExternalTray, h3cTrayIndex, rackBits } from "../ams-rack.js";
 /**
  * Read-only decoding of a tool-rack printer's report, as Bambu Studio reads it, for get_printer_status.
  *
@@ -150,14 +150,28 @@ export function decodeToolRack(raw, model = "h3c") {
     const rackAms = rackAmsUnits(raw, config.ams3h);
     if (config.ams3h) {
         const ams3h = rackAms.some(unit => unit.id === String(AMS_3H) && unit.zones);
+        const presentBits = raw.ams?.tray_exist_bits !== undefined ? rackBits(raw.ams.tray_exist_bits) ?? 0n : undefined;
+        const virtual = Array.isArray(raw.vir_slot) ? raw.vir_slot : [];
+        const hasConfiguredExternal = (slot) => {
+            const matches = virtual.filter(item => String(item?.id) === String(slot));
+            return matches.length === 1 && [matches[0]?.tray_type, matches[0]?.tray_info_idx].some(v => typeof v === "string" && v.trim() !== "");
+        };
         for (const nozzle of nozzles) {
             if (nozzle.addrId === undefined)
                 continue;
+            const ext = h3cExternalTray(nozzle.addrId);
+            const rackSlot = h3cTrayIndex(AMS_3H, nozzle.addrId);
+            const externalFeeding = ext !== undefined && nozzle.feedingSlot?.amsId === ext && nozzle.feedingSlot.slotId === 0;
+            const amsOccupied = rackSlot !== undefined && presentBits !== undefined && (presentBits & (1n << BigInt(rackSlot))) !== 0n;
             // Studio skips the AMS-3H slot for a TPU285 hotend on this rack (7aff212e, DevNozzleSystem.cpp:1055).
-            if (rack.direct && /^HT\d\d/i.test(nozzle.type ?? ""))
-                nozzle.dockTray = h3cExternalTray(nozzle.addrId);
-            else if (ams3h)
-                nozzle.dockTray = h3cTrayIndex(AMS_3H, nozzle.addrId);
+            // Any 1.75 mm dock can also feed its external spool (255 - addrId) when engaged with it or bypassing an empty AMS-3H bay.
+            if (rack.direct && ext !== undefined && (/^HT\d\d/i.test(nozzle.type ?? "") || externalFeeding
+                || (!amsOccupied && nozzle.feedingSlot?.amsId !== AMS_3H && hasConfiguredExternal(ext)))) {
+                nozzle.dockTray = ext;
+            }
+            else if (ams3h) {
+                nozzle.dockTray = rackSlot;
+            }
         }
     }
     if (!holder && nozzles.length === 0 && rackAms.length === 0)

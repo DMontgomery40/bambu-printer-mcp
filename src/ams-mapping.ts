@@ -1,4 +1,4 @@
-import { isH3cFeed } from "./ams-rack.js";
+import { isH3cExternal, isH3cFeed } from "./ams-rack.js";
 
 /** Tray-value options. `dualNozzle` admits 255, the right/main nozzle external spool that
  * dual-nozzle printers report beside the left/deputy external spool 254 (Bambu Studio
@@ -6,7 +6,7 @@ import { isH3cFeed } from "./ams-rack.js";
 export interface AmsTrayValueOptions { dualNozzle?: boolean; ams3h?: boolean }
 
 export function describeAmsTrayRange(options: AmsTrayValueOptions = {}): string {
-  if (options.ams3h) return "28–36 (H3C AMS-3H), 247–255 (external spool of a TPU285 hotend: 256 minus its dock number) or -1 (unused)";
+  if (options.ams3h) return "28–36 (H3C AMS-3H), 247–255 (dock external spool: 256 minus its dock number) or -1 (unused)";
   return options.dualNozzle
     ? "[-1, 15] (absolute tray), 128-253 (AMS-HT), 254 (left/deputy external) or 255 (right/main external)"
     : "[-1, 15] (absolute tray) or 128-254 (HT/external)";
@@ -109,7 +109,7 @@ export function projectFilaments(projectSettings: Record<string, unknown>): Proj
 export function trayColour(rawStatus: any, tray: number): string | undefined {
   const units: any[] = Array.isArray(rawStatus?.ams?.ams) ? rawStatus.ams.ams : [];
   let colour: unknown;
-  if (tray === 254 || tray === 255) {
+  if (isH3cExternal(tray)) {
     const slots: any[] = Array.isArray(rawStatus?.vir_slot) ? rawStatus.vir_slot : [];
     colour = slots.find(slot => Number(slot?.id) === tray)?.tray_color ?? (tray === 254 ? rawStatus?.vt_tray?.tray_color : undefined);
   } else if (tray >= 128) {

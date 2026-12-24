@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.134] – 2026-12-24
+
+- Support 1.75 mm external dock spools (such as Bambu TPU 90A `GFU03` on `7-Ext` / slot `249`) on standard and high-flow H3C docks in addition to 2.85 mm `TPU285` docks:
+  - Decode `dockTray` in `src/printers/tool-rack.ts` for any direct-connected H3C dock actively fed by its external spool (`snow = (255 - addr_id) << 8`) or bypassing an empty AMS-3H bay with a configured `vir_slot` entry.
+  - Allow non-`TPU285` H3C docks to read, propose, slice, and print 1.75 mm external spools across `src/safety/h3c.ts`, `src/index.ts`, `src/counterpart/filaments.ts`, `src/counterpart/single-spool.ts`, `src/counterpart/spool-identity.ts`, `src/counterpart/sliced-plate.ts`, `src/ams-mapping.ts`, and `src/printers/bambu.ts`, while keeping strict 2.85 mm vs. 1.75 mm diameter separation (`needsTpu285` / `not285`), preserving AMS-3H refusal on `TPU285` docks, enforcing physical dock uniqueness across AMS-3H and external mappings, and matching graded/sub-brand material labels (such as `TPU 90A` -> `TPU` and `TPU for AMS` -> `TPU-AMS`) cleanly against printer `tray_type`.
+- Validation ran `tests/h3c-printer-state.test.mjs`, `tests/h3c-auto-match.test.mjs`, `tests/filament-inventory.test.mjs`, `tests/behavior.test.mjs`, full `npm test`, and a live read-only H3C telemetry check confirming `7-Ext · 0.4 mm Standard` (`GFU03` TPU 90A, `#56B7E6`, `Bambu TPU 90A @BBL H3C.json`) appears in `counterpart_propose_filaments` and `counterpart_design_context`; no physical print was started.
+
 ## [1.1.133] – 2026-12-24
 
 - Accelerate CAD inspection, motion, structural FEA, and rendering in `cad_run` while improving numerical precision (`#917`):
