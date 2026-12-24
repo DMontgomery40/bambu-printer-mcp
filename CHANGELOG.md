@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.131] – 2026-12-24
+
+- Allow unloaded H3C AMS-3H hotends (`stat: 0`, empty `snow` sentinel) that retain the previously printed filament ID in `nozzle.fila_id` to remain selectable and auto-loadable, matching Bambu Studio `v02.09.02.65` (`DevNozzleSystem.cpp` / `DevMapping.cpp`), while keeping strict `nozzle.fila_id` matching for engaged hotends.
+- Validation ran `tests/h3c-printer-state.test.mjs`, `tests/filament-inventory.test.mjs`, `tests/behavior.test.mjs`, full `npm test`, and a live read-only H3C telemetry check confirming a swapped unloaded dock reports `empty`; no physical print was started.
+
 ## [1.1.130] – 2026-12-24
 
 - Add Phase 3 CAD physics and verification engine to `cad_run`: linear static displacement solver (`src/cad/structural.py`) with print-to-use binding and mesh/B-rep verification (`src/cad/structural_binding.py`), sampled motion/clearance/stop/spring kinematics (`src/cad/motion.py`), and deterministic revision-bound `design_checks` evidence (`src/cad/design-checks.ts`, `stl_sha256`, `three_mf_sha256`, `parameters_sha256`) with deterministic 3MF ZIP timestamps.

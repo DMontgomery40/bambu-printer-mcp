@@ -72,7 +72,7 @@ test('H3C auto-feed is only for an idle start with a ready tray and unoccupied m
     {stat: 2}, {stat: 3}, {stat: 4}, {stat: 5}, {stat: 6}, {stat: 7}, {stat: 9}, {stat: 32}, {stat: 33}, {stat: 64}, {stat: 128}, {stat: 129},
     {stat: 160}, {stat: 161}, {stat: 512}, {stat: 513}, {stat: undefined}, {stat: '1'}, {sn: 'N/A'},
     {stat: 1, type: 'N/A'}, {stat: 1, diameter: undefined}, {stat: 1, base_type: 1},
-    {base_type: 1}, {type: 'HT01'}, {fila_id: 'GFA16'}, {fila_id: undefined},
+    {base_type: 1}, {type: 'HT01'}, {fila_id: undefined}, {fila_id: 123},
     {snow: 0xf6ff}, {snow: 0xf700}, {snow: 0x2008}, {snow: undefined},
   ]) {
     const status = readyToLoad();
@@ -305,6 +305,25 @@ test('H3C dispatch strictly requires ams_status === 0 for empty docks even when 
   assert.equal(h3cFeed(status.raw, 36, checkedH3cDock(status.raw, 36)), 'empty');
   // ...while dispatch (validatePrinterState / h3cFeeds) still refuses it.
   assert.throws(() => validatePrinterState(status, { ...job, rackAutoFeedPositions: [0], requireIdle: false }), /engaged|ready to load/i);
+});
+
+test('unloaded H3C dock retaining a previous filament ID in nozzle.fila_id stays ready to auto-feed', async () => {
+  const { h3cFeed, checkedH3cDock } = await import('../dist/safety/h3c.js');
+  const status = readyToLoad();
+  // Real H3C firmware keeps the previously printed filament ID (e.g. GFA16 PLA Wood) in nozzle.fila_id
+  // after unloading (stat: 0, snow: 0xf7ff) and swapping in a different spool (e.g. GFL96 PLA Silk).
+  status.raw.device.nozzle.info[0].fila_id = 'GFA16';
+  status.raw.device.nozzle.info[0].color_m = '3F231CFF';
+  status.raw.ams.ams[0].tray[2].tray_info_idx = 'GFL96';
+  status.raw.ams.ams[0].tray[2].tray_type = 'PLA';
+  assert.equal(h3cFeed(status.raw, 36, checkedH3cDock(status.raw, 36)), 'empty');
+  validatePrinterState(status, job);
+
+  // Engaged docks still strictly reject a nozzle.fila_id mismatch against the tray.
+  status.raw.device.nozzle.info[0].stat = 160;
+  status.raw.device.nozzle.info[0].snow = (32 << 8) | 8;
+  assert.equal(h3cFeed(status.raw, 36, checkedH3cDock(status.raw, 36)), undefined);
+  assert.throws(() => validatePrinterState(status, job), /different filaments|engaged/i);
 });
 
 // One 2.85 mm TPU filament, sliced for a 0.4 mm TPU285 hotend. The file loads it, as Studio's own slices do.
