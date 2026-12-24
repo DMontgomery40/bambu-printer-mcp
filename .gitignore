@@ -50,7 +50,6 @@ native/*.dSYM/
 !/docs/FULU.md
 !/docs/SETUP.md
 !/docs/CAMERA-STREAM.md
-!/docs/prd/scan-to-print-PRD.md
 
 !/docs/CAD.md
 !/docs/COUNTERPART.md
