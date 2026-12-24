@@ -92,12 +92,15 @@ export declare function discoverFilamentPresets(options: {
     userFilamentDirs?: string[];
     query?: string;
     material?: string;
+    match?: FilamentPresetMatch;
 }): {
     contract: typeof COUNTERPART_CONTRACT;
     slicer: string;
     model?: string;
     nozzleDiameter?: string;
     presets: FilamentPresetSummary[];
+    matchedMaterial?: string;
+    matchedPreset?: FilamentPresetSummary;
 };
 /** Validate CustomFilamentSpec bounds against the target printer's hardware ceilings. */
 /**
@@ -573,6 +576,52 @@ export declare const CUSTOM_FILAMENT_SPEC_SCHEMA: {
         };
     };
 };
+export interface FilamentPresetMatch {
+    material: string;
+    finish?: string;
+    vendor?: string;
+    opacity?: FilamentOpacity;
+    basePreset?: string;
+}
+/** Validate the optional `match` object passed to `counterpart_filament_presets`. */
+export declare function parseFilamentPresetMatch(raw: unknown): FilamentPresetMatch | undefined;
+/**
+ * Resolve a spool label's material, finish, vendor, opacity, and optional basePreset hint
+ * against the installed slicer preset catalog.
+ */
+export declare function matchFilamentPreset(presets: readonly FilamentPresetSummary[], match: FilamentPresetMatch): {
+    matchedMaterial?: string;
+    matchedPreset?: FilamentPresetSummary;
+};
+export declare const FILAMENT_PRESET_MATCH_INPUT_SCHEMA: {
+    readonly type: "object";
+    readonly description: "Optional filament label evidence to resolve a canonical material code and best installed slicer preset.";
+    readonly additionalProperties: false;
+    readonly required: readonly ["material"];
+    readonly properties: {
+        readonly material: {
+            readonly type: "string";
+            readonly minLength: 1;
+            readonly maxLength: 48;
+        };
+        readonly finish: {
+            readonly type: "string";
+            readonly maxLength: 48;
+        };
+        readonly vendor: {
+            readonly type: "string";
+            readonly maxLength: 64;
+        };
+        readonly opacity: {
+            readonly type: "string";
+            readonly enum: readonly ["opaque", "translucent", "clear"];
+        };
+        readonly basePreset: {
+            readonly type: "string";
+            readonly maxLength: 200;
+        };
+    };
+};
 export declare const FILAMENT_PRESETS_OUTPUT_SCHEMA: {
     readonly type: "object";
     readonly required: readonly ["contract", "slicer", "presets"];
@@ -827,6 +876,248 @@ export declare const FILAMENT_PRESETS_OUTPUT_SCHEMA: {
                                 readonly minimum: 0;
                                 readonly maximum: 100;
                             };
+                        };
+                    };
+                };
+            };
+        };
+        readonly matchedMaterial: {
+            readonly type: "string";
+        };
+        readonly matchedPreset: {
+            readonly type: "object";
+            readonly required: readonly ["id", "displayName", "vendor", "material", "source", "defaultOpacity", "settings"];
+            readonly properties: {
+                readonly id: {
+                    readonly type: "string";
+                };
+                readonly displayName: {
+                    readonly type: "string";
+                };
+                readonly vendor: {
+                    readonly type: "string";
+                };
+                readonly material: {
+                    readonly type: "string";
+                };
+                readonly source: {
+                    readonly type: "string";
+                    readonly enum: readonly ["system", "user"];
+                };
+                readonly inherits: {
+                    readonly type: "string";
+                };
+                readonly filamentId: {
+                    readonly type: "string";
+                };
+                readonly defaultColour: {
+                    readonly type: "string";
+                };
+                readonly defaultOpacity: {
+                    readonly type: "string";
+                    readonly enum: readonly ["opaque", "translucent", "clear"];
+                };
+                readonly settings: {
+                    readonly type: "object";
+                    readonly additionalProperties: false;
+                    readonly properties: {
+                        readonly nozzleTempInitial: {
+                            readonly type: "integer";
+                            readonly minimum: 1;
+                            readonly maximum: 350;
+                        };
+                        readonly nozzleTemp: {
+                            readonly type: "integer";
+                            readonly minimum: 1;
+                            readonly maximum: 350;
+                        };
+                        readonly nozzleTempMin: {
+                            readonly type: "integer";
+                            readonly minimum: 1;
+                            readonly maximum: 350;
+                        };
+                        readonly nozzleTempMax: {
+                            readonly type: "integer";
+                            readonly minimum: 1;
+                            readonly maximum: 350;
+                        };
+                        readonly bedTempTexturedInitial: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 150;
+                        };
+                        readonly bedTempTextured: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 150;
+                        };
+                        readonly bedTempSmoothInitial: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 150;
+                        };
+                        readonly bedTempSmooth: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 150;
+                        };
+                        readonly bedTempCoolInitial: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 150;
+                        };
+                        readonly bedTempCool: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 150;
+                        };
+                        readonly bedTempSuperTackInitial: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 150;
+                        };
+                        readonly bedTempSuperTack: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 150;
+                        };
+                        readonly bedTempEngInitial: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 150;
+                        };
+                        readonly bedTempEng: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 150;
+                        };
+                        readonly chamberTemp: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 100;
+                        };
+                        readonly softeningTemp: {
+                            readonly type: "integer";
+                            readonly minimum: 20;
+                            readonly maximum: 300;
+                        };
+                        readonly flowRatio: {
+                            readonly type: "number";
+                            readonly minimum: 0.5;
+                            readonly maximum: 1.5;
+                        };
+                        readonly maxVolumetricSpeed: {
+                            readonly type: "number";
+                            readonly minimum: 0.5;
+                            readonly maximum: 100;
+                        };
+                        readonly pressureAdvance: {
+                            readonly type: readonly ["number", "null"];
+                            readonly minimum: 0;
+                            readonly maximum: 2;
+                        };
+                        readonly diameterMm: {
+                            readonly type: "number";
+                            readonly minimum: 1.5;
+                            readonly maximum: 3;
+                        };
+                        readonly density: {
+                            readonly type: "number";
+                            readonly minimum: 0.5;
+                            readonly maximum: 5;
+                        };
+                        readonly shrinkagePct: {
+                            readonly type: "number";
+                            readonly minimum: 80;
+                            readonly maximum: 120;
+                        };
+                        readonly costPerKg: {
+                            readonly type: "number";
+                            readonly minimum: 0;
+                            readonly maximum: 10000;
+                        };
+                        readonly fanMinSpeed: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 100;
+                        };
+                        readonly fanMaxSpeed: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 100;
+                        };
+                        readonly noCoolingFirstLayers: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 100;
+                        };
+                        readonly fullFanSpeedLayer: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 100;
+                        };
+                        readonly slowDownLayerTime: {
+                            readonly type: "number";
+                            readonly minimum: 0;
+                            readonly maximum: 300;
+                        };
+                        readonly slowDownMinSpeed: {
+                            readonly type: "number";
+                            readonly minimum: 1;
+                            readonly maximum: 500;
+                        };
+                        readonly overhangFanSpeed: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 100;
+                        };
+                        readonly auxFanSpeed: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 100;
+                        };
+                        readonly exhaustFanSpeed: {
+                            readonly type: "integer";
+                            readonly minimum: 0;
+                            readonly maximum: 100;
+                        };
+                        readonly retractionLength: {
+                            readonly type: readonly ["number", "null"];
+                            readonly minimum: 0;
+                            readonly maximum: 15;
+                        };
+                        readonly retractionSpeed: {
+                            readonly type: readonly ["number", "null"];
+                            readonly minimum: 1;
+                            readonly maximum: 150;
+                        };
+                        readonly zHop: {
+                            readonly type: readonly ["number", "null"];
+                            readonly minimum: 0;
+                            readonly maximum: 10;
+                        };
+                        readonly wipe: {
+                            readonly type: readonly ["boolean", "null"];
+                        };
+                        readonly wipeDistance: {
+                            readonly type: readonly ["number", "null"];
+                            readonly minimum: 0;
+                            readonly maximum: 20;
+                        };
+                        readonly dryingTemp: {
+                            readonly type: readonly ["integer", "null"];
+                            readonly minimum: 30;
+                            readonly maximum: 120;
+                        };
+                        readonly dryingHours: {
+                            readonly type: readonly ["integer", "null"];
+                            readonly minimum: 1;
+                            readonly maximum: 72;
+                        };
+                        readonly requiredNozzleHrc: {
+                            readonly type: readonly ["integer", "null"];
+                            readonly minimum: 0;
+                            readonly maximum: 100;
                         };
                     };
                 };

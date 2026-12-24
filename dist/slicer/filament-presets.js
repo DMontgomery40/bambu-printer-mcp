@@ -361,12 +361,15 @@ export function discoverFilamentPresets(options) {
             || p.id.toLowerCase().includes(query)
             || p.defaultOpacity.includes(query));
     }
+    const matched = options.match ? matchFilamentPreset(presets, options.match) : undefined;
     return {
         contract: COUNTERPART_CONTRACT,
         slicer: options.slicerType,
         ...(normalizedModel ? { model: normalizedModel } : {}),
         ...(nozzle ? { nozzleDiameter: nozzle } : {}),
         presets,
+        ...(matched?.matchedMaterial ? { matchedMaterial: matched.matchedMaterial } : {}),
+        ...(matched?.matchedPreset ? { matchedPreset: matched.matchedPreset } : {}),
     };
 }
 function flattenEntry(entry, index) {
@@ -764,6 +767,184 @@ export const CUSTOM_FILAMENT_SPEC_SCHEMA = {
         settings: FILAMENT_SLICER_SETTINGS_SCHEMA,
     },
 };
+const MATCH_CONTROL_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const MATCH_OPACITIES = new Set(["opaque", "translucent", "clear"]);
+const MATCH_KEYS = new Set(["material", "finish", "vendor", "opacity", "basePreset"]);
+const SPECIAL_BLEND_TOKENS = new Set([
+    "SILK", "WOOD", "GLOW", "MARBLE", "AERO", "MATTE", "TRANSLUCENT", "HF", "SPARKLE",
+]);
+function readMatchString(value, field, maxLen, required = false) {
+    if (value === undefined) {
+        if (required)
+            throw new Error(`match.${field} must be a non-empty string.`);
+        return undefined;
+    }
+    if (typeof value !== "string")
+        throw new Error(`match.${field} must be a string.`);
+    const trimmed = value.trim();
+    if (!trimmed) {
+        if (required)
+            throw new Error(`match.${field} must be a non-empty string.`);
+        return undefined;
+    }
+    if (trimmed.length > maxLen)
+        throw new Error(`match.${field} must be at most ${maxLen} characters.`);
+    if (MATCH_CONTROL_CHARS.test(trimmed))
+        throw new Error(`match.${field} cannot contain control characters.`);
+    return trimmed;
+}
+/** Validate the optional `match` object passed to `counterpart_filament_presets`. */
+export function parseFilamentPresetMatch(raw) {
+    if (raw === undefined)
+        return undefined;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new Error("match must be an object.");
+    }
+    const obj = raw;
+    for (const key of Object.keys(obj)) {
+        if (!MATCH_KEYS.has(key))
+            throw new Error(`Unknown match property: ${key}`);
+    }
+    const material = readMatchString(obj.material, "material", 48, true);
+    const finish = readMatchString(obj.finish, "finish", 48);
+    const vendor = readMatchString(obj.vendor, "vendor", 64);
+    const basePreset = readMatchString(obj.basePreset, "basePreset", 200);
+    let opacity;
+    if (obj.opacity !== undefined) {
+        if (typeof obj.opacity !== "string" || !MATCH_OPACITIES.has(obj.opacity)) {
+            throw new Error("match.opacity must be opaque, translucent, or clear.");
+        }
+        opacity = obj.opacity;
+    }
+    return {
+        material,
+        ...(finish ? { finish } : {}),
+        ...(vendor ? { vendor } : {}),
+        ...(opacity ? { opacity } : {}),
+        ...(basePreset ? { basePreset } : {}),
+    };
+}
+function presetPolymerFamily(material) {
+    const cleaned = material.trim().toUpperCase().replace(/\s+/g, " ");
+    if (/^PLA[- ]?(CF|GF)\b/.test(cleaned))
+        return "PLA-CF";
+    if (/^PETG[- ]?(CF|GF)\b/.test(cleaned))
+        return "PETG-CF";
+    if (/^ABS[- ]?(CF|GF)\b/.test(cleaned))
+        return "ABS-GF";
+    if (/^ASA[- ]?(CF|GF)\b/.test(cleaned))
+        return "ASA-CF";
+    if (/^(PA|PA6|PA12|PAHT)[- ]?(CF|GF)\b/.test(cleaned))
+        return "PA-CF";
+    if (/^PLA\b/.test(cleaned) || cleaned === "PLA+")
+        return "PLA";
+    if (/^PETG\b/.test(cleaned) || cleaned === "PETG+")
+        return "PETG";
+    if (/^TPU\b/.test(cleaned))
+        return "TPU";
+    if (/^ABS\b/.test(cleaned))
+        return "ABS";
+    if (/^ASA\b/.test(cleaned))
+        return "ASA";
+    if (/^(PA|PA6|PA12|PAHT|NYLON)\b/.test(cleaned))
+        return "PA";
+    if (/^PC\b/.test(cleaned))
+        return "PC";
+    if (/^PVA\b/.test(cleaned))
+        return "PVA";
+    if (/^BVOH\b/.test(cleaned))
+        return "BVOH";
+    if (/^HIPS\b/.test(cleaned))
+        return "HIPS";
+    if (/^PP\b/.test(cleaned))
+        return "PP";
+    return cleaned;
+}
+function matchTokens(text) {
+    const normalized = text
+        .toUpperCase()
+        .replace(/[^A-Z0-9]+/g, " ")
+        .trim()
+        .replace(/\bCARBON FIB(?:ER|RE)\b/g, "CF")
+        .replace(/\bGLASS FIB(?:ER|RE)\b/g, "GF")
+        .replace(/\bHIGH FLOW\b/g, "HF");
+    return normalized ? normalized.split(" ") : [];
+}
+/**
+ * Resolve a spool label's material, finish, vendor, opacity, and optional basePreset hint
+ * against the installed slicer preset catalog.
+ */
+export function matchFilamentPreset(presets, match) {
+    const tokens = matchTokens([match.material, match.finish].filter(Boolean).join(" "));
+    const reinforcement = tokens.find(t => t === "CF" || t === "GF");
+    const polymer = tokens.find(t => t && t !== "CF" && t !== "GF");
+    if (!polymer || !/[A-Z]/.test(polymer))
+        return {};
+    const matchedMaterial = reinforcement ? `${polymer}-${reinforcement}` : match.material.trim();
+    const family = presetPolymerFamily(matchedMaterial);
+    const variants = new Set(tokens.filter(t => t !== polymer));
+    const hardness = tokens.find(t => /^\d{2,3}[AD]$/.test(t));
+    if (match.opacity === "translucent" || match.opacity === "clear")
+        variants.add("TRANSLUCENT");
+    let best;
+    let score = -Infinity;
+    for (const preset of presets) {
+        const tags = matchTokens([preset.material, preset.displayName, preset.id.split("@")[0]].join(" "));
+        const fibre = tags.find(t => t === "CF" || t === "GF");
+        const presetMatTokens = matchTokens(preset.material);
+        const presetPolymer = presetMatTokens.find(t => t !== "CF" && t !== "GF") ?? preset.material;
+        const presetFamily = presetPolymerFamily(fibre ? `${presetPolymer}-${fibre}` : preset.material);
+        if (fibre !== reinforcement || presetFamily !== family)
+            continue;
+        if (hardness && tags.some(t => /^\d{2,3}[AD]$/.test(t) && t !== hardness))
+            continue;
+        if (tags.some(t => SPECIAL_BLEND_TOKENS.has(t) && !variants.has(t)))
+            continue;
+        const hits = [...variants].filter(t => tags.includes(t)).length;
+        const plain = tags.includes("BASIC") || matchTokens(preset.displayName).every(t => ["GENERIC", ...tokens].includes(t));
+        const rank = hits * 100 +
+            Number(Boolean(match.basePreset) && preset.id === match.basePreset) * 40 +
+            Number(plain) * 10 +
+            Number(Boolean(match.opacity) && preset.defaultOpacity === match.opacity) * 8 +
+            Number(Boolean(match.vendor) && preset.vendor.toUpperCase() === match.vendor.toUpperCase()) * 5 +
+            Number(tags.includes("GENERIC")) * 2 +
+            Number(preset.source === "system");
+        if (rank > score) {
+            best = preset;
+            score = rank;
+        }
+    }
+    return { matchedMaterial, ...(best ? { matchedPreset: best } : {}) };
+}
+export const FILAMENT_PRESET_MATCH_INPUT_SCHEMA = {
+    type: "object",
+    description: "Optional filament label evidence to resolve a canonical material code and best installed slicer preset.",
+    additionalProperties: false,
+    required: ["material"],
+    properties: {
+        material: { type: "string", minLength: 1, maxLength: 48 },
+        finish: { type: "string", maxLength: 48 },
+        vendor: { type: "string", maxLength: 64 },
+        opacity: { type: "string", enum: ["opaque", "translucent", "clear"] },
+        basePreset: { type: "string", maxLength: 200 },
+    },
+};
+const FILAMENT_PRESET_SUMMARY_SCHEMA = {
+    type: "object",
+    required: ["id", "displayName", "vendor", "material", "source", "defaultOpacity", "settings"],
+    properties: {
+        id: { type: "string" },
+        displayName: { type: "string" },
+        vendor: { type: "string" },
+        material: { type: "string" },
+        source: { type: "string", enum: ["system", "user"] },
+        inherits: { type: "string" },
+        filamentId: { type: "string" },
+        defaultColour: { type: "string" },
+        defaultOpacity: { type: "string", enum: ["opaque", "translucent", "clear"] },
+        settings: FILAMENT_SLICER_SETTINGS_SCHEMA,
+    },
+};
 export const FILAMENT_PRESETS_OUTPUT_SCHEMA = {
     type: "object",
     required: ["contract", "slicer", "presets"],
@@ -774,22 +955,9 @@ export const FILAMENT_PRESETS_OUTPUT_SCHEMA = {
         nozzleDiameter: { type: "string" },
         presets: {
             type: "array",
-            items: {
-                type: "object",
-                required: ["id", "displayName", "vendor", "material", "source", "defaultOpacity", "settings"],
-                properties: {
-                    id: { type: "string" },
-                    displayName: { type: "string" },
-                    vendor: { type: "string" },
-                    material: { type: "string" },
-                    source: { type: "string", enum: ["system", "user"] },
-                    inherits: { type: "string" },
-                    filamentId: { type: "string" },
-                    defaultColour: { type: "string" },
-                    defaultOpacity: { type: "string", enum: ["opaque", "translucent", "clear"] },
-                    settings: FILAMENT_SLICER_SETTINGS_SCHEMA,
-                },
-            },
+            items: FILAMENT_PRESET_SUMMARY_SCHEMA,
         },
+        matchedMaterial: { type: "string" },
+        matchedPreset: FILAMENT_PRESET_SUMMARY_SCHEMA,
     },
 };

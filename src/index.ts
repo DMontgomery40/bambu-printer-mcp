@@ -109,9 +109,11 @@ import {
   mergeCustomFilamentColours,
   CUSTOM_FILAMENT_SPEC_SCHEMA,
   discoverFilamentPresets,
+  FILAMENT_PRESET_MATCH_INPUT_SCHEMA,
   FILAMENT_PRESETS_OUTPUT_SCHEMA,
   filamentOpacity,
   normalizeFilamentColour,
+  parseFilamentPresetMatch,
   type CustomFilamentSpec,
 } from "./slicer/filament-presets.js";
 import { materializeOrcaProfilesRoot } from "./slicer/orca-profile-cache.js";
@@ -4566,7 +4568,8 @@ class BambuPrinterMCPServer {
                 bambu_model: { type: "string", description: "Printer model; defaults to BAMBU_MODEL." },
                 nozzle_diameter: { type: "string", description: "Nozzle diameter in mm (default NOZZLE_DIAMETER or 0.4)." },
                 material: { type: "string", maxLength: 48, description: "Filter by material family (e.g. PLA, PETG, TPU)." },
-                query: { type: "string", maxLength: 120, description: "Filter presets by name, vendor, material or opacity." }
+                query: { type: "string", maxLength: 120, description: "Filter presets by name, vendor, material or opacity." },
+                match: FILAMENT_PRESET_MATCH_INPUT_SCHEMA
               },
               additionalProperties: false
             },
@@ -6229,6 +6232,9 @@ class BambuPrinterMCPServer {
           }
 
           case "counterpart_filament_presets": {
+            let match;
+            try { match = parseFilamentPresetMatch(args?.match); }
+            catch (error) { throw new McpError(ErrorCode.InvalidParams, (error as Error).message); }
             const { slicerType, slicerPath } = this.resolveSlicerConfigFromArgs(undefined, "counterpart_filament_presets");
             const remote = slicerType === "orca-slicer-api";
             const profileSlicerType = remote ? "orcaslicer" : slicerType;
@@ -6244,6 +6250,7 @@ class BambuPrinterMCPServer {
               nozzleDiameter: typeof args?.nozzle_diameter === "string" ? args.nozzle_diameter : DEFAULT_NOZZLE_DIAMETER,
               ...(typeof args?.material === "string" ? { material: args.material } : {}),
               ...(typeof args?.query === "string" ? { query: args.query } : {}),
+              ...(match ? { match } : {}),
             });
             break;
           }

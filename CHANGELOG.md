@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.132] – 2026-12-24
+
+- Add optional `match` input (`material`, `finish`, `vendor`, `opacity`, `basePreset`) and `matchedMaterial` / `matchedPreset` outputs to `counterpart_filament_presets` (`matchFilamentPreset`, `parseFilamentPresetMatch`) so slicer-aware filament preset matching for spool label scanning lives in the MCP rather than the client app.
+- Validation ran `tests/filament-presets.test.mjs` (unit + real Bambu Studio stdio MCP end-to-end tests), `tests/behavior.test.mjs`, and `npm test`; no physical print was started.
+
 ## [1.1.131] – 2026-12-24
 
 - Allow unloaded H3C AMS-3H hotends (`stat: 0`, empty `snow` sentinel) that retain the previously printed filament ID in `nozzle.fila_id` to remain selectable and auto-loadable, matching Bambu Studio `v02.09.02.65` (`DevNozzleSystem.cpp` / `DevMapping.cpp`), while keeping strict `nozzle.fila_id` matching for engaged hotends.
