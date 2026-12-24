@@ -494,14 +494,29 @@ export async function writeCadProject3mf(manifest, partsDir, inputs, outPath, pa
     const project = manifest;
     if (project.version !== 1)
         fail("The design's 3MF project manifest has an unknown version.");
+    const hasObjects = project.objects !== undefined && project.objects !== null;
+    const hasBase = project.base !== undefined && project.base !== null;
+    const hasEdits = project.edits !== undefined && project.edits !== null;
+    if (hasObjects && (hasBase || hasEdits))
+        fail("The design's 3MF project manifest cannot mix objects with base or edits.");
+    if (hasEdits && !hasBase)
+        fail("The design's 3MF project manifest has edits without a base.");
     let triangles = 0;
     const stlIndexes = new Set();
     const partMesh = async (index, label) => {
         if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= MAX_PARTS || stlIndexes.has(index))
             fail(`${label} names no part file.`);
         stlIndexes.add(index);
-        const preloaded = partBuffers?.get(index);
-        const mesh = preloaded ? parseMeshBuffer(preloaded, label) : await readMesh(path.join(partsDir, `${index}.stl`), label);
+        let mesh;
+        if (partBuffers !== undefined) {
+            const preloaded = partBuffers.get(index);
+            if (!preloaded)
+                fail(`${label} is missing from verified part buffers.`);
+            mesh = parseMeshBuffer(preloaded, label);
+        }
+        else {
+            mesh = await readMesh(path.join(partsDir, `${index}.stl`), label);
+        }
         if ((triangles += mesh.triangles) > MAX_TOTAL_TRIANGLES)
             fail(`The project's new parts have more than ${MAX_TOTAL_TRIANGLES} triangles; decimate them first.`);
         return mesh;
