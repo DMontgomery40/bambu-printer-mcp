@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.130] – 2026-12-24
+
+- Add Phase 3 CAD physics and verification engine to `cad_run`: linear static displacement solver (`src/cad/structural.py`) with print-to-use binding and mesh/B-rep verification (`src/cad/structural_binding.py`), sampled motion/clearance/stop/spring kinematics (`src/cad/motion.py`), and deterministic revision-bound `design_checks` evidence (`src/cad/design-checks.ts`, `stl_sha256`, `three_mf_sha256`, `parameters_sha256`) with deterministic 3MF ZIP timestamps.
+- Extend `src/cad/purpose.py` with multi-part 3MF assembly evaluation, per-filament weighing, worst-direction jolt and screen/side press solvers, joint torque checks, bought hardware support, and rigid-body settling/bearing physics (`_gaps`, `_settles`, `LEVEL_MM`, `BORE_MM`) while preserving `_material_density()`, `material_declared`, and exact graded TPU Shore densities.
+- Add `example` input support to `cad_run` and ship new parametric cookbook examples (`spring_grip_mount`, `spring_grip_gauge`, and `axial_bar`), plus `threadpoolctl==3.8.0` in `src/cad/requirements.in`.
+- Validation runs the full live Python + `build123d` CAD test suite (`cad-purpose`, `cad-structural`, `cad-motion`, `cad-measure`, `cad-design-checks`, `cad-engine`, `cad-examples`, `cad-project-3mf`), `design-guidance`, `version-release`, and `mcpb-packaging`; no physical print was run.
+
 ## [1.1.129] – 2026-12-24
 
 - Gate design and slicing guidance strictly by printer hardware profile (`PrinterGuidanceContext`, `fdmCoreForPrinter`, `fdmMulticolorForPrinter`, `fdmFlexuresForPrinter`, `slicingGuidance`, `designPromptText`) so each Bambu Lab family (H3C 9-dock AMS-3H toolchanger with soft-TPU bypass dock rules, external TPU285 2.85 mm, and PLA Palette CMYKW optical color mixing; dual-nozzle H2D/H2D Pro/H2C/X2D; enclosed single-nozzle X1C/X1E/P1S/P2S/H2S/X1; open-frame A1/A1 mini/P1P; and neutral unconfigured fallback) receives only matching engineering and slicing guidance without cross-model leakage.

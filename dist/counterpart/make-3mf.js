@@ -272,6 +272,10 @@ async function writeAssemblies(objects, outPath, application, transforms = plate
     zip.file("_rels/.rels", RELATIONSHIPS);
     zip.file("3D/3dmodel.model", modelXml(objects, transforms, application));
     zip.file("Metadata/model_settings.config", modelSettingsXml(objects, Math.max(...objects.map(object => object.plate)), labels.plateNames));
+    // A fresh model has no file dates. A timestamp in any ZIP entry (even a directory)
+    // changes the printable bytes and would create a new revision on each identical run.
+    for (const entry of Object.values(zip.files))
+        entry.date = new Date(Date.UTC(1980, 0, 1));
     await publish(outPath, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } }));
 }
 /**
@@ -780,7 +784,7 @@ export async function writeCadProject3mf(manifest, partsDir, inputs, outPath) {
     for (const [name, entry] of Object.entries(zip.files)) {
         if (entry.dir)
             continue;
-        output.file(name, files.get(name) ?? await entry.async("nodebuffer"), { createFolders: false });
+        output.file(name, files.get(name) ?? await entry.async("nodebuffer"), { createFolders: false, date: entry.date });
     }
     await publish(outPath, await output.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } }));
     return { base: alias, changed };
