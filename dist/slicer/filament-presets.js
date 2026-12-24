@@ -239,6 +239,8 @@ function cleanDisplayName(name) {
     return name.replace(/\s*@BBL\s+.*$/i, "").replace(/\s*@System$/i, "").replace(/\s*@base$/i, "").trim() || name;
 }
 function matchesPrinter(flat, targetPreset, printerName) {
+    if (!targetPreset && !printerName)
+        return 0;
     const compatible = Array.isArray(flat.compatible_printers)
         ? flat.compatible_printers.filter((v) => typeof v === "string")
         : [];
