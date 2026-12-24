@@ -1600,8 +1600,8 @@ the pinned arguments above. `FUSION_MCP_HOST` and `FUSION_MCP_PORT` reach the
 server; the child process gets only `FUSION_*` settings, never printer access
 codes.
 
-The bridge uses port 9877 when `FUSION_MCP_PORT` is unset, as PRD §8.9 and
-Counterpart do. The add-in and the faust server default to 9876, which Blender's
+The bridge uses port 9877 when `FUSION_MCP_PORT` is unset, matching
+Counterpart. The add-in and the faust server default to 9876, which Blender's
 MCP add-on also uses, and while Blender holds that port the add-in can't listen
 there. The bridge passes the port to the faust server. The add-in reads
 `FUSION_MCP_PORT` from Fusion's environment, and Fusion started from the Dock or

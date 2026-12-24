@@ -1,7 +1,7 @@
 # Camera stream tools
 
 Contract version: **Bambu 1.1.52 and newer.** This is the contract for
-Counterpart's printer camera (PRD §8.6.1). Version 1.1.51 exposes only `camera_snapshot`.
+Counterpart's printer camera. Version 1.1.51 exposes only `camera_snapshot`.
 Clients must discover the three tools before using this capability and retain their snapshot fallback.
 
 Goal: one camera connection per printer, only while someone is watching; frames held in memory;
@@ -51,7 +51,7 @@ format: "image/jpeg", base64?, change, reason?}`.
   and thumbnail caches. Stream state is per server process, keyed by requested host and serial together. Host-only overrides therefore cannot reuse another printer's camera.
 - One native Sharp/libvips decode makes a 32×18 grayscale thumbnail at the requested frame rate.
   Resized JPEGs are cached for the current frame; no JavaScript pixel loop or per-frame helper starts.
-- Acceptance target from Counterpart PRD §8.6.1: under 2% Mac CPU for the camera path with one viewer; under 3 KB/s card and 30 KB/s full-screen image traffic; zero camera connections when idle. Hardware measurements must state their model, frame rate, size and observation window. The app stream consumer and generic MCP parity are separate work.
+- Target overhead: under 2% Mac CPU for the camera path with one viewer; under 3 KB/s card and 30 KB/s full-screen image traffic; zero camera connections when idle. Hardware measurements must state their model, frame rate, size and observation window. The app stream consumer and generic MCP parity are separate work.
 
 ## Bambu transports
 
