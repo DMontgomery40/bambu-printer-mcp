@@ -852,6 +852,32 @@ test("direct H3C inventory recommends only profiles that slice on the uniform fi
   assert.equal(wide.summary.loaded_slots, 9);
 });
 
+test("direct slicing keeps incompatible spools visible but only recommends matching H3C tools", async t => {
+  const {stockRack} = await import("./support/h3c.mjs");
+  const status = stockRack([]);
+  status.raw.ams.tray_exist_bits = "1800000000"; // AMS slots 35 and 36
+  Object.assign(status.raw.ams.ams[0].tray[8], {tray_type:"PETG", tray_info_idx:"GFG01"});
+  status.raw.device.nozzle.info[8].fila_id = "GFG01";
+  const extraFiles = Object.fromEntries(["GFA00","GFG01"].map(id => [id + ".json", {
+    name:id + " @BBL H3C", filament_id:id, filament_diameter:["1.75"], compatible_printers:["Bambu Lab H3C 0.4 nozzle"],
+  }]));
+  const inventory = async (args = {}) => (await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles",
+    override:true, status, bambuModel:"h3c", extraFiles, args})).inventory;
+  const two = await inventory();
+  assert.deepEqual(two.trays.filter(t => t.loaded).map(t => t.slot), [35,36]);
+  assert.equal(two.summary.recommended_slot, 36);
+  assert.equal(two.recommended.slot, 36);
+  assert.equal(two.load_filaments_all, two.recommended.load_filaments);
+  status.raw.ams.tray_exist_bits = "800000000";
+  assert.equal((await inventory()).recommended, null);
+  status.raw.ams.tray_exist_bits = "1800000000";
+  status.raw.device.nozzle.info[8].diameter = "0.6";
+  assert.equal((await inventory()).recommended, null);
+  Object.assign(status.raw.device.nozzle.info[8], {diameter:"0.4", type:"HH01"});
+  assert.equal((await inventory()).recommended, null);
+  assert.equal((await inventory({nozzle_volume_type:"high_flow"})).recommended.slot, 36);
+});
+
 test("five H3C docks with a genuine fault each stay unavailable for their own reason", async t => {
   const unverified = dock => `H3C nozzle at AMS-3H dock ${dock} is unverified. Re-read that hotend in Bambu Studio, then refresh the spools.`;
   const {propose} = await nineDockServer(t, {docks: [0, 2, 4, 5, 7], stat: 1, change: status => {

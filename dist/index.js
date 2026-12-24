@@ -823,7 +823,7 @@ function externalSpools(status, profiles, bambuModel, nozzleDiameter) {
         return { ...entry, loaded: known };
     });
 }
-function normalizePrinterFilamentInventory(status, profiles, bambuModel, nozzleDiameter) {
+function normalizePrinterFilamentInventory(status, profiles, bambuModel, nozzleDiameter, nozzleVolumeType) {
     const rawAms = status?.raw?.ams || status?.ams || {};
     const rack = (normalizeModel(status?.model) ?? bambuModel) === "h3c";
     const profileModel = rack ? "h3c" : bambuModel;
@@ -852,15 +852,26 @@ function normalizePrinterFilamentInventory(status, profiles, bambuModel, nozzleD
         }
     }
     const loadedTrays = trays.filter((tray) => tray.loaded);
-    const recommendedTray = loadedTrays.find((tray) => tray.slot === trayNow && tray.resolved_profile_path) ||
-        loadedTrays.find((tray) => tray.resolved_profile_path) ||
+    // An H3C tool can belong to a dock's external feeder instead of its AMS slot.
+    // Match by physical dock first. Keep every spool and its profile in the inventory.
+    const tools = rack ? reportedTools(status?.raw ?? {}, "h3c") : [];
+    const diameter = Number(normalizeFilamentNozzleDiameter(nozzleDiameter ?? DEFAULT_NOZZLE_DIAMETER));
+    const flow = rack && resolveNozzleVolumeType(nozzleVolumeType) === "High Flow" ? "highflow" : "standard";
+    const compatible = loadedTrays.filter(tray => {
+        if (!tray.resolved_profile_path)
+            return false;
+        const tool = tools.find(t => tray.tray_id !== null && t.dock === tray.tray_id + 1);
+        return !tool || (tool.slot === tray.slot && tool.flow === flow && Math.abs(tool.diameterMm - diameter) <= 0.0001);
+    });
+    const recommendedTray = compatible.find(tray => tray.slot === trayNow) ||
+        compatible[0] ||
         null;
     const recommendedReason = recommendedTray?.slot === trayNow
         ? "current AMS slot with resolved slicer profile"
         : recommendedTray
             ? "first loaded AMS slot with resolved slicer profile"
             : null;
-    const allProfilePaths = Array.from(new Set(loadedTrays
+    const allProfilePaths = Array.from(new Set(compatible
         .map((tray) => tray.resolved_profile_path)
         .filter((candidate) => Boolean(candidate))));
     const emptySlots = trays.filter((tray) => !tray.loaded).length;
@@ -2165,7 +2176,7 @@ class BambuPrinterMCPServer {
             if (name)
                 throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
             const model = freshSpools ? checkedSpoolModel(status, bambuModel) : bambuModel;
-            const inventory = normalizePrinterFilamentInventory(status, profiles, model, nozzleDiameter);
+            const inventory = normalizePrinterFilamentInventory(status, profiles, model, nozzleDiameter, nozzleVolumeType);
             return { status, inventory, model };
         };
         let { status, inventory, model } = await read();
@@ -2588,6 +2599,10 @@ class BambuPrinterMCPServer {
                                 nozzle_diameter: {
                                     type: "string",
                                     description: "Optional nozzle diameter used when resolving model-specific filament profile JSONs (default: 0.4)."
+                                },
+                                nozzle_volume_type: {
+                                    type: "string", enum: [...VALID_NOZZLE_VOLUME_TYPES],
+                                    description: "Flow rating to use when recommending an H3C spool for a uniform slice."
                                 }
                             }
                         }
@@ -4019,7 +4034,7 @@ class BambuPrinterMCPServer {
                     case "get_printer_filaments": {
                         const normalizedModel = optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel);
                         const nozzleDiam = String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER);
-                        result = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, normalizedModel, nozzleDiam);
+                        result = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, normalizedModel, nozzleDiam, false, undefined, args?.nozzle_volume_type);
                         break;
                     }
                     case "resolve_3mf_ams_slots": {
@@ -4597,7 +4612,7 @@ class BambuPrinterMCPServer {
                             bambuSerial &&
                             bambuToken) {
                             try {
-                                const liveFilaments = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, sliceModel, nozzleDiam);
+                                const liveFilaments = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, sliceModel, nozzleDiam, false, undefined, args?.nozzle_volume_type);
                                 if (liveFilaments.recommended?.load_filaments) {
                                     sliceBambuOptions.loadFilaments = liveFilaments.recommended.load_filaments;
                                 }
@@ -4704,7 +4719,7 @@ class BambuPrinterMCPServer {
                             bambuSerial &&
                             bambuToken) {
                             try {
-                                const liveFilaments = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, sliceModel, nozzleDiam);
+                                const liveFilaments = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, sliceModel, nozzleDiam, false, undefined, args?.nozzle_volume_type);
                                 if (liveFilaments.recommended?.load_filaments) {
                                     sliceBambuOptions.loadFilaments = liveFilaments.recommended.load_filaments;
                                 }
@@ -4820,7 +4835,7 @@ class BambuPrinterMCPServer {
                             if (!explicitSlicerProfile) {
                                 extra.signal.throwIfAborted();
                                 try {
-                                    const liveFilaments = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, printModel, printNozzle);
+                                    const liveFilaments = await this.getResolvedPrinterFilamentInventory(host, bambuSerial, bambuToken, printModel, printNozzle, false, undefined, args?.nozzle_volume_type);
                                     if (liveFilaments.recommended?.load_filaments) {
                                         autoSliceOptions.loadFilaments = liveFilaments.recommended.load_filaments;
                                     }
