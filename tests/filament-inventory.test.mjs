@@ -831,6 +831,27 @@ test("uniform H3C slicing never offers a 2.85 mm profile on the Standard path, e
   assert.ok(single.trays.every(tray => tray.profile.endsWith("usable.json")));
 });
 
+test("direct H3C inventory recommends only profiles that slice on the uniform filament path", async t => {
+  const {nineDocks} = await import("./support/h3c.mjs");
+  const status = nineDocks([]);
+  for (const tray of status.raw.ams.ams[0].tray) Object.assign(tray, {tray_type:"TPU", tray_info_idx:"GFU02"});
+  const wrong = {name:"Bambu TPU @BBL H3C", filament_id:"GFU02", filament_type:["TPU"], filament_diameter:["2.85"],
+    compatible_printers:["Bambu Lab H3C 0.4 nozzle"], filament_extruder_variant:["Direct Drive Standard"]};
+  const right = {...wrong, name:"Bambu TPU alternative", filament_diameter:["1.75"]};
+  const inventory = async (extraFiles, bambuModel = "h3c") => (await inventoryFixture(t, {
+    binary:"bin/studio", profiles:"profiles", override:true, status, bambuModel, extraFiles,
+  })).inventory;
+  for (const model of ["h3c", ""]) {
+    const both = await inventory({"wide.json":wrong, "usable.json":right}, model);
+    assert.equal(path.basename(both.recommended.load_filaments), "usable.json");
+    assert.ok(both.trays.every(t => t.resolved_profile_path === both.recommended.load_filaments));
+  }
+  const wide = await inventory({"wide.json":wrong});
+  assert.equal(wide.recommended, null);
+  assert.equal(wide.load_filaments_all, null);
+  assert.equal(wide.summary.loaded_slots, 9);
+});
+
 test("five H3C docks with a genuine fault each stay unavailable for their own reason", async t => {
   const unverified = dock => `H3C nozzle at AMS-3H dock ${dock} is unverified. Re-read that hotend in Bambu Studio, then refresh the spools.`;
   const {propose} = await nineDockServer(t, {docks: [0, 2, 4, 5, 7], stat: 1, change: status => {

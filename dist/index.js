@@ -645,6 +645,9 @@ function resolveFilamentProfileCandidates(index, trayInfoIdx, bambuModel, nozzle
     }
     const bareName = baseName.replace(/\s*@base$/i, "");
     const normalizedModel = bambuModel?.trim().toLowerCase();
+    // Direct inventory and slice_stl use one uniform path unless a proposal specifies a hotend per filament.
+    if (!h3c && normalizedModel === "h3c")
+        h3c = { flow: "Standard", perFilament: false };
     const normalizedNozzle = normalizeFilamentNozzleDiameter(nozzleDiameter);
     const modelCode = normalizedModel ? FILAMENT_MODEL_CODES[normalizedModel] : undefined;
     const printerName = normalizedModel ? BAMBU_FILAMENT_PRINTER_NAMES[normalizedModel] : undefined;
@@ -823,6 +826,7 @@ function externalSpools(status, profiles, bambuModel, nozzleDiameter) {
 function normalizePrinterFilamentInventory(status, profiles, bambuModel, nozzleDiameter) {
     const rawAms = status?.raw?.ams || status?.ams || {};
     const rack = (normalizeModel(status?.model) ?? bambuModel) === "h3c";
+    const profileModel = rack ? "h3c" : bambuModel;
     // An empty dock can retain product and colour from the removed spool.
     // Older reports lacking a presence mask still use their tray state.
     const present = rack && rawAms.tray_exist_bits !== undefined ? rackBits(rawAms.tray_exist_bits) ?? 0n : undefined;
@@ -844,7 +848,7 @@ function normalizePrinterFilamentInventory(status, profiles, bambuModel, nozzleD
             if (slot === undefined)
                 continue;
             const state = present !== undefined && !(present & (1n << BigInt(slot))) ? 0 : parseIntegerOrNull(tray?.state) ?? 0;
-            trays.push(trayEntry(profiles, tray, { amsId, trayId, slot, state, present: trayPresent(rawAms, amsId, trayId) }, bambuModel, nozzleDiameter));
+            trays.push(trayEntry(profiles, tray, { amsId, trayId, slot, state, present: trayPresent(rawAms, amsId, trayId) }, profileModel, nozzleDiameter));
         }
     }
     const loadedTrays = trays.filter((tray) => tray.loaded);
