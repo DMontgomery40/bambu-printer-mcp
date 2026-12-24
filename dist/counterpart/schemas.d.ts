@@ -46,11 +46,7 @@ export type PrintProgress = {
         bed?: Temperature;
         chamber?: number;
     };
-    activeFilament?: {
-        slot?: string;
-        material?: string;
-        color?: string;
-    };
+    activeFilament?: import("./active-filament.js").ActiveFilament;
     problems: Problem[];
     printAdvisory?: PrintAdvisory;
 };
@@ -404,8 +400,20 @@ export declare const PRINT_PROGRESS_OUTPUT_SCHEMA: {
                 slot: {
                     type: string;
                 };
+                label: {
+                    type: string;
+                    maxLength: number;
+                };
                 material: {
                     type: string;
+                };
+                name: {
+                    type: string;
+                    maxLength: number;
+                };
+                nameSource: {
+                    type: string;
+                    enum: string[];
                 };
                 color: {
                     type: string;

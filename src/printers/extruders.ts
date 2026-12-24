@@ -8,7 +8,7 @@
  * temperature in the low 16 bits and the target in the high 16. Pure and
  * display only: never a safety decision.
  */
-import { AMS_3H, h3cTrayIndex } from "../ams-rack.js";
+import { AMS_3H, h3cTrayIndex, isH3cExternal } from "../ams-rack.js";
 import { finiteNumber } from "../safety/printer-state.js";
 
 export type NozzleTemperature = {
@@ -51,10 +51,14 @@ export function activeExtruder(raw: Record<string, any> | undefined): Record<str
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-/** H3C tray_now can lag behind a tool change. A reported unload also supersedes it. */
+/** The AMS-3H tray or external spool in use. H3C tray_now can lag behind a tool change. A reported unload also supersedes it. */
 export function activeRackTray(raw: Record<string, any>): number | undefined {
   const snow = unsigned32(activeExtruder(raw)?.snow);
-  if (snow !== undefined) return h3cTrayIndex((snow >> 8) & 0xff, snow & 0xff);
+  if (snow !== undefined) {
+    const unit = (snow >> 8) & 0xff, slot = snow & 0xff;
+    // An external spool has the single slot 0. Slot 0xff is none, even with a spool's number above it.
+    return isH3cExternal(unit) && slot === 0 ? unit : h3cTrayIndex(unit, slot);
+  }
   const local = finiteNumber(raw.ams?.tray_now);
   return local === undefined ? undefined : h3cTrayIndex(AMS_3H, local);
 }

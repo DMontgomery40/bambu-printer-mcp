@@ -9,7 +9,12 @@ export declare function describeAmsTrayRange(options?: AmsTrayValueOptions): str
 export declare function normalizeBridgeAmsTrayValue(value: unknown, label: string, options?: AmsTrayValueOptions): number;
 export declare function normalizeAmsMappingObject(mapping: Record<string, unknown>, label?: string, options?: AmsTrayValueOptions): number[];
 export declare function hasAmsMappingInput(value: unknown): boolean;
-/** Flat wire entries use -1 for dual-nozzle virtual trays; ams_mapping2 identifies their spool. */
+/**
+ * use_ams as Bambu Studio 7aff212e sends it for an H3C (SelectMachine.cpp:3009-3033, 3836-3851). It counts only 254 and
+ * 255 as external, so a job on 247-253 alone still sends true, and one on 254 or 255 alone, or without an AMS, false.
+ */
+export declare function h3cUseAms(mapping: number[], raw: Record<string, any>): boolean;
+/** Flat wire entries use -1 for dual-nozzle virtual trays, and for the same two on an H3C; ams_mapping2 identifies their spool. */
 export declare function bridgeAmsMappingValue(value: number, dualNozzle?: boolean): number;
 /** Select an external spool only from a verified physical nozzle on dual-nozzle printers. */
 export declare function externalTrayForNozzle(nozzle: number | undefined, dualNozzle?: boolean): number;

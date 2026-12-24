@@ -1,7 +1,9 @@
 import { PrinterRefusal } from "../refusal.js";
 import { studioDownloadedText } from "../studio-hms-text.js";
+import { h3cManualFeedRefusal } from "../ams-rack.js";
 import { h3cFeeds } from "./h3c.js";
-import { trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
+import { checkExpectedSpool } from "./expected-spools.js";
+import { reportedAt, trayIdNumber, trayPresent, trayReading, hasSpoolTag } from "../counterpart/tray-presence.js";
 import { HIDDEN_HMS } from "./hidden-hms.js";
 import { isDualNozzleModel, normalizeMaterial, normalizeModel } from "./limits.js";
 import { assertNotStatusOnly, statusOnlyModel, statusOnlyModelFromSerial } from "./status-only-models.js";
@@ -429,12 +431,12 @@ function externalTray(raw, trayIndex, model) {
     const slots = raw.vir_slot;
     const dualNozzle = isDualNozzleModel(model);
     if (Array.isArray(slots)) {
-        const selected = slots.filter((slot) => Number(slot?.id) === trayIndex);
+        const selected = slots.filter((slot) => trayIdNumber(slot?.id) === trayIndex);
         if (selected.length === 1 && (dualNozzle || slots.length === 1))
             return selected[0];
         // X1C firmware 01.12 reports its single external slot as id 255 (ams_id 255, slot 0) while
         // tray_now is 254. One external slot on a single-nozzle printer is unambiguous.
-        if (!dualNozzle && slots.length === 1 && [254, 255].includes(Number(slots[0]?.id)) && [254, 255].includes(trayIndex))
+        if (!dualNozzle && slots.length === 1 && [254, 255].includes(trayIdNumber(slots[0]?.id) ?? -1) && [254, 255].includes(trayIndex))
             return slots[0];
         if (dualNozzle && selected.length === 0 && slots.length > 0)
             throw new Error(`External spool ${trayIndex} is not in the fresh per-nozzle report; cannot verify the selected material.`);
@@ -449,14 +451,11 @@ function mappedTray(raw, index) {
     // An AMS-HT tray index is the unit's own id, with its single slot 0 (Bambu Studio DevFilaSystem.cpp:367-368).
     const unit = index >= 128 ? index : Math.floor(index / 4);
     const slot = index >= 128 ? 0 : index % 4;
-    const units = raw.ams?.ams;
-    const matching = Array.isArray(units) ? units.filter((value) => trayIdNumber(value?.id) === unit) : [];
-    const ams = matching.length === 1 ? matching[0] : undefined;
-    const trays = Array.isArray(ams?.tray) ? ams.tray.filter((value) => trayIdNumber(value?.id) === slot) : [];
-    const tray = trays.length === 1 ? trays[0] : undefined;
+    const ams = reportedAt(raw.ams?.ams, unit);
+    const tray = reportedAt(ams?.tray, slot);
     if (!object(tray))
         throw new Error(`AMS mapped slot ${index} is not present in the fresh printer report.`);
-    const local = index >= 128 && ams.tray_exist_bits !== undefined;
+    const local = index >= 128 && ams?.tray_exist_bits !== undefined;
     if (local || (raw.ams?.tray_exist_bits !== undefined && (index < 16 || (index >= 128 && index <= 135)))) {
         const present = trayPresent(raw.ams, unit, slot);
         if (present === undefined)
@@ -464,6 +463,8 @@ function mappedTray(raw, index) {
         if (!present)
             throw new Error(`AMS mapped slot ${index} is reported empty.`);
     }
+    if (trayReading(raw.ams, unit, slot, hasSpoolTag(tray)))
+        throw new Error(`The printer is still reading AMS slot ${index}. Refresh its filament before printing.`);
     return tray;
 }
 /** Verifies reported configuration, not a physical nozzle/spool inspection. */
@@ -515,6 +516,8 @@ export function validatePrinterState(status, requirements) {
     if (indices.length !== expectedDiameters.length || (!requirements.usedNozzleIndices && nozzles.length !== expectedDiameters.length)) {
         throw new Error("Nozzle selection is missing or ambiguous; specify each used nozzle and verify its reported diameter.");
     }
+    // Only the H3C's own checks verify the 2.85 mm external spool that a TPU285 hotend needs.
+    const rackFlows = rack ? ["tpu285"] : [];
     expectedDiameters.forEach((diameter, position) => {
         const nozzle = nozzles.find(value => value.index === indices[position]);
         if (!Number.isFinite(diameter) || diameter <= 0 || !nozzle || Math.abs(nozzle.diameter - diameter) > 0.0001)
@@ -524,7 +527,7 @@ export function validatePrinterState(status, requirements) {
         if (requirements.nozzleTypes !== undefined && (!["stainlesssteel", "hardenedsteel", "tungstencarbide", "brass"].includes(expectedType) || expectedType !== nozzle.type)) {
             throw new Error(`Printer nozzle ${indices[position]} type is unknown or does not match the job.`);
         }
-        if ((tools || requirements.nozzleFlows !== undefined) && (!["standard", "highflow", "tpuhighflow", "e3dhighflow"].includes(expectedFlow) || expectedFlow !== nozzle.flow)) {
+        if ((tools || requirements.nozzleFlows !== undefined) && (!["standard", "highflow", "tpuhighflow", "e3dhighflow", ...rackFlows].includes(expectedFlow) || expectedFlow !== nozzle.flow)) {
             throw new Error(`Printer nozzle ${indices[position]} flow variant is unknown or does not match the job.`);
         }
     });
@@ -535,7 +538,8 @@ export function validatePrinterState(status, requirements) {
         const positions = requirements.usedFilamentPositions ?? materials.map((_, index) => index);
         // 255 is the right/main nozzle external spool only on dual-nozzle printers.
         const dualNozzle = isDualNozzleModel(model);
-        const maxTray = dualNozzle ? 255 : 254;
+        // It is dock 1's on an H3C, whose feeds are already checked against its docks.
+        const maxTray = dualNozzle || rack ? 255 : 254;
         if (!positions.length)
             throw new Error("A declared material is required for each used filament or external spool.");
         for (const position of positions) {
@@ -567,6 +571,10 @@ export function validatePrinterState(status, requirements) {
             const projectType = rack && requirements.filamentTypes?.[position];
             if (projectType && reportedType && reportedType.toUpperCase() !== projectType.toUpperCase())
                 throw new Error(`Reported material ${reportedType} in slot ${trayIndex} does not match the sliced filament ${projectType}.`);
+            const handFeed = rack?.get(trayIndex)?.handFeed === true;
+            checkExpectedSpool(requirements.expectedSpools, position, trayIndex, tray, handFeed);
+            if (handFeed && requirements.autoMatched)
+                throw new PrinterRefusal("printer-not-ready", h3cManualFeedRefusal(trayIndex));
             const nozzleMin = trayRange(tray?.nozzle_temp_min, "minimum");
             const nozzleMax = trayRange(tray?.nozzle_temp_max, "maximum");
             if (nozzleMin !== undefined && nozzleMax !== undefined && nozzleMin > nozzleMax)

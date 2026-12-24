@@ -66,7 +66,10 @@ export function parseProcessOverrides(args: Record<string, unknown> | undefined,
 }
 
 /** The process profile with the overrides written over its values. */
-export function applyProcessOverrides(profile: Record<string, unknown>, overrides: ProcessOverrides): Record<string, unknown> {
+export function applyProcessOverrides(
+  profile: Record<string, unknown>, overrides: ProcessOverrides,
+  slicer: "bambustudio" | "orcaslicer" | "orcaslicer-bambulab",
+): Record<string, unknown> {
   const { wall_loops_floor: wallFloor, sparse_infill_density_floor: densityFloor, ...exact } = overrides;
   const out: Record<string, unknown> = { ...profile };
   const number = (value: unknown) => {
@@ -75,5 +78,12 @@ export function applyProcessOverrides(profile: Record<string, unknown>, override
   };
   if (wallFloor !== undefined && (number(out.wall_loops) ?? -1) < Number(wallFloor)) out.wall_loops = wallFloor;
   if (densityFloor !== undefined && (number(out.sparse_infill_density) ?? -1) < Number.parseFloat(densityFloor)) out.sparse_infill_density = densityFloor;
+  // At 100% the slicer only accepts sparse patterns it can also use on a top surface.
+  // Studio offers Rectilinear here in its UI. Its preset spells that "zig-zag", distinct from "zigzag".
+  if (exact.sparse_infill_density === "100%") {
+    const rectilinear = slicer === "bambustudio" ? "zig-zag" : "rectilinear";
+    const solid = [rectilinear, "concentric", "alignedrectilinear", "hilbertcurve", "archimedeanchords", "octagramspiral"];
+    if (!solid.includes(String(out.sparse_infill_pattern))) out.sparse_infill_pattern = rectilinear;
+  }
   return { ...out, ...exact };
 }

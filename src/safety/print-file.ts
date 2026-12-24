@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { supportedNozzle, type FilamentNozzle } from '../h3c-nozzles.js';
+import { filamentDiameter, is285Filament, studioVolume, supportedNozzle, type FilamentNozzle } from '../h3c-nozzles.js';
 import { readBoundedPrintFile, loadSafe3mfArchive } from './archive.js';
 import { projectFilaments, type ProjectFilament } from "../ams-mapping.js";
 import { MACHINE_LIMITS, fileModelFitsPrinter, isDualNozzleModel, normalizeMaterial, normalizeModel, validateStartupPurgeTemperature, validateTemperature } from './limits.js';
@@ -71,7 +71,7 @@ function consistent<T>(values: unknown[], convert: (v: unknown)=>T|undefined, fi
   return converted[0]!;
 }
 // Studio uses the Standard filament variant for Hybrid (volume 2).
-const filamentFlows:Record<string,string>={'0':'Standard','1':'High Flow','2':'Standard','3':'TPU High Flow','5':'E3D High Flow'};
+const filamentFlows:Record<string,string>={'0':'Standard','1':'High Flow','2':'Standard','3':'TPU High Flow','4':'TPU285','5':'E3D High Flow'};
 
 /** Studio writes a dense virtual rack for Nozzle Manual jobs. A filament's
  * group indexes that rack, never the physical dock. Require both the
@@ -86,6 +86,7 @@ function inspectRack(project: Metadata, headers: Metadata[], groups: number[], p
   const counts = values('extruder_nozzle_count');
   const normalize = (v:string) => v.toLowerCase().replace(/[ _-]+/g,'_');
   if (!manual) {
+    if (flow === 'tpu285' && !supportedNozzle(primary, flow)) fail('H3C TPU285 has an unsupported nozzle diameter');
     if (mode.some(v => String(v) !== '0') || counts.some(v => String(v) !== '9') ||
         diameters.some(ds => ds.length !== 9 || ds.some(d => !NUMBER.test(d) || Number(d) !== primary)) ||
         flows.some(fs => fs.length !== 9 || fs.some(f => normalize(f) !== flow)) ||
@@ -133,7 +134,7 @@ function inspectRack(project: Metadata, headers: Metadata[], groups: number[], p
   return groups.map((group,i) => {
     const nozzle = rack[group];
     if (!nozzle || ids[i] !== String(group) || !NUMBER.test(projectDiameters[i]) || Number(projectDiameters[i]) !== nozzle.diameter ||
-        volumes[i] !== (nozzle.flow === 'standard' ? '0' : '1'))
+        volumes[i] !== String(studioVolume(nozzle)))
       return fail(`H3C filament ${i+1} diameter or flow contradicts its hotend group`);
     return nozzle;
   });
@@ -144,7 +145,7 @@ function inspectRack(project: Metadata, headers: Metadata[], groups: number[], p
  * Match the declared 1-based self index and variant, never truncate the table
  * or borrow the slicer's row-zero fallback for a missing selection.
  */
-function firstLayerTemperatures(project:Metadata, headers:Metadata[], count:number):number[] {
+function firstLayerTemperatures(project:Metadata, headers:Metadata[], count:number, model:string):number[] {
   const key='nozzle_temperature_initial_layer';
   const field='first-layer nozzle temperature';
   const temperatures=(value:unknown):number[]|undefined=>{
@@ -162,7 +163,8 @@ function firstLayerTemperatures(project:Metadata, headers:Metadata[], count:numb
   const table=temperatures(project[key]);
   const variants=list(project.filament_extruder_variant);
   const ids=list(project.filament_self_index);
-  const validVariant=(value:string)=>/^(Direct Drive|Bowden) (Standard|High Flow|Hybrid|TPU High Flow|E3D High Flow)$/.test(value);
+  const validVariant=(value:string)=>/^(Direct Drive|Bowden) (Standard|High Flow|Hybrid|TPU High Flow|E3D High Flow)$/.test(value)
+    || (model==='h3c' && value==='Direct Drive TPU285');
   if(!table || variants.length!==table.length || ids.length!==table.length ||
      variants.some(v=>!validVariant(v)) || ids.some(id=>!/^[1-9]\d*$/.test(id) || Number(id)>count))
     return fail(`unknown or malformed ${field} variant table`);
@@ -469,7 +471,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   let rackChange: {position: number; selected: boolean} | undefined;
   let rackFirstLayer:number[]|undefined;
   const rackStartupTarget=(position:number,offset:number):number=>{
-    rackFirstLayer??=firstLayerTemperatures(project,headers,materials.length);
+    rackFirstLayer??=firstLayerTemperatures(project,headers,materials.length,model);
     const first=rackFirstLayer[position];
     validateTemperature('nozzle',first,model,[materials[position]]);
     return first-offset;
@@ -732,7 +734,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
           // first-layer targets. Check every base and derived target, never use
           // editable maxima or an unchecked offset as thermal evidence.
           if(code!=='M104' || !h2cStartup(index) || args.size!==2 || args.get('O')!==-80 || !Number.isNaN(args.get('A')!)) fail('unsupported H2C startup offset parameters');
-          const targets=firstLayerTemperatures(project,headers,materials.length);
+          const targets=firstLayerTemperatures(project,headers,materials.length,model);
           for(let position=0;position<targets.length;position++) {
             validateTemperature('nozzle',targets[position],model,[materials[position]]);
             const preheat=Math.max(0,targets[position]-80);
@@ -905,10 +907,22 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
     const variants=consistent(metadataValues(headers,['filament_extruder_variant']),value=>{
       const entries=list(value);return entries.length===materials.length?entries:undefined;
     },'H3C filament flow variants');
+    // Old 1.75 mm files may omit strand diameter. A TPU285 group needs positive
+    // evidence in the selected plate, and a project table can never contradict it.
+    const diameterRows=metadataValues(metadata,['filament_diameter']);
+    const strandSizes=diameterRows.length ? consistent(diameterRows,value=>{
+      const sizes=list(value).map(filamentDiameter);
+      return sizes.length===materials.length && sizes.every((d):d is number=>d!==undefined) ? sizes : undefined;
+    },'H3C filament diameter') : undefined;
+    const hasSelectedSizes=metadataValues(headers,['filament_diameter']).length>0;
     for(const index of filamentNozzles ? filamentNozzles.keys() : used) {
       const flow=volumes && filamentFlows[volumes[index]];
       if(!flow || variants[index]!==`Direct Drive ${flow}` || flow.toLowerCase().replace(/ /g,'_')!==(filamentNozzles?.[index].flow ?? nozzleFlows![0]))
         fail('H3C selected filament flow contradicts the nozzle flow');
+      if(flow==='TPU285' && (!hasSelectedSizes || materials[index]!=='TPU'))
+        fail('H3C TPU285 hotend needs a declared 2.85 mm TPU filament');
+      if(strandSizes && is285Filament(strandSizes[index])!==(flow==='TPU285'))
+        fail('H3C filament diameter contradicts its hotend. Only the TPU285 hotend uses 2.85 mm filament');
     }
   }
   return {model,nozzleDiameters,materials,usedFilamentPositions:[...used].sort((a,b)=>a-b),plateInternalPath,sha256,maxNozzleTemperature,maxBedTemperature,maxChamberTemperature,bedType,selectsAms,nozzleTypes,nozzleFlows,filamentNozzleIndices,

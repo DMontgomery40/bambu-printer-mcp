@@ -45,11 +45,13 @@ interface BambuPrintOptionsInternal {
     extruderCaliManualMode?: number;
     timelapse?: boolean;
     amsMapping?: number[];
-    /** Spools actually chosen during automatic resolution, before the preflight report arrives. */
+    /** Spools actually chosen during automatic resolution, before the preflight report arrives. None may need loading by hand. */
     matchedRack?: Map<number, {
         filamentId: string;
         rgb: string;
     }>;
+    /** Spools a person chose, checked against every report up to the print command. */
+    expectedSpools?: PrinterStateRequirements["expectedSpools"];
     /**
      * Per-used-filament absolute tray index, one entry per position in the
      * selected plate's `filament_ids`. Example: plate uses project filament 1
@@ -256,7 +258,8 @@ export declare class BambuImplementation {
     /**
      * Declare an AMS slot's or the external spool's filament (set_ams_slot). Reads a fresh report first and refuses
      * while a job is active, sends Studio's ams_filament_setting, then reads fresh reports until the slot shows what
-     * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed).
+     * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed). A spool name
+     * stays on this server, and is saved only when the same read-back proves the whole declaration.
      */
     setAmsSlot(host: string, serial: string, token: string, request: AmsSlotRequest, options?: {
         readBackMs?: number;

@@ -113,13 +113,13 @@ for (const [name, options] of [
 test("H3C inventory prefers the active dock or unload over a stale local tray", async t => {
   const tray = id => ({ id, state: 11, tray_info_idx: "GFL99", tray_type: "PLA" });
   const ams = { tray_now: "8", ams: [{ id: "32", tray: [tray("8"), tray("0")] }] };
-  for (const [snow, expected] of [[8192, 28], [0xffff, null], [undefined, 36]]) {
+  for (const [snow, expected, source] of [[8192, 28, "ams"], [0xf800, 248, "external"], [0xf8ff, null, null], [0xffff, null, null], [undefined, 36, "ams"]]) {
     const raw = { ams, device: { extruder: { state: 2, info: [{ id: 0, snow }] } } };
     const { inventory } = await inventoryFixture(t, {
       binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles",
       bambuModel: "h3c", status: { connected: true, model: "H3C", status: "IDLE", raw },
     });
-    assert.equal(inventory.current_slot, expected);
+    assert.deepEqual([inventory.current_slot, inventory.current_source], [expected, source]);
     assert.deepEqual(inventory.trays.map(tray => tray.slot), [36, 28]);
   }
 });
@@ -128,7 +128,7 @@ test("a running MCP finds H3C PLA Wood after Studio is installed at its previous
   const {freshH3c} = await import("./support/h3c.mjs");
   const status = freshH3c();
   const tray = Array.from({ length: 9 }, (_, i) => ({ id: String(8 - i), state: 11, tray_info_idx: "GFA16",
-    tray_type: "PLA", tray_sub_brands: "PLA Wood", tray_color: "995F11FF" }));
+    tray_type: "PLA", tray_sub_brands: "PLA Wood", tag_uid: "0123456789AC", tray_color: "995F11FF" }));
   status.raw.ams.ams[0].tray = tray;
   status.raw.ams.tray_exist_bits = "1ff0000000";
   Object.assign(status.raw.device.nozzle, {exist: 0x1ff0000, hc: 0x1ff, info: tray.map(({id}) => ({
@@ -161,11 +161,27 @@ test("a running MCP finds H3C PLA Wood after Studio is installed at its previous
   assert.equal(await fs.realpath(installed.single.profile), await fs.realpath(expected));
 });
 
+test("direct inventory uses the same tagged identity as live progress, including dock 7 of an AMS-3H", async t => {
+  const colourCodes = [{fila_id:"GFG01", color_code:"P1", fila_color:["#F9C1BD80"], fila_color_name:{en:"Translucent Pink"}}];
+  const base = {state:11,tray_type:"PETG",tray_sub_brands:"PETG Translucent",tray_info_idx:"GFG01",tray_color:"F9C1BD80",tray_id_name:"G01-P1"};
+  const ams = {tray_now:"6",tray_exist_bits:"c00000000",tray_read_done_bits:"1ff0000000",tray_reading_bits:"0",ams:[{id:"32",tray:[
+    {...base,id:"6",tag_uid:"01234567890ABC"},{...base,id:"7"},{...base,id:"8",tag_uid:"01234567890ABD"}]}]};
+  const status = {connected:true,model:"H3C",status:"RUNNING",raw:{ams}};
+  const {inventory} = await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", override:true,
+    status, colourCodes, bambuModel:"h3c"});
+  assert.equal(inventory.current_slot,34);
+  assert.deepEqual(inventory.trays.map(row=>[row.slot,row.label,row.loaded,row.spool_name]),[
+    [34,"AMS-3H 7",true,"Translucent Pink PETG"],[35,"AMS-3H 8",true,"PETG Translucent"],[36,"AMS-3H 9",false,null],
+  ]);
+});
+
 test("a running MCP drops stale profile matches and colour names when Studio replaces its tree", async t => {
+  const tagged = structuredClone(ONE_TRAY);
+  tagged.ams.ams[0].tray[0].tag_uid = "0123456789AB";
   const colours = en => [{ fila_id: "GFL99", fila_color: ["#FFFFFFFF"], fila_color_name: { en } }];
   const { inventory, read, filamentDir } = await inventoryFixture(t, {
     binary: "BambuStudio.app/Contents/MacOS/BambuStudio", profiles: "BambuStudio.app/Contents/Resources/profiles",
-    colourCodes: colours("White"),
+    status: tagged, colourCodes: colours("White"),
   });
   assert.equal(inventory.summary.resolved_profile_slots, 1);
   assert.equal(inventory.trays[0].spool_name, "White PLA");
@@ -213,10 +229,68 @@ test("filament inventory remains available when the profile directory cannot be 
   assert.equal(inventory.recommended, null);
 });
 
+test("one HT feeder cannot borrow a name from an invalid local tray or recommend a duplicate", async t => {
+  const zero = {id:"0",state:11,tray_type:"PLA",tray_info_idx:"GFL99",tray_color:"000000FF"};
+  const other = {id:"1",state:11,tray_type:"PETG",tray_info_idx:"GFG01",tray_id_name:"G01-P1",tray_color:"F9C1BD80",tag_uid:"10203040"};
+  const colourCodes = [{fila_id:"GFG01",color_code:"P1",fila_color:["#F9C1BD80"],fila_color_name:{en:"Translucent Pink"}}];
+  for (const [tray,wanted] of [[[other, zero],"PLA"], [[{...other,id:"0"},zero],null]]) {
+    const ams = {tray_now:"129",ams:[{id:"129",tray}]};
+    const status = {connected:true,model:"P1S",status:"IDLE",ams,raw:{ams}};
+    const {inventory} = await inventoryFixture(t,{status,colourCodes,binary:"Bambu Studio/bambu-studio.exe",profiles:"Bambu Studio/resources/profiles"});
+    assert.deepEqual(inventory.trays.map(row=>[row.slot,row.spool_name]),[[129,wanted]]);
+    if (!wanted) {
+      assert.equal(inventory.trays[0].loaded,false);
+      assert.equal(inventory.recommended,null);
+    }
+  }
+});
+
+test("dual inventory and proposals use the active extruder, never the parked nozzle", async t => {
+  const tray = id => ({id, state:11, tray_type:"PLA", tray_info_idx:"GFL99", tray_color:"000000FF"});
+  for (const [info,current,both] of [
+    [undefined,null,true],
+    [[{id:1,snow:0xfe00}],null,true],
+    [[{id:1,snow:0xfe00},{id:0,snow:0}],0,true],
+    [[{id:1,snow:0xfe00},{id:0,snow:0xff00}],255,true],
+    [[{id:1,snow:0xfe00},{id:0,snow:0xff00}],255,false],
+  ]) {
+    const raw = {device:info ? {extruder:{state:0,info}} : {chamber:{state:0}}, ams:{tray_now:"254",ams:[{id:"0",tray:[tray("0")]}]},vir_slot:both ? [tray("254"),tray("255")] : [tray("255")]};
+    const opts = {binary:"Bambu Studio/bambu-studio.exe", profiles:"Bambu Studio/resources/profiles", bambuModel:"h2d",
+      status:{connected:true,model:"H2D",status:"IDLE",raw},extraFiles:{"Generic PLA @BBL H2D.json":{name:"Generic PLA @BBL H2D",filament_id:"GFL99"}}};
+    const {inventory}=await inventoryFixture(t,opts);
+    assert.equal(inventory.current_slot,current);
+    const {inventory:proposal}=await inventoryFixture(t,{...opts,tool:"counterpart_propose_filaments",args:{filaments:[],single:{}}});
+    if (current === 255 && both) {
+      assert.equal(proposal.problems[0].code, "choose-external", "both external holders still need a choice");
+      assert.equal(proposal.single.selectedSlot, undefined);
+      continue;
+    }
+    assert.equal(proposal.single.reason === "current", current !== null, proposal.single.note);
+    assert.equal(proposal.single.selectedSlot,current ?? 0,proposal.single.note);
+  }
+});
+
+test("an RFID reread keeps the tray visible without recommending the previous spool", async t => {
+  const ams={tray_now:"0", tray_reading_bits:"1", tray_exist_bits:"1", ams:[{id:"0",tray:[
+    {id:"0", state:11, tray_info_idx:"GFL99", tray_type:"PLA", tray_color:"000000FF", tag_uid:"0123456789AB"}
+  ]}]};
+  const opts={binary:"Bambu Studio/bambu-studio.exe",profiles:"Bambu Studio/resources/profiles",
+    status:{connected:true,model:"P2S",status:"IDLE",ams,raw:{ams}}};
+  const {inventory}=await inventoryFixture(t,opts);
+  assert.equal(inventory.recommended,null);
+  assert.equal(inventory.trays[0].loaded,false);
+  assert.equal(inventory.trays[0].tray_color,null);
+  const {inventory:proposal}=await inventoryFixture(t,{...opts,tool:"counterpart_propose_filaments",args:{filaments:[],single:{slot:0}}});
+  assert.deepEqual(proposal.trays,[]);
+  assert.equal(proposal.unavailable?.[0]?.label, "A1");
+  assert.equal(proposal.unavailable[0].colour,undefined);
+  assert.equal(proposal.unavailable[0].name,undefined);
+});
+
 test("counterpart_propose_filaments reads the live AMS once: Studio's colour names, tray labels, and an AMS-HT as print_3mf numbers it", async t => {
   const status = { connected: true, model: "P2S", status: "IDLE", ams: { ams: [
-    { id: "0", tray: [{ id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "000000FF" }, { id: "1", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "FEC600FF" }] },
-    { id: "128", tray: [{ id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "FFFFFFFF" }] }] } };
+    { id: "0", tray: [{ id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "000000FF" }, { id: "1", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tag_uid: "0123456789AD", tray_color: "FEC600FF" }] },
+    { id: "128", tray: [{ id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tag_uid: "0123456789AE", tray_color: "FFFFFFFF" }] }] } };
   const colourCodes = [{ fila_id: "GFL99", fila_color: ["#FEC600FF"], fila_color_name: { en: "Sunflower Yellow" } }, { fila_id: "GFL99", fila_color: ["#FFFFFFFF"], fila_color_name: { en: "Jade White" } },
     { fila_id: "GFA05", fila_color: ["#FFFFFFFF"], fila_color_name: { en: "White" } }];
   const { inventory: proposal } = await inventoryFixture(t, { binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles", status, colourCodes,
@@ -393,7 +467,8 @@ test("design inventory preserves all nine dock identities, sizes and products in
   assert.equal(inventory.inventory,"reported");
   assert.equal(inventory.amsSlots,9);
   assert.equal(inventory.tools.length,9);
-  assert.deepEqual(inventory.tools.map(p=>p.slot),[28,29,30,31,32,33,34,35,36]);
+  // A TPU285 hotend is fed by its dock's external spool, not the AMS-3H slot beside it.
+  assert.deepEqual(inventory.tools.map(p=>p.slot),[28,29,30,31,32,33,34,248,36]);
   assert.equal(inventory.tools[0].diameterMm,0.2);
   assert.equal(inventory.tools[2].diameterMm,0.6);
   assert.equal(inventory.tools[2].flow,"tpuhighflow");
@@ -404,6 +479,17 @@ test("design inventory preserves all nine dock identities, sizes and products in
   assert.equal(inventory.loaded.at(-1).colour,"#3F231C");
   assert.equal(inventory.loaded.at(-1).name,"PLA Wood");
   assert.doesNotMatch(JSON.stringify(inventory),/private-nozzle|32XTEST|profile_path|tokens?|localhost|GFA16|127\.0\.0\.1/i);
+  const {externalSpools, TPU75A} = await import('./support/h3c.mjs');
+  for (const [vir_slot, external] of [
+    [externalSpools(), []],
+    // Dock 1's hotend can't print from its external spool, so only dock 8's is a feed.
+    [externalSpools({248:TPU75A, 255:TPU75A}), [{slot:248, feed:"external", label:"8-Ext", material:"TPU", colour:"#84C4E3"}]],
+  ]) {
+    const seen = (await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", missing:true, bambuModel:"h3c",
+      status:{...status, raw:{...raw, vir_slot}}, tool:"counterpart_design_context", args:{}})).inventory;
+    assert.deepEqual(seen.loaded.filter(spool => spool.feed === "external"), external);
+    assert.equal(seen.loaded.length, 9 + external.length);
+  }
   // info is reversed: entries 0–5 are docks 9–4. Only bits 1–2 (abnormal, unknown) make a tool unknown.
   for (const [n, stat] of [161, 1, 162, 163, 164, 165].entries()) raw.device.nozzle.info[n].stat = stat;
   const checked = (await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", missing:true, bambuModel:"h3c",
@@ -568,10 +654,10 @@ const WHITE = {index: 2, name: "Letters", colour: "#FFFFFF", material: "PLA"};
 const YELLOW = {index: 3, name: "Dial", colour: "#FEC600", material: "PLA"};
 
 /** Nine loaded docks behind the real server. Every reply is checked against the schema tools/list publishes. */
-async function nineDockServer(t, {docks, stat = 4, extraFiles, change = status => status, bambuModel = "h3c"} = {}) {
+async function nineDockServer(t, {docks, stat = 4, extraFiles, change = status => status, bambuModel = "h3c", rackRules = true} = {}) {
   const {nineDocks} = await import("./support/h3c.mjs");
   const tool = "counterpart_propose_filaments", profile = "Bambu PLA Basic @BBL H3C";
-  const {client, report} = await inventoryFixture(t, {binary: "bin/studio", profiles: "profiles", override: true, rackRules: true,
+  const {client, report} = await inventoryFixture(t, {binary: "bin/studio", profiles: "profiles", override: true, rackRules,
     bambuModel, status: change(nineDocks(docks, stat)), tool, args: {filaments: []},
     extraFiles: extraFiles ?? {[profile + ".json"]: {name: profile, filament_id: "GFA00",
       compatible_printers: ["Bambu Lab H3C 0.4 nozzle"], filament_extruder_variant: ["Direct Drive Standard"]}}});
@@ -654,6 +740,216 @@ test("a stock H3C rack offers every loaded dock except the TPU285 one, which say
   // With an ordinary hotend in that dock, all nine can be chosen.
   await report([], () => rack({type: "HS01", base_type: 0, snow: 0xf8ff}));
   assert.equal((await propose({filaments: plate(9), per_filament_nozzles: true})).mapping.length, 9);
+});
+
+test("an H3C's 2.85 mm external spool is offered with its own hotend and profile, and only to parts that ask for its material", async t => {
+  const {fitTpu285, TPU75A} = await import("./support/h3c.mjs");
+  const profile = (name, filament_id, flow, diameter) => [`${name} @BBL H3C.json`, {name: `${name} @BBL H3C`, filament_id, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"],
+    filament_extruder_variant: ["Direct Drive " + flow], filament_type: [flow === "TPU285" ? "TPU" : "PLA"], filament_diameter: [diameter]}];
+  const soft = options => status => fitTpu285(status, 7, options);
+  const {propose, report} = await nineDockServer(t, {docks: [], change: soft(), extraFiles: Object.fromEntries([profile("Bambu PLA Basic", "GFA00", "Standard", "1.75"), profile("Bambu TPU 75A", "GFU06", "TPU285", "2.85")])});
+  const blue = {index: 2, colour: "#84C4E3"}, ask = {per_filament_nozzles: true};
+  const mixed = await propose({...ask, filaments: [BLACK, {...blue, material: "TPU"}]});
+  assert.deepEqual([mixed.mapping, mixed.problems], [[{index: 1, slot: 28}, {index: 2, slot: 248}], []]);
+  const spool = mixed.trays.find(tray => tray.slot === 248);
+  assert.deepEqual([spool.feed, spool.label, spool.nozzle, path.basename(spool.profile)], ["external", "8-Ext · 0.4 mm TPU285", {diameter: 0.4, flow: "tpu285"}, "Bambu TPU 75A @BBL H3C.json"]);
+  const byHand = "The external spool 8-Ext isn't in its hotend yet, so the printer may pause until you load it.";
+  assert.deepEqual([mixed.mixedFeeds, mixed.trays.flatMap(tray => tray.manualFeedNote ? [[tray.slot, tray.manualFeedNote]] : [])], [true, [[248, byHand]]]);
+  // The colour alone never puts a part on soft 2.85 mm TPU. A person still can.
+  const byColour = await propose({...ask, filaments: [BLACK, blue], painted: [{index: 3, colour: "#84C4E3"}]});
+  assert.deepEqual(byColour.problems, []);
+  assert.ok(!slots(byColour.mapping).includes(248));
+  assert.match(byColour.proposal[1].note, /is loaded on 8-Ext.* in 2\.85 mm TPU\. Closest here/);
+  const picked = await propose({...ask, filaments: [BLACK, blue], chosen: [{index: 1, slot: 28}, {index: 2, slot: 248}]});
+  assert.deepEqual(picked.mapping, [{index: 1, slot: 28}, {index: 2, slot: 248}]);
+  assert.equal((await propose({...ask, single: {}})).single.selectedSlot, 28);
+  // Nobody has loaded this one, so it waits for a person to pick it.
+  for (const single of [{feed: "external"}, {material: "TPU"}]) {
+    const answer = await propose({...ask, single});
+    assert.deepEqual([answer.single.needsChoice, answer.single.selection, answer.mapping, answer.problems.map(({code}) => code), answer.mixedFeeds], [true, undefined, undefined, ["manual-feed"], true]);
+    assert.ok(answer.single.note.startsWith(byHand));
+    assert.equal(answer.trays.find(tray => tray.slot === 248).manualFeedNote, byHand);
+  }
+  // print_3mf takes this selection as it is.
+  const selection = {material: "TPU", useAms: false, amsSlots: [248], autoMatchAms: false};
+  const asked = await propose({...ask, single: {slot: 248}});
+  assert.deepEqual([asked.single.needsChoice, asked.single.selection, asked.trays.find(tray => tray.slot === 248).manualFeedNote], [false, selection, byHand]);
+  await report([], soft({loaded: true}));
+  const loaded = await propose({...ask, single: {feed: "external"}});
+  assert.deepEqual([loaded.single.selection, loaded.trays.some(tray => tray.manualFeedNote)], [selection, false]);
+  // A uniform Standard slice can't use it, and neither can anything until a person sets its filament.
+  for (const [options, args, reason] of [
+    [{}, {single: {}}, /8-Ext has a different flow rating/],
+    [{spool: {}}, {...ask, single: {}}, /^No filament is set for the external spool 8-Ext\./],
+    [{spool: {...TPU75A, tray_info_idx: "GFU01"}}, {...ask, single: {}}, /No compatible TPU profile for 8-Ext.*It needs one for 2\.85 mm filament\./],
+    [{stat: 3}, {...ask, single: {}}, /dock 8 is unverified/],
+  ]) {
+    await report([], soft(options));
+    const answer = await propose(args);
+    assert.ok(!offered(answer).includes(248));
+    assert.match(answer.unavailable.find(row => row.slot === 248).reason, reason);
+  }
+});
+
+/** Eight AMS-3H docks and dock 8's 2.85 mm external spool, each with a profile. */
+async function softNine(t, {soft, ams = {}} = {}) {
+  const {fitTpu285} = await import("./support/h3c.mjs");
+  const profile = (filament_id, flow, diameter) => [filament_id + ".json", {name: filament_id, filament_id, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"],
+    filament_extruder_variant: ["Direct Drive " + flow], filament_type: [filament_id === "GFA00" ? "PLA" : "TPU"], filament_diameter: [diameter]}];
+  const {propose} = await nineDockServer(t, {docks: [], extraFiles: Object.fromEntries([profile("GFA00", "Standard", "1.75"), profile("GFU02", "Standard", "1.75"), profile("GFU06", "TPU285", "2.85")]),
+    change: status => {
+      for (const [dock, spool] of Object.entries(ams)) {
+        Object.assign(status.raw.ams.ams[0].tray[dock], spool);
+        status.raw.device.nozzle.info[dock].fila_id = spool.tray_info_idx;
+      }
+      return fitTpu285(status, 7, soft);
+    }});
+  return args => propose({per_filament_nozzles: true, ...args});
+}
+const parts = count => Array.from({length: count}, (_, i) => ({index: i + 1}));
+const NINE = [28, 29, 30, 31, 32, 33, 34, 36, 248];
+
+test("nine parts on eight AMS-3H spools and a 2.85 mm one wait for a person's choice, which then prints", async t => {
+  for (const soft of [{loaded: true}, {}]) {
+    const propose = await softNine(t, {soft});
+    const answer = await propose({filaments: parts(9)});
+    // Nobody asked for soft TPU, so it's not suggested. The other eight are, and only the last part is left to choose.
+    assert.deepEqual([slots(answer.proposal), answer.mapping], [[...NINE.slice(0, 8), undefined], undefined]);
+    assert.deepEqual(answer.problems, [{code: "choices-incomplete", index: 9,
+      message: "Only 2.85 mm TPU on 8-Ext · 0.4 mm TPU285 is left for “Part 9”, and the model doesn’t ask for it there. Choose the spools yourself to print this plate."}]);
+    const picked = await propose({filaments: parts(9), chosen: NINE.map((slot, i) => ({index: i + 1, slot}))});
+    assert.deepEqual([slots(picked.mapping), picked.problems], [NINE, []]);
+    // A part that asks for it completes the plate by itself.
+    const asked = await propose({filaments: parts(9).map(part => part.index === 4 ? {...part, material: "TPU"} : part)});
+    assert.deepEqual([asked.problems, asked.mapping.find(({index}) => index === 4)], [[], {index: 4, slot: 248}]);
+    // The same goes for a painted part. A tenth filament is still one too many.
+    assert.deepEqual((await propose({filaments: parts(8), painted: [{index: 9}, {index: 10}]})).problems.map(({code, index}) => [code, index]), [["choices-incomplete", 9], ["nozzle-mismatch", 10]]);
+    for (const extra of [{filaments: parts(10)}, {filaments: parts(9), painted: [{index: 10}]}])
+      assert.deepEqual((await propose(extra)).problems.map(({code}) => code), ["nozzle-mismatch"]);
+  }
+});
+
+test("a part that can use either TPU takes the external one when the rest need every AMS-3H spool", async t => {
+  const propose = await softNine(t, {soft: {loaded: true}, ams: {5: {tray_type: "TPU", tray_info_idx: "GFU02"}}});
+  const ask = count => propose({filaments: parts(count).map(part => part.index === 1 ? {...part, material: "TPU"} : part)});
+  const full = await ask(9);
+  assert.deepEqual([full.problems, full.mapping[0].slot, slots(full.mapping).sort((a, b) => a - b)], [[], 248, NINE]);
+  // With an AMS-3H spool to spare, nothing changes.
+  assert.equal((await ask(8)).mapping[0].slot, 33);
+});
+
+test("a painted part of an unsliced plate gets a spool that a person must load only when they choose it", async t => {
+  const blue = {index: 2, colour: "#84C4E3", material: "TPU"}, body = [{index: 1, slot: 28}], both = [...body, {index: 2, slot: 248}];
+  const propose = await softNine(t);
+  for (const extra of [{}, {chosen: body}]) {
+    const answer = await propose({filaments: [BLACK], painted: [blue], ...extra});
+    assert.deepEqual([answer.mapping, answer.problems.map(({code, index}) => [code, index])], [undefined, [["manual-feed", 2]]]);
+    assert.match(answer.problems[0].message, /8-Ext isn't in its hotend yet.*choose it for filament 2 to print anyway\.$/);
+  }
+  const picked = await propose({filaments: [BLACK, blue], chosen: both});
+  assert.deepEqual([picked.mapping, picked.problems], [both, []]);
+  // A slot this plate never prints needs no spool loaded for it.
+  const idle = await propose({filaments: [BLACK], painted: [{...blue, prints: false}]});
+  assert.deepEqual([idle.problems, slots(idle.mapping).includes(248)], [[], false]);
+  // Loaded, or with the same material in the AMS-3H, nobody has to be asked.
+  for (const [options, slot] of [[{soft: {loaded: true}}, 248], [{ams: {5: {tray_type: "TPU", tray_info_idx: "GFU02"}}}, 33]]) {
+    const answer = await (await softNine(t, options))({filaments: [BLACK], painted: [blue]});
+    assert.deepEqual([answer.mapping, answer.problems], [[...body, {index: 2, slot}], []]);
+  }
+});
+
+test("a profile slice_stl would refuse for its filament diameter is never offered", async t => {
+  const {fitTpu285} = await import("./support/h3c.mjs");
+  const custom = (filament_id, flow, filament_diameter, filament_type) => [filament_id + ".json", {name: filament_id, filament_id, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"],
+    filament_extruder_variant: ["Direct Drive " + flow], filament_type, ...(filament_diameter === undefined ? {} : {filament_diameter})}];
+  const ask = {per_filament_nozzles: true};
+  const cases = [
+    [["2.85"], true], ["2.85", true], [["2.85", "2.85"], true],
+    [undefined, false], [["1.75"], false], [[], false], [[""], false], [["soft"], false], [["Infinity"], false], [["2.85", "1.75"], false],
+    [["2.85", "3.00"], false], [["0x42"], false], [["2.85e0"], false], [[["2.85"]], false],
+    [["2.85"], false, ["PLA"]], [["2.85"], false, []], [["2.85"], false, null],
+  ];
+  const profiles = cases.map(([diameter, , material = ["TPU"]], i) => custom("PSOFT" + i, "TPU285", diameter, material));
+  const {propose: offer, report} = await nineDockServer(t, {docks: [], extraFiles: Object.fromEntries([custom("GFA00", "Standard"), ...profiles])});
+  for (const [i, [diameter, offers]] of cases.entries()) {
+    const spool = {tray_info_idx: "PSOFT" + i, tray_type: "TPU", tray_color: "84C4E3FF"};
+    await report([], status => fitTpu285(status, 7, {spool, loaded: true}));
+    const plate = await offer({...ask, filaments: [BLACK, {index: 2, colour: "#84C4E3", material: "TPU"}]});
+    assert.equal(offered(plate).includes(248), offers, JSON.stringify(diameter));
+    const single = await offer({...ask, single: {material: "TPU"}});
+    assert.equal(single.single.selectedSlot, offers ? 248 : undefined);
+    if (!offers) assert.match(plate.unavailable.find(row => row.slot === 248).reason, /It needs one for 2\.85 mm filament\./);
+    // PLA whose profile leaves the diameter out keeps Studio's 1.75 mm default.
+    assert.ok(offered(plate).includes(28));
+  }
+  // The other way round: a Standard hotend can't print 2.85 mm filament.
+  const {propose} = await nineDockServer(t, {docks: [], extraFiles: Object.fromEntries([custom("GFA00", "Standard", ["2.85"])])});
+  assert.deepEqual((await propose({...ask, single: {}})).trays, []);
+});
+
+test("uniform H3C slicing never offers a 2.85 mm profile on the Standard path, even without rack rules", async t => {
+  const wrong = {name: "PLA Basic", filament_id: "GFA00", filament_diameter: ["2.85"],
+    compatible_printers: ["Bambu Lab H3C 0.4 nozzle"], filament_extruder_variant: ["Direct Drive Standard"]};
+  for (const rackRules of [false,true]) {
+    const {propose} = await nineDockServer(t, {docks:[], rackRules, extraFiles: {"wide.json":wrong}});
+    for (const request of [{}, {per_filament_nozzles:false}, {per_filament_nozzles:true}]) {
+      assert.deepEqual(offered(await propose({...request, single:{}})), []);
+      assert.deepEqual(offered(await propose({...request, filaments:[BLACK]})), []);
+    }
+    assert.ok(offered(await propose({sliced:true,filaments:[BLACK]})).includes(28), "a sliced file needs no local preset");
+  }
+  const good = {name:"PLA alternative", filament_id:"GFA00", compatible_printers:wrong.compatible_printers, filament_diameter:["1.75"]};
+  const {propose} = await nineDockServer(t,{docks:[], extraFiles:{"wide.json":wrong, "usable.json":good}});
+  const single = await propose({single:{}});
+  assert.equal(single.trays.length,9);
+  assert.ok(single.trays.every(tray => tray.profile.endsWith("usable.json")));
+});
+
+test("direct H3C inventory recommends only profiles that slice on the uniform filament path", async t => {
+  const {nineDocks} = await import("./support/h3c.mjs");
+  const status = nineDocks([]);
+  for (const tray of status.raw.ams.ams[0].tray) Object.assign(tray, {tray_type:"TPU", tray_info_idx:"GFU02"});
+  const wrong = {name:"Bambu TPU @BBL H3C", filament_id:"GFU02", filament_type:["TPU"], filament_diameter:["2.85"],
+    compatible_printers:["Bambu Lab H3C 0.4 nozzle"], filament_extruder_variant:["Direct Drive Standard"]};
+  const right = {...wrong, name:"Bambu TPU alternative", filament_diameter:["1.75"]};
+  const inventory = async (extraFiles, bambuModel = "h3c") => (await inventoryFixture(t, {
+    binary:"bin/studio", profiles:"profiles", override:true, status, bambuModel, extraFiles,
+  })).inventory;
+  for (const model of ["h3c", ""]) {
+    const both = await inventory({"wide.json":wrong, "usable.json":right}, model);
+    assert.equal(path.basename(both.recommended.load_filaments), "usable.json");
+    assert.ok(both.trays.every(t => t.resolved_profile_path === both.recommended.load_filaments));
+  }
+  const wide = await inventory({"wide.json":wrong});
+  assert.equal(wide.recommended, null);
+  assert.equal(wide.load_filaments_all, null);
+  assert.equal(wide.summary.loaded_slots, 9);
+});
+
+test("direct slicing keeps incompatible spools visible but only recommends matching H3C tools", async t => {
+  const {stockRack} = await import("./support/h3c.mjs");
+  const status = stockRack([]);
+  status.raw.ams.tray_exist_bits = "1800000000"; // AMS slots 35 and 36
+  Object.assign(status.raw.ams.ams[0].tray[8], {tray_type:"PETG", tray_info_idx:"GFG01"});
+  status.raw.device.nozzle.info[8].fila_id = "GFG01";
+  const extraFiles = Object.fromEntries(["GFA00","GFG01"].map(id => [id + ".json", {
+    name:id + " @BBL H3C", filament_id:id, filament_diameter:["1.75"], compatible_printers:["Bambu Lab H3C 0.4 nozzle"],
+  }]));
+  const inventory = async (args = {}) => (await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles",
+    override:true, status, bambuModel:"h3c", extraFiles, args})).inventory;
+  const two = await inventory();
+  assert.deepEqual(two.trays.filter(t => t.loaded).map(t => t.slot), [35,36]);
+  assert.equal(two.summary.recommended_slot, 36);
+  assert.equal(two.recommended.slot, 36);
+  assert.equal(two.load_filaments_all, two.recommended.load_filaments);
+  status.raw.ams.tray_exist_bits = "800000000";
+  assert.equal((await inventory()).recommended, null);
+  status.raw.ams.tray_exist_bits = "1800000000";
+  status.raw.device.nozzle.info[8].diameter = "0.6";
+  assert.equal((await inventory()).recommended, null);
+  Object.assign(status.raw.device.nozzle.info[8], {diameter:"0.4", type:"HH01"});
+  assert.equal((await inventory()).recommended, null);
+  assert.equal((await inventory({nozzle_volume_type:"high_flow"})).recommended.slot, 36);
 });
 
 test("five H3C docks with a genuine fault each stay unavailable for their own reason", async t => {

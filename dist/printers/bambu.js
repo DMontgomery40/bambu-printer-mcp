@@ -18,6 +18,7 @@ import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel, statusO
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot } from "../ams-slot.js";
+import { beginSpoolDeclaration, observeSpoolReport, stampSpoolReport } from "../counterpart/manual-spool.js";
 import fs from "node:fs/promises";
 import { createReadStream, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -27,8 +28,8 @@ import { inspectPrintFile } from "../safety/print-file.js";
 import { isDualNozzleModel, normalizeModel, validateTemperature } from "../safety/limits.js";
 import { checkedDryingStart, checkRackSlot, h3cFeeds, idleZone, rackUnit } from "../safety/h3c.js";
 import { rackDryingCommand, rackZones } from "../ams-3h.js";
-import { AMS_3H, h3cRackSlot, h3cTrayIndex, isH3cTray } from "../ams-rack.js";
-import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, studioAmsMapping, studioAmsMappingInfo } from "../ams-mapping.js";
+import { AMS_3H, h3cManualFeedNote, h3cRackSlot, h3cTrayIndex, h3cTrayLabel, isH3cExternal, isH3cFeed } from "../ams-rack.js";
+import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, h3cUseAms, studioAmsMapping, studioAmsMappingInfo } from "../ams-mapping.js";
 import { describeHmsKey, finiteNumber, hmsCode, hiddenHmsKeys, hiddenHmsNotices, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements } from "../safety/printer-state.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRemotePath, cancelPendingPrinterOperations } from "../safety/artifact.js";
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
@@ -509,6 +510,7 @@ class BambuClientStore extends BambuConnections {
                 const printMessage = parsed?.print;
                 if (printMessage && typeof printMessage === "object" && isStatusUpdate(printMessage)) {
                     this.updateReportSnapshot(key, printMessage);
+                    observeSpoolReport(serial, printMessage, this.reportSnapshots.get(key));
                     this.reportObserved(host, serial, key);
                 }
             }
@@ -783,11 +785,11 @@ function checkRackSpools(fresh, expected) {
     for (const [index, spool] of expected) {
         const actual = fresh.get(index);
         if (!actual || actual.filamentId !== spool.filamentId || (spool.rgb !== undefined && actual.rgb !== spool.rgb)) {
-            throw new Error(`The AMS-3H ${h3cRackSlot(index).slot_id + 1} spool changed or could not be verified. Check the loaded spools and choose again.`);
+            throw new Error(`The ${h3cTrayLabel(index)} spool changed or could not be verified. Check the loaded spools and choose again.`);
         }
     }
     if (fresh.size !== expected.size)
-        throw new Error("The mapped AMS-3H spools changed. Check the loaded spools and choose again.");
+        throw new Error("The mapped H3C spools changed. Check the loaded spools and choose again.");
 }
 export { cameraFrameParser } from "./camera-wire.js";
 export class BambuImplementation {
@@ -882,8 +884,10 @@ export class BambuImplementation {
     recordCheckedJob(host, serial, remotePath, requirements, file, uploadedHere = true) {
         if (!/^[a-f0-9]{64}$/.test(file?.sha256 ?? ""))
             throw new Error("A started job needs the SHA-256 of its inspected bytes.");
+        // A person may replace a spool that runs out, so the ones chosen at the start don't hold back a resume.
+        const { expectedSpools: _spools, autoMatched: _matched, ...resumable } = requirements;
         this.checkedJobs.set(`${host}\n${serial}`, {
-            ...structuredClone(file), remotePath, requirements: structuredClone(requirements), seenRunning: false, uploadedHere,
+            ...structuredClone(file), remotePath, requirements: structuredClone(resumable), seenRunning: false, uploadedHere,
         });
         if (!this.flightRecords.accept(flightKey(host, serial), remotePath)) {
             this.recordFlightDispatch(host, serial, remotePath, requirements, file);
@@ -1000,7 +1004,10 @@ export class BambuImplementation {
     }
     /** Safety reads never use the display cache or configured-serial model inference. */
     async getSafetyStatus(host, serial, token) {
-        return readFreshPrinterStatus(await this.getPrinter(host, serial, token), serial);
+        const status = await readFreshPrinterStatus(await this.getPrinter(host, serial, token), serial);
+        // Its trays may have arrived any time after the request, so that is the only time they are sure to follow.
+        stampSpoolReport(status.raw, status.observation.requestedAt);
+        return status;
     }
     /**
      * The merged MQTT report for counterpart_print_progress and when it arrived.
@@ -1172,8 +1179,8 @@ export class BambuImplementation {
         const isA1 = model === "a1" || model === "a1mini";
         const rack = model === "h3c";
         const usesH2ProjectFile = isH2 || isP2S || rack;
-        if (rack && (options.useAMS === false || (!options.amsMapping?.length && !options.amsSlots?.length)))
-            throw new Error("H3C printing requires an explicit AMS-3H mapping.");
+        if (rack && !options.amsMapping?.length && !options.amsSlots?.length)
+            throw new Error("H3C printing requires an explicit AMS-3H mapping, or the external spool of a TPU285 hotend.");
         const remoteProjectPath = isH2 || isA1 || rack ? remoteFileName : `cache/${remoteFileName}`;
         const remoteUploadPath = `/${remoteProjectPath}`;
         const projectUrl = rack ? `ftp://${remoteProjectPath}` : usesH2ProjectFile
@@ -1224,7 +1231,7 @@ export class BambuImplementation {
         const externalTrays = dualNozzle ? [254, 255] : [254];
         const validateTrayValue = (v, label) => {
             if (rack) {
-                if (v !== -1 && (typeof v !== "number" || !isH3cTray(v)))
+                if (v !== -1 && (typeof v !== "number" || !isH3cFeed(v)))
                     throw new Error(`${label} values must be in ${describeAmsTrayRange({ ams3h: true })}.`);
                 return;
             }
@@ -1282,8 +1289,9 @@ export class BambuImplementation {
             if (baseMapping[position] === undefined || baseMapping[position] < 0) {
                 throw new Error(`Missing physical filament mapping for project filament ${position}.`);
             }
-            if (options.useAMS === false && !externalTrays.includes(baseMapping[position])) {
-                throw new Error(`External-spool printing requires external spool mapping (${externalTrays.join(" or ")}).`);
+            if (options.useAMS === false && !(rack ? isH3cExternal(baseMapping[position]) : externalTrays.includes(baseMapping[position]))) {
+                throw new Error(rack ? "This H3C plate maps an AMS-3H tray, so it can't be sent with use_ams: false. Leave use_ams out, or map only external spools (247–255)."
+                    : `External-spool printing requires external spool mapping (${externalTrays.join(" or ")}).`);
             }
         }
         const legacyContainer = options.filePath.toLowerCase().endsWith(".gcode.3mf") && !usesH2ProjectFile && !isA1;
@@ -1297,11 +1305,13 @@ export class BambuImplementation {
                 throw new Error("Legacy gcode_file printing requires a single plate_1.gcode. Export only the selected plate or use a .3mf project_file export.");
             }
         }
-        let requirements = { ...inspection, amsMapping: baseMapping, useAMS: options.useAMS !== false };
+        // An H3C plate is always checked against its mapping. use_ams on the wire follows from it.
+        const plate = { ...inspection, expectedSpools: options.expectedSpools, ...(options.matchedRack ? { autoMatched: true } : {}) };
+        let requirements = { ...plate, amsMapping: baseMapping, useAMS: rack || options.useAMS !== false };
         options.signal?.throwIfAborted();
         const initialStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
-            requirements = this.validateLoadedGcodeState(initialStatus, inspection);
+            requirements = this.validateLoadedGcodeState(initialStatus, plate);
         else
             validatePrinterState(initialStatus, requirements);
         if (options.matchedRack)
@@ -1324,28 +1334,34 @@ export class BambuImplementation {
         const preflight = await this.confirmPrintPreflight(serial, initialStatus, inspection, requirements);
         const confirmedStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
-            requirements = this.validateLoadedGcodeState(confirmedStatus, inspection);
+            requirements = this.validateLoadedGcodeState(confirmedStatus, plate);
         else
             validatePrinterState(confirmedStatus, requirements);
         this.assertPrintPreflight(confirmedStatus, preflight);
         checkStorage(confirmedStatus.raw);
+        const feeds = rack ? h3cFeeds(confirmedStatus.raw, requirements) : undefined;
+        const useAMS = rack ? h3cUseAms(amsMapping, confirmedStatus.raw) : options.useAMS !== false;
+        const wireMapping = amsMapping.map(value => bridgeAmsMappingValue(value, dualNozzle || rack));
+        // Read from the last report before the print command: a spool can be loaded or pulled out during the upload.
+        const handFed = (raw) => rack ? [...h3cFeeds(raw, requirements)].flatMap(([index, feed]) => feed.handFeed ? [index] : []) : [];
+        const handFeedNotes = (slots) => slots.map(index => ` ${h3cManualFeedNote(index)}`).join("");
         assertActive();
         options.signal?.throwIfAborted();
         if (storage === "internal") {
             const plateIndex = options.plateIndex ?? 0;
             const checkedName = remoteFileName.replace(/(?:\.gcode)?\.3mf$/i, "");
-            const feeds = h3cFeeds(confirmedStatus.raw, requirements);
             const filaments = inspection.projectFilaments;
             if (!filaments?.length || amsMapping.length !== filaments.length)
                 throw new Error("H3C internal printing requires a complete sliced project filament table.");
             const info = studioAmsMappingInfo(filaments, amsMapping, index => feeds.get(index)?.tray.tray_color);
+            let manualFeedSlots = [];
             // The Studio plug-in owns the transfer and project_file submission.
             // There is no FTPS retry, including after an uncertain helper result.
             const result = await printWithBambuNative({
                 host, serial, token, filePath: options.filePath, projectName: checkedName,
                 presetName: `${checkedName}_plate_${plateIndex + 1}`, remoteName: remoteFileName, plateIndex,
-                bedType: options.bedType ?? inspection.bedType ?? "auto", useAMS: true, externalStorage: false,
-                amsMapping: JSON.stringify(amsMapping), amsMapping2: JSON.stringify(amsMapping2),
+                bedType: options.bedType ?? inspection.bedType ?? "auto", useAMS, externalStorage: false,
+                amsMapping: JSON.stringify(wireMapping), amsMapping2: JSON.stringify(amsMapping2),
                 amsMappingInfo: JSON.stringify(info), nozzlesInfo: "[]",
                 bedLeveling: studio.task_bed_leveling, flowCalibration: studio.task_flow_cali,
                 vibrationCalibration: studio.task_vibration_cali, layerInspect: studio.task_layer_inspect,
@@ -1358,6 +1374,7 @@ export class BambuImplementation {
                     validatePrinterState(dispatchStatus, requirements);
                     this.assertPrintPreflight(dispatchStatus, preflight);
                     checkStorage(dispatchStatus.raw);
+                    manualFeedSlots = handFed(dispatchStatus.raw);
                     assertActive();
                     options.signal?.throwIfAborted();
                     this.recordFlightDispatch(host, serial, remoteFileName, requirements, resumeFile);
@@ -1365,8 +1382,8 @@ export class BambuImplementation {
                 } });
             assertActive();
             this.recordCheckedJob(host, serial, remoteFileName, requirements, resumeFile, false);
-            return { ...result, projectName: checkedName, subtaskName: checkedName, plateIndex, useAMS: true, amsMapping,
-                platePath: inspection.plateInternalPath, md5 };
+            return { ...result, projectName: checkedName, subtaskName: checkedName, plateIndex, useAMS, amsMapping,
+                platePath: inspection.plateInternalPath, md5, ...(manualFeedSlots.length ? { manualFeedSlots, message: `${result.message ?? ""}${handFeedNotes(manualFeedSlots)}`.trim() } : {}) };
         }
         try {
             await this.ftpUpload(host, token, options.filePath, remoteUploadPath, options.onUploadProgress);
@@ -1379,11 +1396,12 @@ export class BambuImplementation {
         options.signal?.throwIfAborted();
         const dispatchStatus = await this.getSafetyStatus(host, serial, token);
         if (legacyContainer)
-            requirements = this.validateLoadedGcodeState(dispatchStatus, inspection);
+            requirements = this.validateLoadedGcodeState(dispatchStatus, plate);
         else
             validatePrinterState(dispatchStatus, requirements);
         this.assertPrintPreflight(dispatchStatus, preflight);
         checkStorage(dispatchStatus.raw);
+        const manualFeedSlots = handFed(dispatchStatus.raw);
         const printer = await this.getPrinter(host, serial, token);
         assertActive();
         options.signal?.throwIfAborted();
@@ -1438,7 +1456,7 @@ export class BambuImplementation {
                     flow_cali: b(studio.task_flow_cali),
                     vibration_cali: b(studio.task_vibration_cali),
                     layer_inspect: b(studio.task_layer_inspect),
-                    use_ams: options.useAMS !== false,
+                    use_ams: useAMS,
                     cfg: "0",
                     extrude_cali_flag: 0,
                     extrude_cali_manual_mode: studio.extruder_cali_manual_mode,
@@ -1448,7 +1466,7 @@ export class BambuImplementation {
                     project_id: submissionId,
                     subtask_id: submissionId,
                     task_id: submissionId,
-                    ams_mapping: amsMapping.map(value => bridgeAmsMappingValue(value, dualNozzle)),
+                    ams_mapping: wireMapping,
                     ams_mapping2: amsMapping2,
                 },
             };
@@ -1495,10 +1513,11 @@ export class BambuImplementation {
             status: "success",
             calibration,
             dispatch,
-            message: dispatch === "started"
+            message: (dispatch === "started"
                 ? `The printer accepted and started the checked 3MF print: ${options.projectName}`
                 : `Uploaded the checked 3MF and sent the print command for ${options.projectName}; the printer has not reported starting yet. ` +
-                    "Check get_printer_status before assuming it is printing.",
+                    "Check get_printer_status before assuming it is printing.") + handFeedNotes(manualFeedSlots),
+            ...(manualFeedSlots.length ? { manualFeedSlots } : {}),
             remoteProjectPath,
             plateFile: projectMetadata.plateFileName,
             platePath: projectMetadata.plateInternalPath,
@@ -2075,12 +2094,14 @@ export class BambuImplementation {
     /**
      * Declare an AMS slot's or the external spool's filament (set_ams_slot). Reads a fresh report first and refuses
      * while a job is active, sends Studio's ams_filament_setting, then reads fresh reports until the slot shows what
-     * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed).
+     * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed). A spool name
+     * stays on this server, and is saved only when the same read-back proves the whole declaration.
      */
     async setAmsSlot(host, serial, token, request, options = {}) {
         assertSupportedTarget(serial);
         const readBackMs = options.readBackMs ?? AMS_SLOT_READBACK_MS;
         const intervalMs = options.readBackIntervalMs ?? AMS_SLOT_READBACK_INTERVAL_MS;
+        let declaration;
         return withPrinterOperation(host, serial, async (assertActive) => {
             const before = await this.getSafetyStatus(host, serial, token);
             const model = String(before?.model ?? "");
@@ -2109,9 +2130,11 @@ export class BambuImplementation {
             const alreadySet = previous !== undefined && amsSlotDifferences(sent, previous, request.clear).length === 0;
             assertActive();
             const printer = await this.getPrinter(host, serial, token);
+            declaration = beginSpoolDeclaration(serial, request, model);
             await printer.publish(payload);
             const deadline = Date.now() + readBackMs;
             let reported;
+            let confirmed;
             let differences = ["no report"];
             // One read may still be in flight at the deadline (a fresh read is bounded by its own timeout).
             while (Date.now() + intervalMs <= deadline) {
@@ -2128,10 +2151,13 @@ export class BambuImplementation {
                 if (tray) {
                     reported = describeReportedSlot(tray);
                     differences = amsSlotDifferences(sent, reported, request.clear);
-                    if (differences.length === 0)
+                    if (differences.length === 0) {
+                        confirmed = raw;
                         break;
+                    }
                 }
             }
+            const nameNotSaved = declaration.remember(confirmed);
             // "applied" means the slot was seen to change to what was sent; a slot that already said so is "unchanged",
             // since that report cannot show whether the printer took the command.
             const status = differences.length === 0 ? (alreadySet ? "unchanged" : "applied") : reported ? "mismatch" : "unconfirmed";
@@ -2151,10 +2177,11 @@ export class BambuImplementation {
                 previous: previous ?? null,
                 reported: reported ?? null,
                 ...(status === "mismatch" ? { differences } : {}),
+                ...(request.spoolName ? { spool_name: request.spoolName, spool_name_saved: !nameNotSaved, ...(nameNotSaved ? { spool_name_note: `The name was not saved. ${nameNotSaved}` } : {}) } : {}),
                 declaration: "manual",
                 note: AMS_SLOT_DECLARATION_NOTE,
             };
-        });
+        }).finally(() => declaration?.end());
     }
     async skipObjects(host, serial, token, objectIds) {
         const normalizedObjectIds = objectIds

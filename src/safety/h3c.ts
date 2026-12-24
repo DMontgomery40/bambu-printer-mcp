@@ -1,7 +1,8 @@
 import { rackZones, remoteDrying, type RackZone, type RackDryingOptions } from "../ams-3h.js";
-import { AMS_3H, h3cRackSlot, isH3cTray, rackBits } from "../ams-rack.js";
+import { AMS_3H, h3cDock, h3cTrayLabel, isH3cExternal, isH3cFeed, isH3cTray, rackBits } from "../ams-rack.js";
 import type { PrinterStateRequirements } from "./printer-state.js";
-import { readFilamentNozzles } from "../h3c-nozzles.js";
+import { filamentDiameter, is285Filament, readFilamentNozzles } from "../h3c-nozzles.js";
+import { hasSpoolTag, trayReading } from "../counterpart/tray-presence.js";
 import { PrinterRefusal } from "../refusal.js";
 
 /**
@@ -15,6 +16,8 @@ interface RackFeed {
   diameter: number;
   type: string;
   tray: Record<string, any>;
+  /** An external spool that isn't in its hotend yet. Only a person can load it. */
+  handFeed?: true;
 }
 
 function flag(value: unknown, bit: number): boolean {
@@ -39,7 +42,7 @@ function byId(entries: unknown, id: number): Record<string, any> {
  */
 export function h3cFeeds(raw: Record<string, any>, job: PrinterStateRequirements): Map<number, RackFeed> {
   if (job.useAMS !== true || !Array.isArray(job.amsMapping) || !job.materials?.length || job.requireLoadedFilament) {
-    throw new Error("H3C requires a sliced project with explicit AMS-3H filament mappings.");
+    throw new Error("H3C requires a sliced project with explicit AMS-3H or external spool mappings.");
   }
   if (job.nozzleDiameters.length !== 1 || job.usedNozzleIndices || job.nozzleFlows?.length !== 1) {
     throw new Error("H3C requires a single inspected nozzle diameter and flow for the primary extruder.");
@@ -60,30 +63,34 @@ export function h3cFeeds(raw: Record<string, any>, job: PrinterStateRequirements
     (!Number.isInteger(tool.id) || tool.id < 0 || tool.id >= 32 || !flag(rack.exist, tool.id)))) {
     throw new Error("H3C nozzle is missing from the tool rack or extruder.");
   }
-  const ams = rackUnit(raw);
-  const zones = rackZones(ams);
-  const trayBits = hexBits(raw.ams.tray_exist_bits);
+  const positions = job.usedFilamentPositions ?? job.materials.map((_, i) => i);
+  // The AMS-3H and its drying zones don't matter to a plate that prints only from external spools.
+  const ams = positions.every(position => isH3cExternal(job.amsMapping![position])) ? undefined : rackUnit(raw);
+  const zones = ams && rackZones(ams);
+  const trayBits = ams ? hexBits(raw.ams.tray_exist_bits) : 0n;
   const feeds = new Map<number, RackFeed>();
   const tools = job.filamentNozzles && readFilamentNozzles(job.filamentNozzles);
   if (tools && tools.length !== job.materials.length) throw new Error("Incomplete H3C nozzle mapping.");
   const groups = new Map<number, number>();
-  for (const position of job.usedFilamentPositions ?? job.materials.map((_, i) => i)) {
+  for (const position of positions) {
     const trayIndex = job.amsMapping[position];
     const group = job.filamentNozzleGroups?.[position];
-    if (!isH3cTray(trayIndex) || job.filamentNozzleIndices?.[position] !== 0 ||
+    if (!isH3cFeed(trayIndex) || job.filamentNozzleIndices?.[position] !== 0 ||
         group === undefined || !Number.isInteger(group) || group < 0 || group > 8) {
-      throw new Error(`H3C filament ${position} needs a verified extruder, hotend group and AMS-3H tray.`);
+      throw new Error(`H3C filament ${position} needs a verified extruder, hotend group and AMS-3H tray or external spool.`);
     }
     if (groups.has(group) ? groups.get(group) !== trayIndex : feeds.has(trayIndex)) {
-      throw new Error("Each H3C hotend group must map to one distinct AMS-3H tray.");
+      throw new Error("Each H3C hotend group must map to one distinct AMS-3H tray or external spool.");
     }
-    if (!zoneReady(zones, trayIndex)) throw new Error("Selected AMS-3H tray has a busy or unknown drying zone.");
+    if (isH3cTray(trayIndex) && !zoneReady(zones, trayIndex)) throw new Error("Selected AMS-3H tray has a busy or unknown drying zone.");
     groups.set(group, trayIndex);
     const autoFeed = job.requireIdle !== false && job.rackAutoFeedPositions?.includes(position) === true;
     const prior = feeds.get(trayIndex);
     if (tools && prior && (tools[prior.position].diameter !== tools[position].diameter || tools[prior.position].flow !== tools[position].flow))
       throw new Error("An H3C hotend group cannot use different diameters or flows.");
-    feeds.set(trayIndex, checkedFeed(trayIndex, trayBits, ams, raw, autoFeed, position));
+    feeds.set(trayIndex, isH3cExternal(trayIndex)
+      ? checkedExternalFeed(trayIndex, raw, autoFeed, position, job.projectFilaments?.[position]?.filamentId)
+      : checkedFeed(trayIndex, trayBits, ams!, raw, autoFeed, position));
   }
   return feeds;
 }
@@ -101,7 +108,7 @@ export function h3cHotendStat(value: unknown): number | undefined {
 /** A spool may be visible even if its dock cannot be used. Check the same hardware before selection and dispatch. */
 export function checkedH3cDock(raw: Record<string, any>, trayIndex: number) {
   const {nozzle: rack, holder} = raw.device ?? {};
-  const { slot_id } = h3cRackSlot(trayIndex);
+  const slot_id = h3cDock(trayIndex);
   const index = 16 + slot_id;
   const entries: Record<string, any>[] = Array.isArray(rack?.info) ? rack.info : [];
   const selected = entries.filter(item => item?.addr_id === slot_id);
@@ -115,8 +122,12 @@ export function checkedH3cDock(raw: Record<string, any>, trayIndex: number) {
   // Studio 7aff212e gives a TPU285 hotend on this rack the external spool 255 - addr_id instead of its AMS-3H slot
   // (DevNozzleSystem.cpp:1055, snow 0xF800 at dock 8, where it is stock) and matches it only with 2.85 mm filament
   // (FilamentGroup.cpp:43, filaments_blacklist.json). The AMS-3H's 1.75 mm spool can't print there, whatever `stat` says.
-  if (/^HT\d\d/i.test(String(nozzle.type))) {
+  const tpu285 = /^HT\d\d/i.test(String(nozzle.type));
+  if (tpu285 && !isH3cExternal(trayIndex)) {
     throw new PrinterRefusal("printer-not-ready", `H3C nozzle at AMS-3H dock ${slot_id + 1} is a TPU285 hotend, which only prints 2.85 mm TPU from an external spool. Use another dock for this spool.`);
+  }
+  if (!tpu285 && isH3cExternal(trayIndex)) {
+    throw new PrinterRefusal("printer-not-ready", `The external spool ${h3cTrayLabel(trayIndex)} needs a TPU285 hotend at H3C dock ${slot_id + 1}, and the printer reports another type there. Fit the TPU285 hotend, or use that dock's AMS-3H slot.`);
   }
   // Bits 5 and 6–8 indicate filament and engagement. A hotend with bit 0 set may not have its serial yet, which Studio
   // never asks for. One reported as reliable must have it.
@@ -132,15 +143,65 @@ export function checkedH3cDock(raw: Record<string, any>, trayIndex: number) {
  * `engaged`: the hotend holds this tray's spool. `empty`: it can load it, if the file does so and the AMS is idle.
  * Studio 2.9.2 DevMapping::QuerySlotFeedBlock permits the motorized AMS-3H to load an empty inlet. On 01.01.03.00 the
  * empty slot byte is FF and the upper byte is 255 - addr_id. A partially loaded tool is neither state.
+ * During preview/listing while another dock is actively printing (`allowBusyAms: true`), `ams_status` is non-zero
+ * (e.g. 768) because the active dock is printing; idle empty docks with `tray.print_status === 0` remain valid
+ * auto-feed docks to display/preview, while actual print dispatch (`checkedFeed`) keeps strict `raw.ams_status === 0`.
  */
 function dockFeed(raw: Record<string, any>, trayIndex: number, tray: Record<string, any>,
-                  {nozzle, entries, slot_id, stat}: ReturnType<typeof checkedH3cDock>): "engaged" | "empty" | undefined {
+                  {nozzle, entries, slot_id, stat}: ReturnType<typeof checkedH3cDock>, allowBusyAms = false): "engaged" | "empty" | undefined {
+  if (trayReading(raw.ams, AMS_3H, slot_id, hasSpoolTag(tray))) return;
   const source = (AMS_3H << 8) | slot_id;
   if ((stat & 32) !== 0 && (stat >> 6) === 2 && nozzle.snow === source) return "engaged";
-  if (stat === 0 && raw.ams_status === 0 && rackBits(raw.ams?.tray_reading_bits) === 0n && nozzle.base_type === 0 && /^HS(00|01|05)$/.test(nozzle.type) &&
+  const printing = ["RUNNING", "PREPARE", "PAUSE"].includes(String(raw.gcode_state ?? "").toUpperCase());
+  const amsOk = raw.ams_status === 0 || (allowBusyAms && printing);
+  if (stat === 0 && amsOk && rackBits(raw.ams?.tray_reading_bits) === 0n && nozzle.base_type === 0 && /^HS(00|01|05)$/.test(nozzle.type) &&
       nozzle.fila_id === "" && nozzle.snow === (((255 - slot_id) << 8) | 255) &&
       !entries.some(item => item?.snow === source) && tray.print_status === 0 && [1.75, "1.75"].includes(tray.tray_diameter) &&
       ((rackBits(raw.ams?.tray_read_done_bits) ?? 0n) & (1n << BigInt(trayIndex))) !== 0n) return "empty";
+}
+
+/**
+ * The same two states for a TPU285 hotend and the external spool of its dock. Its `snow` names that spool (0xF800 at dock 8)
+ * whether or not the filament is in: bits 5 and 6-8 say that. Studio never feeds an external spool itself, so an `empty`
+ * hotend pauses the print until a person loads it, which Studio warns of and still sends (DevMapping.cpp:83-105,
+ * SelectMachine.cpp CheckWarningSlotNotLoaded).
+ */
+function externalFeed(trayIndex: number, {nozzle, stat}: ReturnType<typeof checkedH3cDock>): "engaged" | "empty" | undefined {
+  if (!Number.isInteger(nozzle.snow) || nozzle.snow >> 8 !== trayIndex) return undefined;
+  if ((stat & 32) !== 0 && (stat >> 6) === 2 && nozzle.snow === trayIndex << 8) return "engaged";
+  return (stat & 32) === 0 && (stat >> 6) === 0 ? "empty" : undefined;
+}
+
+/** The report's own entry for an external spool. A real H3C lists all nine, 247-255, with or without a filament set. */
+export function h3cExternalSpool(raw: Record<string, any>, trayIndex: number): Record<string, any> | undefined {
+  const entries = Array.isArray(raw.vir_slot) ? raw.vir_slot.filter((slot: any) => String(slot?.id) === String(trayIndex)) : [];
+  return entries.length === 1 ? entries[0] : undefined;
+}
+
+/** Bambu's 2.85 mm filaments, TPU 75A and Generic TPU 2.85mm: the only ones Studio 7aff212e allows on a TPU285 hotend. */
+const TPU285_FILAMENTS = new Set(["GFU06", "GFU97"]);
+/**
+ * Whether an external spool is 2.85 mm. No printer measures it. `sliced` is the plate's own filament ID, whose profile the
+ * file check has already found to be 2.85 mm. An external spool can report `tray_diameter` "1.75" with nothing set, and
+ * Studio never reads the field, so it can support a spool here but not rule one out.
+ */
+export function is285Spool(tray: Record<string, any>, sliced?: string): boolean {
+  const id = String(tray.tray_info_idx ?? "").trim();
+  const diameter = filamentDiameter(tray.tray_diameter);
+  return !!id && (id === sliced?.trim() || TPU285_FILAMENTS.has(id) || (diameter !== undefined && is285Filament(diameter)));
+}
+
+/** A person sets an external spool's filament, so these are the words for the two ways that can be missing or wrong. */
+export function externalSpoolIssue(raw: Record<string, any>, trayIndex: number, sliced?: string): string | undefined {
+  const label = h3cTrayLabel(trayIndex), tray = h3cExternalSpool(raw, trayIndex);
+  if (!tray) return `The printer's report has no single entry for the external spool ${label}. Refresh the spools and try again.`;
+  if (![tray.tray_info_idx, tray.tray_type].every(value => typeof value === "string" && value.trim()))
+    return `No filament is set for the external spool ${label}. Set its 2.85 mm TPU on the printer or in Bambu Studio, then refresh the spools.`;
+  if (!is285Spool(tray, sliced)) return not285(label, tray.tray_type, tray.tray_info_idx);
+}
+
+export function not285(label: string, material: string, filamentId: string): string {
+  return `The external spool ${label} is set to ${material} (${filamentId}), which isn't known to be 2.85 mm. A TPU285 hotend prints only 2.85 mm TPU. Check the spool and set its filament again.`;
 }
 
 function zoneReady(zones: RackZone[] | undefined, trayIndex: number): boolean {
@@ -157,11 +218,23 @@ export function h3cZoneReady(raw: Record<string, any>, trayIndex: number): boole
 
 /** The same feed check before a spool is offered. */
 export function h3cFeed(raw: Record<string, any>, trayIndex: number, dock: ReturnType<typeof checkedH3cDock>): "engaged" | "empty" | undefined {
+  if (isH3cExternal(trayIndex)) {
+    const feed = externalFeed(trayIndex, dock), id = h3cExternalSpool(raw, trayIndex)?.tray_info_idx;
+    return feed === "engaged" && id && dock.nozzle.fila_id && dock.nozzle.fila_id !== id ? undefined : feed;
+  }
   const find = (entries: unknown, id: number) => Array.isArray(entries) ? entries.find(item => String(item?.id) === String(id)) : undefined;
   const tray = find(find(raw.ams?.ams, AMS_3H)?.tray, dock.slot_id) ?? {};
-  const feed = dockFeed(raw, trayIndex, tray, dock);
+  const feed = dockFeed(raw, trayIndex, tray, dock, true);
   // A spool the printer hasn't described yet has its own reason.
   return feed === "engaged" && tray.tray_info_idx && dock.nozzle.fila_id !== tray.tray_info_idx ? undefined : feed;
+}
+
+/** Whether an AMS-3H dock is actively feeding or printing during a live job. */
+export function h3cDockPrinting(raw: Record<string, any>, slotId: number): boolean {
+  if (!["RUNNING", "PREPARE", "PAUSE"].includes(String(raw.gcode_state ?? "").toUpperCase())) return false;
+  const find = (entries: unknown, id: number) => Array.isArray(entries) ? entries.find(item => String(item?.id) === String(id)) : undefined;
+  const tray = find(find(raw.ams?.ams, AMS_3H)?.tray, slotId);
+  return tray?.print_status === 1 || tray?.print_status === "1";
 }
 
 function checkedFeed(trayIndex: number, trayBits: bigint, ams: Record<string, any>, raw: Record<string, any>,
@@ -179,12 +252,29 @@ function checkedFeed(trayIndex: number, trayBits: bigint, ams: Record<string, an
       typeof tray.tray_type !== "string" || !tray.tray_type.trim()) {
     throw new Error(`H3C nozzle ${index} and tray ${trayIndex} report missing or different filaments.`);
   }
+  return { position, index, ...hotend(nozzle, index), tray };
+}
+
+/** The same report, hardware and material checks for the external spool of a TPU285 hotend. */
+function checkedExternalFeed(trayIndex: number, raw: Record<string, any>, autoFeed: boolean, position: number, sliced?: string): RackFeed {
+  const dock = checkedH3cDock(raw, trayIndex);
+  const {nozzle, index} = dock;
+  const issue = externalSpoolIssue(raw, trayIndex, sliced);
+  if (issue) throw new PrinterRefusal("printer-not-ready", issue);
+  const feed = h3cFeed(raw, trayIndex, dock);
+  if (feed !== "engaged" && !(autoFeed && feed === "empty")) {
+    throw new PrinterRefusal("printer-not-ready", `The TPU285 hotend at H3C dock ${dock.slot_id + 1} must hold the external spool ${h3cTrayLabel(trayIndex)}, or be empty for a file that loads it. Load that spool on the printer, then try again.`);
+  }
+  return { position, index, ...hotend(nozzle, index), tray: h3cExternalSpool(raw, trayIndex)!, ...(feed === "empty" ? { handFeed: true as const } : {}) };
+}
+
+function hotend(nozzle: Record<string, any>, index: number): {diameter: number; type: string} {
   const diameter = typeof nozzle.diameter === "string" && /^\d+(?:\.\d+)?$/.test(nozzle.diameter)
     ? Number(nozzle.diameter) : nozzle.diameter;
-  if (!Number.isFinite(diameter) || diameter <= 0 || typeof nozzle.type !== "string" || !/^H[SAHEXUB](00|01|05)$/.test(nozzle.type)) {
+  if (!Number.isFinite(diameter) || diameter <= 0 || typeof nozzle.type !== "string" || !/^H[SAHEXUBT](00|01|05)$/.test(nozzle.type)) {
     throw new Error(`H3C nozzle ${index} diameter or hotend type is unknown.`);
   }
-  return { position, index, diameter, type: nozzle.type, tray };
+  return { diameter, type: nozzle.type };
 }
 
 /** The same live unit and presence bits gate printing, slot edits and drying. */

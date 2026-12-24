@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import JSZip from "jszip";
 import { proposeFilaments } from "../dist/counterpart/filaments.js";
 import { inspectSlicedPlate } from "../dist/counterpart/sliced-plate.js";
-import { freshH3c, job, mixedJob, mixedProject } from "./support/h3c.mjs";
+import { fitTpu285, freshH3c, job, mixedJob, mixedProject, TPU75A, tpuJob, tpuProject } from "./support/h3c.mjs";
 import { StdioClientTransport } from "./support/stdio.mjs";
 import { trackedMkdtemp } from "./support/temp.mjs";
 
@@ -41,7 +41,7 @@ async function sliced(dir, { gcode = job, project = {}, colors = [WHITE, BLACK],
   zip.file("Metadata/project_settings.config", JSON.stringify({ printer_model: "Bambu Lab H3C", nozzle_diameter: [diameter], filament_map: ["1", "1"],
     filament_type: ["PLA", "PLA"], filament_ids: ["GFA00", "GFA00"], filament_colour: colors, curr_bed_type: "Textured PEI Plate", ...project }));
   zip.file("Metadata/slice_info.config", `<?xml version="1.0" encoding="UTF-8"?>\n<config><plate><metadata key="index" value="1"/>${plate.map(i =>
-    `<filament id="${i + 1}" tray_info_idx="${skus[i]}" type="PLA"${colors[i] ? ` color="${colors[i]}"` : ""} used_m="1.00" used_g="3.00" group_id="${i}"/>`).join("")}</plate></config>`);
+    `<filament id="${i + 1}" tray_info_idx="${skus[i]}" type="${project.filament_type?.[i] ?? "PLA"}"${colors[i] ? ` color="${colors[i]}"` : ""} used_m="1.00" used_g="3.00" group_id="${i}"/>`).join("")}</plate></config>`);
   const file = path.join(dir, "imported.gcode.3mf");
   await fs.writeFile(file, await zip.generateAsync({ type: "nodebuffer" }));
   return file;
@@ -52,7 +52,7 @@ const second = { ...mixed, plate: [1], gcode: mixedJob.replace("M650.1 S0", "M65
   .replaceAll("F623.628 H0.4", "F997.805 H0.6").replace("V10.3938", "V16.6301")
   .replace("M620 S0A\nT0\nM621 S0A", "M620 S1A\nT1\nM621 S1A").replace(/(G1 X20 Y20 E1\n)[^]*?M621 S1A\n/, "$1") };
 
-/** The real MCP server and dispatch checks. Only the printer's reports and network endpoints are stand-ins. */
+/** The real MCP server and dispatch checks. Only the printer's reports and network endpoints are stand-ins. `afterMatch`: the later reports, in order. The last one repeats. */
 async function server(t, status, { file: plate, args = {}, afterMatch } = {}) {
   const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-h3c-auto-match-"));
   const log = path.join(dir, "events.jsonl"), slicer = path.join(dir, "bambu-studio");
@@ -63,8 +63,8 @@ async function server(t, status, { file: plate, args = {}, afterMatch } = {}) {
     import { createHash } from "node:crypto";
     import { BambuImplementation } from ${JSON.stringify(printerModule)};
     const record = event => appendFileSync(${JSON.stringify(log)}, JSON.stringify(event) + "\\n");
-    const reports = [${JSON.stringify(status)}];
-    const report = async () => ({ ...(reports.shift() ?? ${JSON.stringify(afterMatch ?? status)}), observation: { source: "mqtt", requestedAt: Date.now(), receivedAt: Date.now() } });
+    const reports = ${JSON.stringify([status, ...[afterMatch ?? []].flat()])};
+    const report = async () => ({ ...(reports.length > 1 ? reports.shift() : reports[0]), observation: { source: "mqtt", requestedAt: Date.now(), receivedAt: Date.now() } });
     const cached = async () => { throw new Error("An H3C match needs a fresh report"); };
     Object.assign(BambuImplementation.prototype, { getStatus: ${status.model === "h3c" ? "cached" : "report"}, getSafetyStatus: report,
       ftpUpload: async (_host, _token, file) => record({ action: "upload", sha256: createHash("sha256").update(readFileSync(file)).digest("hex") }),
@@ -161,6 +161,25 @@ for (const [change, replacement] of [
   assert.equal(refused.isError, true);
   assert.equal(refused.structuredContent.printOutcome, "not-sent");
   assert.match(refused.content[0].text, /AMS-3H 1 spool changed/);
+  assert.deepEqual(await run.events(), []);
+});
+
+test("no AMS-3H dock is offered, matched or accepted for a TPU285 plate", async t => {
+  // Dock 7 has a TPU285 hotend of the right size, and the AMS-3H's 1.75 mm spool beside it matches in colour and product.
+  const run = await server(t, rack([{ dock: 0, color: WHITE }, { dock: 4, color: BLACK, material: "TPU", sku: "GFU06", diameter: "0.6" }, { dock: 7, color: BLACK, material: "TPU", sku: "GFU06", diameter: "0.6", type: "HT01" }]),
+    { file: { gcode: tpuJob, project: tpuProject, skus: tpuProject.filament_ids } });
+  const proposal = await run.propose([{ index: 1, colour: WHITE }, { index: 2, colour: BLACK }]);
+  assert.equal(proposal.mapping, undefined, JSON.stringify(proposal));
+  assert.equal((await run.resolve()).status, "missing");
+  for (const [args, reason] of [
+    [{}, /could not find loaded AMS trays.*TPU285/],
+    [{ auto_match_ams: undefined, ams_slots: [28, 35] }, /dock 8 is a TPU285 hotend, which only prints 2\.85 mm TPU from an external spool/],
+    [{ auto_match_ams: undefined, ams_slots: [28, 32] }, /flow variant is unknown or does not match/],
+  ]) {
+    const result = await run.print(args);
+    assert.equal(result.isError, true, JSON.stringify(args));
+    assert.match(result.content[0].text, reason);
+  }
   assert.deepEqual(await run.events(), []);
 });
 
@@ -514,4 +533,323 @@ test("automatic resolution never aliases an invalid HT slot to its occupied neig
   const run = await server(t, {connected:true, model:"p1s", serial:"01PTEST", raw:{nozzle_diameter:"0.4"},
     ams:{tray_now:"255",ams:[{id:"128",tray:[tray("1","FFFFFF")]},{id:"0",tray:[tray("0","000000"),tray("1","FFFFFF")]}]}}, {file:mixed});
   assert.deepEqual((await run.resolve()).ams_slots, [1,0]);
+});
+
+test("H3C keeps idle empty auto-feed docks visible in proposals while another dock is printing, and names a loading dock accurately", async t => {
+  // Mirrors a live 9-dock H3C rack during an active print (gcode_state RUNNING, ams_status 768):
+  // docks 1,3,5,7,9 engaged (dock 7 picked up at id 0 and actively printing), docks 2,4,6 empty auto-feed (stat 1), dock 8 TPU285.
+  const status = rack([
+    { dock: 0, color: "#5B6579", stat: 160 },
+    { dock: 1, color: "#C2E189", stat: 0 },
+    { dock: 2, color: "#FEC600", stat: 160 },
+    { dock: 3, color: "#E8DBB7", stat: 0 },
+    { dock: 4, color: "#77EDD7", stat: 160 },
+    { dock: 5, color: "#939393", stat: 0 },
+    { dock: 6, color: "#F9C1BD", stat: 176 },
+    { dock: 7, color: "#FF6A13", stat: 0, type: "HT01" },
+    { dock: 8, color: "#3F231C", stat: 160 },
+  ]);
+  status.raw.gcode_state = "RUNNING";
+  status.raw.ams_status = 768;
+  // Unreliable bit 0 set on empty auto-feed docks as H3C 01.01.03.00 reports them; picked dock 7 at id 0.
+  for (const d of [1, 3, 5]) status.raw.device.nozzle.info[d].stat = 1;
+  status.raw.device.nozzle.info[7].base_type = 1;
+  status.raw.device.nozzle.info[7].snow = (255 - 7) << 8;
+  status.raw.device.nozzle.info[6].id = 0;
+  status.raw.device.nozzle.exist = (status.raw.device.nozzle.exist & ~(1 << 22)) | 1;
+  status.raw.ams.ams[0].tray[6].print_status = 1;
+
+  const run = await server(t, status);
+  const proposal = await run.propose([]);
+  // All 8 Standard docks (1..7 and 9) remain available for preview; only TPU285 dock 8 is unavailable.
+  assert.deepEqual(proposal.trays.map(tr => tr.slot), [28, 29, 30, 31, 32, 33, 34, 36]);
+  assert.deepEqual(proposal.unavailable?.map(tr => tr.slot), [35]);
+  assert.match(proposal.unavailable[0].reason, /TPU285/);
+
+  // While the active dock is transiently mid-feed (bit 5 set without engagement), it reports feeding/printing rather than unloaded.
+  const loading = structuredClone(status);
+  loading.raw.device.nozzle.info[6].stat = 32;
+  const runLoading = await server(t, loading);
+  const loadingProposal = await runLoading.propose([]);
+  assert.deepEqual(loadingProposal.trays.map(tr => tr.slot), [28, 29, 30, 31, 32, 33, 36]);
+  const dock7 = loadingProposal.unavailable.find(tr => tr.slot === 34);
+  assert.ok(dock7, "loading dock stays visible in unavailable");
+  assert.match(dock7.reason, /currently feeding or printing/);
+
+  // Dispatch still refuses empty docks while ams_status !== 0.
+  assert.match((await run.print({ auto_match_ams: undefined, ams_slots: [29, 31] })).content[0].text, /not ready|busy|engaged|print/i);
+  assert.deepEqual(await run.events(), []);
+});
+
+// White PLA on a 0.4 mm Standard hotend, and blue 2.85 mm TPU on a 0.6 mm TPU285 one.
+const BLUE = "#84C4E3";
+const soft = {gcode: tpuJob, skus: tpuProject.filament_ids, colors: [WHITE, BLUE], project: tpuProject};
+// Only the TPU part prints, and the file loads it first.
+const softOnly = { ...soft, plate: [1], gcode: soft.gcode.replace("M650.1 S0", "M650.1 S1").replace("M104 I0 S140", "M104 I1 S140")
+  .replaceAll("F623.628 H0.4", "F997.805 H0.6").replace("V10.3938", "V16.6301")
+  .replace("M620 S0A\nT0\nM621 S0A", "M620 S1A\nT1\nM621 S1A").replace(/(G1 X20 Y20 E1\n)[^]*?M621 S1A\n/, "$1") };
+/** White PLA at dock 1, and at another dock black AMS-3H PLA beside a 0.6 mm TPU285 hotend and its external spool. */
+const softRack = (dock = 7, change) => fitTpu285(rack([{ dock: dock ? 0 : 4, color: WHITE }, { dock, color: BLACK }]), dock, { diameter: "0.6", ...change });
+/** The same blue TPU at docks 8 and 9, loaded only at dock 9 unless `first`. */
+const twoSoftDocks = (first = false) => {
+  const status = softRack(7, { loaded: first }), { vir_slot } = status.raw;
+  fitTpu285(status, 8, { diameter: "0.6", loaded: !first });
+  status.raw.vir_slot = vir_slot.map(spool => spool.id === "247" ? { ...spool, ...TPU75A } : spool);
+  return status;
+};
+const none = { ams_id: 255, slot_id: 255 };
+
+for (const [name, file, dock, args, wire] of [
+  ["AMS-3H and external spools together", soft, 7, {}, { ams_mapping: [28, 248], ams_mapping2: [{ ams_id: 32, slot_id: 0 }, { ams_id: 248, slot_id: 0 }], use_ams: true }],
+  // Studio leaves the two IDs it uses on other printers out of the flat mapping, and counts only those as external.
+  ["AMS-3H and dock 1's external spool together", soft, 0, {}, { ams_mapping: [32, -1], ams_mapping2: [{ ams_id: 32, slot_id: 4 }, { ams_id: 255, slot_id: 0 }], use_ams: true }],
+  ["dock 8's external spool alone", softOnly, 7, {}, { ams_mapping: [-1, 248], ams_mapping2: [none, { ams_id: 248, slot_id: 0 }], use_ams: true }],
+  ["dock 9's external spool alone", softOnly, 8, {}, { ams_mapping: [-1, 247], ams_mapping2: [none, { ams_id: 247, slot_id: 0 }], use_ams: true }],
+  ["dock 2's external spool alone", softOnly, 1, {}, { ams_mapping: [-1, -1], ams_mapping2: [none, { ams_id: 254, slot_id: 0 }], use_ams: false }],
+  ["dock 1's external spool alone", softOnly, 0, {}, { ams_mapping: [-1, -1], ams_mapping2: [none, { ams_id: 255, slot_id: 0 }], use_ams: false }],
+  ["an explicit slot", softOnly, 7, { auto_match_ams: undefined, ams_slots: [248] }, { ams_mapping: [-1, 248], ams_mapping2: [none, { ams_id: 248, slot_id: 0 }], use_ams: true }],
+  ["an explicit slot from a client that calls it no AMS", softOnly, 7, { auto_match_ams: undefined, ams_slots: [248], use_ams: false },
+    { ams_mapping: [-1, 248], ams_mapping2: [none, { ams_id: 248, slot_id: 0 }], use_ams: true }],
+  ["an explicit project mapping", soft, 7, { auto_match_ams: undefined, ams_mapping: [28, 248] }, { ams_mapping: [28, 248], ams_mapping2: [{ ams_id: 32, slot_id: 0 }, { ams_id: 248, slot_id: 0 }], use_ams: true }],
+]) test("a TPU285 plate is sent as Bambu Studio sends it: " + name, async t => {
+  // Studio's own mapping leaves out a spool that a person must load, so that one is named here.
+  const byHand = { auto_match_ams: undefined, ams_slots: file === soft ? [dock ? 28 : 32, 255 - dock] : [255 - dock] };
+  await Promise.all([false, true].map(async loaded => {
+    const run = await server(t, softRack(dock, { loaded }), { file });
+    const result = await run.print(loaded || "auto_match_ams" in args ? args : byHand);
+    assert.notEqual(result.isError, true, result.content?.[0]?.text);
+    const [upload, publish, ...rest] = await run.events();
+    assert.deepEqual(rest, []);
+    assert.deepEqual(upload, { action: "upload", sha256: run.sha256 });
+    const { ams_mapping, ams_mapping2, use_ams } = publish.print;
+    assert.deepEqual({ ams_mapping, ams_mapping2, use_ams }, wire);
+    // Studio warns that an unloaded external spool may pause the print, and sends it.
+    const reply = JSON.parse(result.content[0].text);
+    assert.deepEqual(reply.manualFeedSlots, loaded ? undefined : [255 - dock]);
+    assert.equal(new RegExp(`${dock + 1}-Ext isn't in its hotend yet`).test(reply.message), !loaded);
+  }));
+});
+
+test("auto-match takes only the external spool the plate was sliced for", async t => {
+  await Promise.all([
+    [{}, /GFU06 \(0\.6 mm TPU285.*No filament is set for the external spool 8-Ext/],
+    [{ ...TPU75A, tray_info_idx: "GFU97" }, /GFU06 \(0\.6 mm TPU285/],
+    [{ ...TPU75A, tray_info_idx: "GFU01" }, /GFU06 \(0\.6 mm TPU285/],
+  ].map(async ([spool, reason]) => {
+    const run = await server(t, softRack(7, { spool }), { file: soft });
+    assert.equal((await run.resolve()).status, "missing");
+    const refused = await run.print();
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0].text, reason);
+    assert.equal(refused.structuredContent.printOutcome, "not-sent");
+    assert.deepEqual(await run.events(), []);
+  }));
+});
+
+for (const [name, change, reason] of [
+  ["another 2.85 mm filament", { spool: { ...TPU75A, tray_info_idx: "GFU97" } }, /8-Ext spool changed/],
+  ["another colour", { spool: { ...TPU75A, tray_color: "000000FF" } }, /8-Ext spool changed/],
+  ["no filament", { spool: {} }, /No filament is set for the external spool 8-Ext/],
+  ["an ordinary hotend", { type: "HS01" }, /8-Ext needs a TPU285 hotend/],
+]) test("an external spool is bound from the match to the print: " + name, async t => {
+  const run = await server(t, softRack(7, { loaded: true }), { file: soft, afterMatch: softRack(7, { loaded: true, ...change }) });
+  const refused = await run.print();
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, reason);
+  assert.equal(refused.structuredContent.printOutcome, "not-sent");
+  assert.deepEqual(await run.events(), []);
+});
+
+test("auto-match leaves a spool that only a person can load to that person", async t => {
+  const run = await server(t, softRack(), { file: soft });
+  const answer = await run.resolve();
+  assert.deepEqual([answer.status, answer.missing.map(({ filament_position, reason, slot }) => [filament_position, reason, slot])], ["missing", [[1, "manual_feed", 248]]]);
+  const refused = await run.print();
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /GFU06 \(0\.6 mm TPU285\)\. The external spool 8-Ext isn't in its hotend yet.*choose it yourself: slot 248 in ams_slots/);
+  assert.equal(refused.structuredContent.printOutcome, "not-sent");
+  assert.deepEqual(await run.events(), []);
+  // A loaded one of the same filament is matched instead.
+  const both = await server(t, twoSoftDocks(), { file: soft });
+  assert.deepEqual((await both.resolve()).ams_slots, [28, 247]);
+  assert.notEqual((await both.print()).isError, true);
+});
+
+for (const [name, later, manual] of [
+  ["pulled out", [{ loaded: true }, {}], [248]],
+  ["loaded", [{}, { loaded: true }], undefined],
+]) test("the result says what the last report before the print command shows: the spool was " + name + " during the upload", async t => {
+  const [first, last] = later.map(change => softRack(7, change));
+  const run = await server(t, first, { file: soft, afterMatch: [first, last] });
+  const result = await run.print({ auto_match_ams: undefined, ams_slots: [28, 248] });
+  assert.notEqual(result.isError, true, result.content?.[0]?.text);
+  assert.deepEqual((await run.events()).map(({ action }) => action), ["upload", "publish"]);
+  const reply = JSON.parse(result.content[0].text);
+  assert.deepEqual(reply.manualFeedSlots, manual);
+  assert.equal(/8-Ext isn't in its hotend yet/.test(reply.message), !!manual);
+});
+
+for (const [when, reports, events] of [
+  ["before the upload", [{}], []],
+  ["during the upload", [{ loaded: true }, { loaded: true }, {}], ["upload"]],
+]) test(`auto-match never turns into hand feeding: the external spool left its hotend ${when}`, async t => {
+  const run = await server(t, softRack(7, { loaded: true }), { file: soft, afterMatch: reports.map(change => softRack(7, change)) });
+  // Agreeing to load a spool by hand is for one the person chose.
+  const refused = await run.print({ expected_spools: [{ ...expected[1], manualFeed: true }] });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /8-Ext isn't in its hotend yet.*Load it first, or choose it yourself: slot 248 in ams_slots/);
+  assert.deepEqual([refused.structuredContent.printOutcome, refused.structuredContent.code], ["not-sent", "printer-not-ready"]);
+  assert.deepEqual((await run.events()).map(({ action }) => action), events);
+});
+
+test("a chosen external spool is sent for hand feeding unless the person was told it wouldn't need any", async t => {
+  const loaded = { loaded: true };
+  await Promise.all([
+    // Never told: refused in whichever report first shows it.
+    [false, [{}], undefined, []],
+    [false, [loaded, {}], undefined, []],
+    [false, [loaded, loaded, {}], undefined, ["upload"]],
+    [false, [loaded], [], ["upload", "publish"]],
+    // Told, or a client that doesn't say: Studio's warning, and the print is sent.
+    [true, [{}], [248], ["upload", "publish"]],
+    [true, [loaded], [], ["upload", "publish"]],
+    [undefined, [loaded, loaded, {}], [248], ["upload", "publish"]],
+  ].map(async ([manualFeed, reports, manual, events]) => {
+    const [first, ...later] = reports.map(change => softRack(7, change)), label = JSON.stringify([manualFeed, reports]);
+    const run = await server(t, first, { file: soft, afterMatch: later });
+    const result = await run.print({ ...chosen, expected_spools: [{ ...expected[0], manualFeed: false }, { ...expected[1], manualFeed }] });
+    assert.equal(!!result.isError, !manual, label + result.content?.[0]?.text);
+    assert.deepEqual((await run.events()).map(({ action }) => action), events, label);
+    if (manual) return assert.deepEqual(JSON.parse(result.content[0].text).manualFeedSlots ?? [], manual, label);
+    assert.match(result.content[0].text, /8-Ext isn't in its hotend yet.*It was ready when you chose it/);
+    assert.deepEqual([result.structuredContent.printOutcome, result.structuredContent.code], ["not-sent", "printer-not-ready"]);
+  }));
+});
+
+const expected = [{ index: 1, slot: 28, colour: WHITE, material: "PLA", filamentId: "GFA00" }, { index: 2, slot: 248, colour: BLUE, material: "TPU", filamentId: "GFU06" }];
+const chosen = { auto_match_ams: undefined, ams_slots: [28, 248], expected_spools: expected };
+test("print_3mf stops when a chosen spool changed after the last recheck", async t => {
+  const black = { tray_info_idx: "GFU97", tray_type: "TPU", tray_color: "000000FF" };
+  await Promise.all([
+    // Without expected_spools the swap can't be known, so existing clients keep what they had.
+    [{ expected_spools: undefined }, [black], undefined, 1],
+    [{}, [TPU75A], undefined, 1],
+    [{ ams_slots: undefined, ams_mapping: [28, 248] }, [TPU75A], undefined, 1],
+    [{}, [black], /chosen for filament 2 changed/, 0],
+    [{ ams_slots: undefined, ams_mapping: [28, 248] }, [black], /chosen for filament 2 changed/, 0],
+    [{}, [{ ...TPU75A, tray_color: "000000FF" }], /chosen for filament 2 changed/, 0],
+    [{}, [{ ...TPU75A, tray_info_idx: "GFU97" }], /chosen for filament 2 changed/, 0],
+    [{}, [{ ...TPU75A, tray_color: undefined }], /chosen for filament 2 changed/, 0],
+    // During the upload.
+    [{}, [TPU75A, TPU75A, black], /spool.* changed/, 1],
+  ].map(async ([change, spools, reason, uploads]) => {
+    const [first, ...later] = spools.map(spool => softRack(7, { spool }));
+    const run = await server(t, first, { file: soft, afterMatch: later });
+    const result = await run.print({ ...chosen, ...change });
+    assert.equal(!!result.isError, !!reason, result.content?.[0]?.text);
+    if (reason) {
+      assert.match(result.content[0].text, reason);
+      assert.equal(result.structuredContent.printOutcome, "not-sent");
+    }
+    assert.deepEqual((await run.events()).map(({ action }) => action), [...uploads ? ["upload"] : [], ...reason ? [] : ["publish"]]);
+  }));
+});
+
+test("expected_spools covers only what the plate prints, and never contradicts the mapping", async t => {
+  const only = await server(t, softRack(), { file: softOnly });
+  // Filament 1 isn't on this plate, so its spool can be anything.
+  const unused = { ...expected[0], slot: 30, colour: "#123456", filamentId: "GFA99" };
+  for (const expected_spools of [[unused, expected[1]], [{ ...expected[1], colour: "#84c4e3FF", material: "tpu" }], [unused], []])
+    assert.notEqual((await only.print({ ...chosen, ams_slots: [248], expected_spools })).isError, true, JSON.stringify(expected_spools));
+  const run = await server(t, softRack(), { file: soft });
+  const { index, ...unnumbered } = expected[1];
+  for (const [expected_spools, reason] of [
+    [[expected[0], { ...expected[1], slot: 247 }], /has filament 2 in slot 247, but this print takes it from slot 248/],
+    ...[null, {}, "248", [null], [unnumbered], [expected[1], expected[1]], [{ ...expected[1], index: 0 }], [{ ...expected[1], slot: "248" }], [{ ...expected[1], colour: "84C4E3" }],
+      [{ ...expected[1], material: " " }], [{ ...expected[1], filamentId: undefined }], [{ ...expected[1], manualFeed: null }], [{ ...expected[1], manualFeed: "false" }]].map(value => [value, /Invalid expected_spools/]),
+  ]) {
+    const refused = await run.print({ ...chosen, expected_spools });
+    assert.equal(refused.isError, true, JSON.stringify(expected_spools));
+    assert.match(refused.content[0].text, reason);
+  }
+  assert.deepEqual(await run.events(), []);
+});
+
+test("an explicit mapping can't send a plate to the wrong feed", async t => {
+  const run = await server(t, softRack(), { file: soft });
+  for (const [ams_slots, reason, extra] of [
+    [[28, 35], /dock 8 is a TPU285 hotend, which only prints 2\.85 mm TPU from an external spool/],
+    [[28, 28], /one distinct AMS-3H tray or external spool/],
+    [[248, 28], /contradicts declared PLA|flow variant|diameter does not match/],
+    [[28, 255], /1-Ext needs a TPU285 hotend/],
+    [[28, 246], /247–255/],
+    [[28, 256], /247–255/],
+    [[28, 248], /maps an AMS-3H tray, so it can't be sent with use_ams: false/, { use_ams: false }],
+  ]) {
+    const refused = await run.print({ auto_match_ams: undefined, ams_slots, ...extra });
+    assert.equal(refused.isError, true, JSON.stringify(ams_slots));
+    assert.match(refused.content[0].text, reason);
+  }
+  assert.deepEqual(await run.events(), []);
+});
+
+test("a sliced plate's proposal can mix AMS-3H and external spools, and says when one still has to be loaded", async t => {
+  const parts = [{ index: 1, colour: WHITE }, { index: 2, colour: BLUE }];
+  const run = await server(t, softRack(), { file: soft });
+  const proposal = await run.propose(parts);
+  assert.deepEqual([proposal.mapping, proposal.problems], [[{ index: 1, slot: 28 }, { index: 2, slot: 248 }], []]);
+  const spool = proposal.trays.find(tray => tray.slot === 248);
+  assert.deepEqual([spool.label, spool.feed, spool.material, spool.filamentId], ["8-Ext", "external", "TPU", "GFU06"]);
+  assert.equal(proposal.mixedFeeds, true);
+  // The note belongs to the spool, so it stays right whichever one is chosen.
+  assert.match(spool.manualFeedNote, /^The external spool 8-Ext isn't in its hotend yet, so the printer may pause until you load it\.$/);
+  assert.equal(proposal.trays.find(tray => tray.slot === 28).manualFeedNote, undefined);
+  assert.equal(proposal.proposal[1].note, undefined);
+  assert.match(proposal.unavailable.find(tray => tray.slot === 35).reason, /dock 8 is a TPU285 hotend/);
+  const identity = slot => { const { colour, material, filamentId } = proposal.trays.find(tray => tray.slot === slot); return { slot, colour, material, filamentId }; };
+  const chosen = await run.propose(parts, { chosen: [{ index: 1, ...identity(28) }, { index: 2, ...identity(248) }] });
+  assert.deepEqual([chosen.mapping, chosen.problems], [proposal.mapping, []]);
+  const loaded = await (await server(t, softRack(7, { loaded: true }), { file: soft })).propose(parts);
+  assert.equal(loaded.trays.find(tray => tray.slot === 248).manualFeedNote, undefined);
+});
+
+test("a loaded external spool is suggested before an equal one that a person must load, which keeps its note when chosen", async t => {
+  const parts = [{ index: 1, colour: WHITE }, { index: 2, colour: BLUE }];
+  await Promise.all([[false, 247, 248], [true, 248, 247]].map(async ([first, ready, byHand]) => {
+    const run = await server(t, twoSoftDocks(first), { file: soft });
+    const proposal = await run.propose(parts);
+    assert.deepEqual(proposal.mapping, [{ index: 1, slot: 28 }, { index: 2, slot: ready }]);
+    const picked = await run.propose(parts, { chosen: [{ index: 1, slot: 28 }, { index: 2, slot: byHand }] });
+    assert.deepEqual([picked.mapping, picked.problems], [[{ index: 1, slot: 28 }, { index: 2, slot: byHand }], []]);
+    assert.deepEqual(picked.trays.filter(tray => tray.manualFeedNote).map(tray => tray.slot), [byHand]);
+  }));
+});
+
+test("a painted part of a sliced plate gets a spool that a person must load only when they choose it", async t => {
+  const body = { index: 1, colour: WHITE }, paint = { index: 2, colour: BLUE }, both = [{ index: 1, slot: 28 }, { index: 2, slot: 248 }];
+  const run = await server(t, softRack(), { file: soft });
+  for (const extra of [{}, { chosen: [{ index: 1, slot: 28 }] }]) {
+    const answer = await run.propose([body], { painted: [paint], ...extra });
+    assert.deepEqual([answer.mapping, answer.problems.map(({ code, index }) => [code, index])], [undefined, [["manual-feed", 2]]]);
+    assert.match(answer.problems[0].message, /^A painted part of this model needs 8-Ext .*8-Ext isn't in its hotend yet.*Load it first, or choose it for filament 2 to print anyway\.$/);
+  }
+  const picked = await run.propose([body, paint], { chosen: both });
+  assert.deepEqual([picked.mapping, picked.problems], [both, []]);
+  const loaded = await (await server(t, softRack(7, { loaded: true }), { file: soft })).propose([body], { painted: [paint] });
+  assert.deepEqual([loaded.mapping, loaded.problems], [both, []]);
+  const other = await (await server(t, twoSoftDocks(), { file: soft })).propose([body], { painted: [paint] });
+  assert.deepEqual([other.mapping, other.problems], [[both[0], { index: 2, slot: 247 }], []]);
+});
+
+test("a sliced plate's proposal explains an external spool it can't use", async t => {
+  const parts = [{ index: 1, colour: WHITE }, { index: 2, colour: BLUE }];
+  await Promise.all([
+    [{}, /^No filament is set for the external spool 8-Ext\. .*refresh the spools\.$/],
+    [{ ...TPU75A, tray_info_idx: "GFU01" }, /GFU01.*isn't known to be 2\.85 mm/],
+  ].map(async ([spool, reason]) => {
+    const proposal = await (await server(t, softRack(7, { spool }), { file: soft })).propose(parts);
+    assert.equal(proposal.mapping, undefined);
+    assert.match(proposal.unavailable.find(tray => tray.slot === 248).reason, reason);
+    assert.equal(proposal.problems.length, 1);
+  }));
 });

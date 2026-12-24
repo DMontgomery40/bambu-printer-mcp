@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.127] – 2026-12-24
+
+- Show the active spool’s Studio location and, when confirmed, its RFID catalogue name or the name entered with `set_ams_slot`. Match product and opacity, keep manual names off the printer, and discard them on observed spool changes.
+- Keep idle AMS-3H docks available for planning during a print. Check nozzle diameter, flow and filament diameter before recommending a spool, then check the chosen spools again before dispatch.
+- Support the H3C’s separate 2.85 mm TPU feed. Tell the user when a spool must be loaded by hand and verify that choice with the estimate.
+- Keep plate names and filament materials in generated 3MF projects.
+- Use a compatible fill pattern when slicing at 100% density.
+
 ## [1.1.126] – 2026-12-23
 
 - Show every loaded AMS spool in Counterpart and explain why a particular spool needs attention. Read the presence sensor before using a tray’s saved details, including on AMS HT.

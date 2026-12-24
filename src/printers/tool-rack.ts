@@ -1,5 +1,5 @@
 import { rackZones, remoteDrying, type RackZone } from "../ams-3h.js";
-import { AMS_3H, h3cTrayIndex } from "../ams-rack.js";
+import { AMS_3H, h3cExternalTray, h3cTrayIndex } from "../ams-rack.js";
 
 /**
  * Read-only decoding of a tool-rack printer's report, as Bambu Studio reads it, for get_printer_status.
@@ -40,7 +40,7 @@ export interface ToolRackNozzle {
   nozzleId: number;
   onRack: boolean;
   addrId?: number;
-  /** AMS-3H tray associated with the dock, including when the nozzle is in use. */
+  /** The tray that feeds this dock's hotend, including when it is in use: its AMS-3H slot, or a TPU285 hotend's external spool. */
   dockTray?: number;
   printSeconds?: number;
   switchCount?: number;
@@ -196,9 +196,13 @@ export function decodeToolRack(raw: unknown, model: ToolRackModel = "h3c"): Tool
       })
     : [];
   const rackAms = rackAmsUnits(raw, config.ams3h);
-  if (config.ams3h && rackAms.some(unit => unit.id === String(AMS_3H) && unit.zones)) {
+  if (config.ams3h) {
+    const ams3h = rackAms.some(unit => unit.id === String(AMS_3H) && unit.zones);
     for (const nozzle of nozzles) {
-      if (nozzle.addrId !== undefined) nozzle.dockTray = h3cTrayIndex(AMS_3H, nozzle.addrId);
+      if (nozzle.addrId === undefined) continue;
+      // Studio skips the AMS-3H slot for a TPU285 hotend on this rack (7aff212e, DevNozzleSystem.cpp:1055).
+      if (rack.direct && /^HT\d\d/i.test(nozzle.type ?? "")) nozzle.dockTray = h3cExternalTray(nozzle.addrId);
+      else if (ams3h) nozzle.dockTray = h3cTrayIndex(AMS_3H, nozzle.addrId);
     }
   }
   if (!holder && nozzles.length === 0 && rackAms.length === 0) return undefined;

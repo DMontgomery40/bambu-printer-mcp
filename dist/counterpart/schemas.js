@@ -94,8 +94,8 @@ export const PRINT_PROGRESS_OUTPUT_SCHEMA = {
         activeFilament: {
             type: "object",
             properties: {
-                slot: { type: "string" },
-                material: { type: "string" },
+                slot: { type: "string" }, label: { type: "string", maxLength: 64 }, material: { type: "string" },
+                name: { type: "string", maxLength: 128 }, nameSource: { type: "string", enum: ["rfid", "manual"] },
                 color: { type: "string", pattern: "^#[0-9A-Fa-f]{6}$" },
             },
         },

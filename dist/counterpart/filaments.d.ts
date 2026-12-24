@@ -1,3 +1,11 @@
+/**
+ * counterpart_propose_filaments (counterpart/1): which loaded spool prints each of a model's colours, proposed before
+ * slicing. Nearest colour in OKLab with the asked-for material preferred; one print feeds from one source. Each spool
+ * carries the words a person reads ("A2", "Sunflower Yellow PLA Basic") and every part an explicit verdict, so a client
+ * renders the result instead of re-deriving it. Pure: the server supplies the live trays.
+ */
+import { type ColourNames } from "./spool-identity.js";
+export { NO_COLOUR_NAMES, type ColourNames, loadColourNames, bambuTrayLabel, spoolName } from "./spool-identity.js";
 import { type FilamentNozzle } from "../h3c-nozzles.js";
 import { type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
@@ -17,6 +25,8 @@ export type ProposalTray = {
     /** A fixed dock conflicts with the requested slice. Never in the selectable menu: it is the spool's reason in `unavailable`. */
     nozzleIssue?: string;
     nozzle?: FilamentNozzle;
+    /** Only a person can load this spool, and its hotend is empty: what to tell them before they print with it. */
+    manualFeedNote?: string;
     /** The resolved slicer filament profile (absolute path), the one slice_stl takes in load_filaments. */
     profile?: string;
 };
@@ -60,6 +70,8 @@ export type FilamentProposal = {
     sliceDiameter?: number;
     single?: SingleDecision;
     contract: typeof COUNTERPART_CONTRACT;
+    /** One print can use spools with different `feed`s. Absent when all of them must share one. */
+    mixedFeeds?: true;
     /** A pre-sliced plate still requires a verified tool, but no local slicing profile. */
     trays: ProposalTray[];
     /** The other loaded spools, each with why this request can't use it. Absent when there are none. */
@@ -86,6 +98,8 @@ type Match = {
  * One match per filament, in order; undefined where nothing can serve it. Several filaments of one colour may share a
  * spool. With `requireMaterial` (an already-sliced file) only spools of the asked-for material qualify. Automatic matches
  * never mix feeds: the first feed listed (the AMS) is preferred, another feed only when it alone serves every colour.
+ * `mixedFeeds` (an H3C, whose docks each have their own feed) lifts that, but an external spool there is 2.85 mm TPU, so it
+ * is matched only to a part that asks for its material, never by colour alone.
  */
 export declare function matchColours(model: Array<{
     index?: number;
@@ -95,18 +109,8 @@ export declare function matchColours(model: Array<{
     requireMaterial?: boolean;
     distinct?: boolean;
     externalByIndex?: Map<number, number>;
+    mixedFeeds?: boolean;
 }): (Match | undefined)[];
-/** The colour names Bambu Studio itself uses for its filaments (profiles/BBL/filament/filaments_color_codes.json). */
-export type ColourNames = {
-    spool(filamentId: string, colour: string): string | undefined;
-    colour(colour: string): string | undefined;
-};
-export declare const NO_COLOUR_NAMES: ColourNames;
-export declare function loadColourNames(filamentProfileDir: string | undefined): ColourNames;
-/** Where a Bambu tray sits, as Bambu Studio labels it: AMS units A–D with trays 1–4, AMS HT units by letter. */
-export declare function bambuTrayLabel(amsId: number, trayId: number): string;
-/** A spool's name: its colour name (when Bambu names it) and product ("Sunflower Yellow PLA Basic"), else the product. */
-export declare function spoolName(product: string, colourName: string | undefined): string;
 export declare function proposeFilaments(input: SingleSpoolContext & {
     trays: ProposalTray[];
     filaments: ProposalFilament[];
@@ -182,7 +186,7 @@ export declare const PROPOSE_FILAMENTS_INPUT_PROPERTIES: {
     readonly painted: {
         readonly type: "array";
         readonly maxItems: 64;
-        readonly description: "Filament slots no part names (painted regions). Each follows the chosen spools' feed; prints false when the selected plate never uses it.";
+        readonly description: "Filament slots no part names (painted regions). Each follows the chosen spools' feed; prints false when the selected plate never uses it. One that needs a spool only a person can load is a manual-feed problem: list it in filaments instead to choose that spool.";
         readonly items: {
             readonly type: "object";
             readonly properties: {
@@ -324,6 +328,11 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
         sliceDiameter: {
             type: string;
         };
+        mixedFeeds: {
+            type: string;
+            const: boolean;
+            description: string;
+        };
         trays: {
             type: string;
             items: {
@@ -341,8 +350,8 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
                             };
                             readonly flow: {
                                 readonly type: "string";
-                                readonly enum: readonly ["standard", "high_flow"];
-                                readonly description: "Installed hotend flow variant.";
+                                readonly enum: readonly ["standard", "high_flow", "tpu285"];
+                                readonly description: "Installed hotend flow variant. tpu285 is the 2.85 mm TPU hotend (0.4, 0.6 or 0.8 mm). Only 2.85 mm filament profiles use it, and they use no other.";
                             };
                         };
                     };
@@ -372,6 +381,11 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
                     };
                     profile: {
                         type: string;
+                    };
+                    manualFeedNote: {
+                        type: string;
+                        minLength: number;
+                        description: string;
                     };
                 };
                 required: string[];
@@ -457,6 +471,7 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
         };
         problems: {
             type: string;
+            description: string;
             items: {
                 type: string;
                 properties: {
@@ -476,4 +491,3 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
     };
     required: string[];
 };
-export {};

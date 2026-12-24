@@ -21,7 +21,7 @@ import { BAMBU_STAGES, BAMBU_STAGES_SOURCE } from "../dist/printers/bambu-stages
 import { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES } from "../dist/safety/hms-messages.js";
 import { HIDDEN_HMS_SOURCE } from "../dist/safety/hidden-hms.js";
 import { validatePrinterState } from "../dist/safety/printer-state.js";
-import { freshH3c } from "./support/h3c.mjs";
+import { externalSpools, freshH3c, TPU75A } from "./support/h3c.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const validator = new AjvJsonSchemaValidator();
@@ -157,10 +157,10 @@ test("temperatures, chamber sensor and active filament", () => {
   ] };
   const p1s = progress({ gcode_state: "IDLE", nozzle_temper: 25.40625, nozzle_target_temper: 0, bed_temper: 21.9, bed_target_temper: 0, chamber_temper: 5, ams });
   assert.deepEqual(p1s.temps, { nozzle: { actual: 25.4, target: 0 }, bed: { actual: 21.9, target: 0 } }, "P1S reports a constant chamber value, so it is omitted");
-  assert.deepEqual(p1s.activeFilament, { slot: "1", material: "PLA", color: "#FEC600" });
-  assert.deepEqual(progress({ gcode_state: "IDLE", ams: { ...ams, tray_now: "6" } }).activeFilament, { slot: "6", material: "PETG", color: "#77EDD7" });
+  assert.deepEqual(p1s.activeFilament, { slot: "1", label: "A2", material: "PLA", color: "#FEC600" });
+  assert.deepEqual(progress({ gcode_state: "IDLE", ams: { ...ams, tray_now: "6" } }).activeFilament, { slot: "6", label: "B3", material: "PETG", color: "#77EDD7" });
   assert.deepEqual(progress({ gcode_state: "IDLE", ams: { tray_now: "254" }, vt_tray: { id: "254", tray_type: "PETG", tray_color: "FFFFFFFF" } }).activeFilament,
-    { slot: "ext", material: "PETG", color: "#FFFFFF" });
+    { slot: "ext", label: "External", material: "PETG", color: "#FFFFFF" });
   assert.deepEqual(progress({ gcode_state: "IDLE", ams: { tray_now: "254" }, vt_tray: { tray_type: "", tray_color: "FFFFFF00" } }).activeFilament, { slot: "ext" });
   assert.equal(progress({ gcode_state: "IDLE", ams: { tray_now: "255" } }).activeFilament, undefined);
   assert.equal(progress({ gcode_state: "IDLE", chamber_temper: 31.25 }, { model: "x1c" }).temps.chamber, 31.3);
@@ -537,6 +537,42 @@ test("Studio slices two joined parts of one assembly with different H3C diameter
   assert.match(incompatible.content[0].text,/compatible/);
 });
 
+test("Studio slices 2.85 mm TPU 75A on the TPU285 hotend, alone and beside a Standard body, and 85A on a 1.75 mm one", {skip:!studio}, async t => {
+  const f = parts(t);
+  const scratch = trackedMkdtempSync(path.join(os.tmpdir(),"counterpart-studio-"));
+  const {client} = await server(t, {SLICER_TYPE:"bambustudio",SLICER_PATH:studio,BAMBU_MODEL:"h3c",BAMBU_SERIAL:"32XTEST",
+    TMPDIR:scratch, TMP:scratch, TEMP:scratch, HOME:scratch, BAMBU_PROFILES_ROOT:""});
+  t.after(() => fs.rmSync(scratch,{recursive:true,force:true}));
+  const profiles = path.resolve(path.dirname(studio),"../Resources/profiles/BBL/filament");
+  const profile = name => path.join(profiles,name+".json");
+  const [soft, firm, body] = ["Bambu TPU 75A(2.85mm) @BBL H3C","Bambu TPU 85A @BBL H3C","Bambu PETG Basic @BBL H3C"].map(profile);
+  const tpu285 = {diameter:0.4,flow:"tpu285"}, standard = {diameter:0.4,flow:"standard"};
+  const joined = path.join(f.directory,"tpu.3mf");
+  await makeCounterpart3mf({out_path:joined,parts:[{stl_path:f.base,name:"Body"},{stl_path:f.side,name:"Contact",filament:2}]});
+  const slice = async (stl_path, load_filaments, filament_nozzles, nozzle_diameter = "0.4") => {
+    const result = await client.callTool({name:"slice_stl",arguments:{stl_path,load_filaments,nozzle_diameter,use_printer_filaments:false,...(filament_nozzles && {filament_nozzles})}});
+    if (result.isError) return {refused:result.content[0].text};
+    const zip = await JSZip.loadAsync(fs.readFileSync(result.structuredContent.path));
+    const gcode = await zip.file("Metadata/plate_1.gcode").async("string");
+    return {info:await zip.file("Metadata/slice_info.config").async("string"),
+      header:Object.fromEntries([...gcode.matchAll(/^; ([a-z_]+) = (.*)$/gm)].map(([,key,value])=>[key,value.trim()]))};
+  };
+  const alone = await slice(f.side, soft, [tpu285]);
+  assert.match(alone.info,/<filament id="1" tray_info_idx="GFU06"[^>]*nozzle_diameter="0.40" volume_type="TPU285"/);
+  assert.deepEqual(["nozzle_volume_type","filament_volume_map","filament_diameter","print_extruder_variant"].map(key=>alone.header[key]),
+    ["TPU285","4","2.85",'"Direct Drive TPU285"']);
+  const beside = await slice(joined, [body,soft].join(";"), [standard,tpu285]);
+  assert.match(beside.info,/<filament id="1"[^>]*volume_type="Standard"/);
+  assert.match(beside.info,/<filament id="2" tray_info_idx="GFU06"[^>]*volume_type="TPU285"/);
+  const wide = await slice(f.side, profile("Bambu TPU 75A(2.85mm) @BBL H3C 0.6 nozzle"), [{...tpu285,diameter:0.6}], "0.6");
+  assert.match(wide.info,/nozzle_diameter="0.60" volume_type="TPU285"/);
+  const ordinary = await slice(f.side, firm, [standard]);
+  assert.match(ordinary.info,/<filament id="1" tray_info_idx="GFU04"[^>]*volume_type="Standard"/);
+  assert.equal(ordinary.header.filament_diameter,"1.75");
+  for (const nozzles of [undefined,[standard]]) assert.match((await slice(f.side, soft, nozzles)).refused,/2\.85 mm TPU.*tpu285/);
+  assert.match((await slice(f.side, firm, [tpu285])).refused,/1\.75 mm filament/);
+});
+
 test("counterpart tools declare outputSchemas and return structuredContent with the same JSON as text", async t => {
   const { client, tools } = await server(t, { MCP_HTTP_JSON_RESPONSE: "0" });
   for (const [name, schema] of [["counterpart_printer_info", PRINTER_INFO_OUTPUT_SCHEMA], ["counterpart_print_progress", PRINT_PROGRESS_OUTPUT_SCHEMA], ["counterpart_make_3mf", MAKE_3MF_OUTPUT_SCHEMA]]) {
@@ -736,7 +772,7 @@ test("counterpart_print_progress reports an unreachable printer as offline withi
 
 test("an AMS-HT tray is addressed by its unit id, as Bambu Studio's V1 parser does", () => {
   const ams = { tray_now: "128", ams: [{ id: "0", tray: [{ id: "0", tray_type: "PLA" }] }, { id: "128", tray: [{ id: "0", tray_type: "PETG-HF", tray_color: "112233FF" }] }] };
-  assert.deepEqual(progress({ gcode_state: "RUNNING", ams }).activeFilament, { slot: "128", material: "PETG-HF", color: "#112233" });
+  assert.deepEqual(progress({ gcode_state: "RUNNING", ams }).activeFilament, { slot: "128", label: "AMS HT A", material: "PETG-HF", color: "#112233" });
 });
 
 test("H3C progress follows the active dock through a colour change", () => {
@@ -746,11 +782,17 @@ test("H3C progress follows the active dock through a colour change", () => {
     {id: "8", tray_type: "PLA", tray_color: "FFFFFFFF"},
   ]}]};
   const raw = {gcode_state: "RUNNING", ams};
-  assert.deepEqual(progress(raw, options).activeFilament, {slot: "36", material: "PLA", color: "#FFFFFF"});
+  assert.deepEqual(progress(raw, options).activeFilament, {slot: "36", label: "AMS-3H 9", material: "PLA", color: "#FFFFFF"});
   const current = snow => progress({...raw, device: {extruder: {state: 2, info: [{id: 0, snow}]}}}, options).activeFilament;
-  assert.deepEqual(current(8192), {slot: "28", material: "PLA", color: "#000000"});
+  assert.deepEqual(current(8192), {slot: "28", label: "AMS-3H 1", material: "PLA", color: "#000000"});
   assert.equal(current(0xffff), undefined);
   assert.equal(current(8201), undefined);
+  // An external spool is known by its dock, set or not. The slot byte 0xff means none is in.
+  raw.vir_slot = externalSpools({248: TPU75A});
+  assert.deepEqual(current(0xf800), {slot: "248", label: "8-Ext", material: "TPU", color: "#84C4E3"});
+  assert.deepEqual(current(0xff00), {slot: "255"});
+  assert.equal(current(0xf8ff), undefined);
+  assert.equal(current(0xf600), undefined);
 });
 
 test("V2 reports take the active extruder's packed temperature and loaded filament, with the legacy fallback", () => {
@@ -764,16 +806,16 @@ test("V2 reports take the active extruder's packed temperature and loaded filame
   // Right (main) nozzle 0 printing from AMS 1 slot 2.
   const right = progress(report(0, [(1 << 8) | 2, 0xffff]), { serial: "094TEST", model: "h2d" });
   assert.deepEqual(right.temps.nozzle, { actual: 212, target: 220 });
-  assert.deepEqual(right.activeFilament, { slot: "6", material: "ABS", color: "#0000FF" });
+  assert.deepEqual(right.activeFilament, { slot: "6", label: "B3", material: "ABS", color: "#0000FF" });
   // Left (deputy) nozzle 1 on its external spool.
   const left = progress(report(1, [(0 << 8) | 1, (254 << 8) | 0]), { serial: "094TEST", model: "h2d" });
   assert.deepEqual(left.temps.nozzle, { actual: 25, target: 0 });
-  assert.deepEqual(left.activeFilament, { slot: "254", material: "PETG", color: "#00FF00" });
+  assert.deepEqual(left.activeFilament, { slot: "254", label: "Left external", material: "PETG", color: "#00FF00" });
   // Nothing loaded on the active nozzle.
   assert.equal(progress(report(1, [(0 << 8) | 1, 0xffff]), { serial: "094TEST", model: "h2d" }).activeFilament, undefined);
   // A single-nozzle V2 printer's external spool is "ext"; dual-nozzle X2D names the nozzle's slot.
-  assert.deepEqual(progress({ ...report(0, [(255 << 8) | 0]), vir_slot: [{ id: "254", tray_type: "TPU" }] }, { serial: "093TEST", model: "h2s" }).activeFilament, { slot: "ext", material: "TPU" });
-  assert.deepEqual(progress(report(0, [(255 << 8) | 0]), { serial: "20PTEST", model: "x2d" }).activeFilament, { slot: "255", material: "PLA", color: "#FFFFFF" });
+  assert.deepEqual(progress({ ...report(0, [(255 << 8) | 0]), vir_slot: [{ id: "254", tray_type: "TPU" }] }, { serial: "093TEST", model: "h2s" }).activeFilament, { slot: "ext", label: "External", material: "TPU" });
+  assert.deepEqual(progress(report(0, [(255 << 8) | 0]), { serial: "20PTEST", model: "x2d" }).activeFilament, { slot: "255", label: "Right external", material: "PLA", color: "#FFFFFF" });
   // Without device.extruder, the legacy fields are used.
   assert.deepEqual(progress({ gcode_state: "RUNNING", nozzle_temper: 205, nozzle_target_temper: 210, ams: { ...ams, tray_now: "1" } }).temps.nozzle, { actual: 205, target: 210 });
 });

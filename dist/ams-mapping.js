@@ -1,7 +1,7 @@
-import { isH3cTray } from "./ams-rack.js";
+import { isH3cFeed } from "./ams-rack.js";
 export function describeAmsTrayRange(options = {}) {
     if (options.ams3h)
-        return "28–36 (H3C AMS-3H) or -1 (unused)";
+        return "28–36 (H3C AMS-3H), 247–255 (external spool of a TPU285 hotend: 256 minus its dock number) or -1 (unused)";
     return options.dualNozzle
         ? "[-1, 15] (absolute tray), 128-253 (AMS-HT), 254 (left/deputy external) or 255 (right/main external)"
         : "[-1, 15] (absolute tray) or 128-254 (HT/external)";
@@ -19,7 +19,7 @@ export function normalizeBridgeAmsTrayValue(value, label, options = {}) {
     }
     if (!Number.isInteger(numeric) ||
         (options.ams3h
-            ? numeric !== -1 && !isH3cTray(numeric)
+            ? numeric !== -1 && !isH3cFeed(numeric)
             : numeric < -1 || (numeric > 15 && numeric < 128) || numeric > (options.dualNozzle ? 255 : 254))) {
         throw new Error(`${label} must be an integer in ${describeAmsTrayRange(options)}; got ${JSON.stringify(value)}`);
     }
@@ -51,7 +51,14 @@ export function hasAmsMappingInput(value) {
         return Object.keys(value).length > 0;
     return value !== undefined && value !== null;
 }
-/** Flat wire entries use -1 for dual-nozzle virtual trays; ams_mapping2 identifies their spool. */
+/**
+ * use_ams as Bambu Studio 7aff212e sends it for an H3C (SelectMachine.cpp:3009-3033, 3836-3851). It counts only 254 and
+ * 255 as external, so a job on 247-253 alone still sends true, and one on 254 or 255 alone, or without an AMS, false.
+ */
+export function h3cUseAms(mapping, raw) {
+    return Array.isArray(raw.ams?.ams) && raw.ams.ams.length > 0 && mapping.some(tray => tray >= 0 && tray < 254);
+}
+/** Flat wire entries use -1 for dual-nozzle virtual trays, and for the same two on an H3C; ams_mapping2 identifies their spool. */
 export function bridgeAmsMappingValue(value, dualNozzle = false) {
     return dualNozzle && (value === 254 || value === 255) ? -1 : value;
 }

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { validatePrinterState } from '../dist/safety/printer-state.js';
 import { BambuImplementation } from '../dist/printers/bambu.js';
 
-import { freshH3c as fresh, nineDocks, stockRack, unreadPetg } from './support/h3c.mjs';
+import { externalSpools, fitTpu285, freshH3c as fresh, nineDocks, stockRack, TPU75A, unreadPetg } from './support/h3c.mjs';
 
 const job = {
   model: 'h3c', useAMS: true, amsMapping: [36], materials: ['PLA'], usedFilamentPositions: [0],
@@ -29,6 +29,15 @@ function readyToLoad() {
   });
   return status;
 }
+
+test('an engaged H3C feed still needs a completed RFID read on that dock', () => {
+  for (const mask of [{tray_reading_bits:'1000000000'}, {tray_reading_bits:'0', tray_read_done_bits:'0'}]) {
+    const status = fresh();
+    status.raw.ams.ams[0].tray.find(t=>String(t.id)==='8').tag_uid = '0102030405060708';
+    Object.assign(status.raw.ams,mask);
+    assert.throws(() => validatePrinterState(status, job), /reading|engaged/);
+  }
+});
 
 test('H3C can start with a verified empty inlet on a picked or parked AMS-3H tool', () => {
   const status = readyToLoad();
@@ -278,4 +287,107 @@ test('H3C refuses gaps in rack calibration, presence, tray binding and fresh pri
   const stale = fresh();
   stale.observation.requestedAt -= 60000;
   assert.throws(() => validatePrinterState(stale, job), /stale/i);
+});
+
+test('H3C dispatch strictly requires ams_status === 0 for empty docks even when gcode_state is RUNNING', async () => {
+  const { h3cFeed, checkedH3cDock } = await import('../dist/safety/h3c.js');
+  const status = readyToLoad();
+  // Unreliable bit 0 set on empty auto-feed dock 8 (slot 36) while AMS is busy during a print.
+  status.raw.device.nozzle.info[0].stat = 1;
+  status.raw.ams_status = 768;
+
+  // When IDLE with non-zero ams_status, preview still blocks the empty dock.
+  status.raw.gcode_state = 'IDLE';
+  assert.equal(h3cFeed(status.raw, 36, checkedH3cDock(status.raw, 36)), undefined);
+
+  // When RUNNING with non-zero ams_status, preview allows the idle empty dock...
+  status.raw.gcode_state = 'RUNNING';
+  assert.equal(h3cFeed(status.raw, 36, checkedH3cDock(status.raw, 36)), 'empty');
+  // ...while dispatch (validatePrinterState / h3cFeeds) still refuses it.
+  assert.throws(() => validatePrinterState(status, { ...job, rackAutoFeedPositions: [0], requireIdle: false }), /engaged|ready to load/i);
+});
+
+// One 2.85 mm TPU filament, sliced for a 0.4 mm TPU285 hotend. The file loads it, as Studio's own slices do.
+const soft = {
+  model: 'h3c', useAMS: true, amsMapping: [248], materials: ['TPU'], filamentTypes: ['TPU'], usedFilamentPositions: [0],
+  nozzleDiameters: [0.4], nozzleFlows: ['tpu285'], nozzleTypes: ['hardened_steel'], filamentNozzles: [{diameter: 0.4, flow: 'tpu285'}],
+  filamentNozzleIndices: [0], filamentNozzleGroups: [0], rackAutoFeedPositions: [0],
+  projectFilaments: [{type: 'TPU', filamentId: 'GFU06', colour: '#84C4E3'}],
+};
+const map = (tray, change) => ({...soft, amsMapping: [tray], ...change});
+
+test('a TPU285 hotend prints from the external spool of its own dock', () => {
+  for (const dock of [0, 1, 4, 7, 8]) for (const loaded of [false, true]) {
+    const checked = validatePrinterState(fitTpu285(fresh(), dock, {loaded}), map(255 - dock));
+    assert.deepEqual(checked.reportedNozzles, [{index: 16 + dock, diameter: 0.4, type: 'hardenedsteel', flow: 'tpu285'}]);
+    assert.deepEqual([checked.filaments[0].material, checked.filaments[0].trayIndex], ['TPU', 255 - dock]);
+  }
+  // Picked up by the extruder, it takes id 0 and keeps its dock.
+  const picked = fitTpu285(fresh(), 7, {loaded: true, id: 0});
+  picked.raw.device.nozzle.exist &= ~(1 << 23);
+  assert.equal(validatePrinterState(picked, soft).filaments[0].trayIndex, 248);
+});
+
+test('an external spool needs nothing from the AMS-3H, and an AMS-3H spool on the same plate still does', () => {
+  const both = {...soft, amsMapping: [28, 248], materials: ['PLA', 'TPU'], filamentTypes: ['PLA', 'TPU'], usedFilamentPositions: [0, 1], nozzleFlows: ['standard'],
+    filamentNozzles: [{diameter: 0.4, flow: 'standard'}, {diameter: 0.4, flow: 'tpu285'}], filamentNozzleIndices: [0, 0], filamentNozzleGroups: [0, 1], rackAutoFeedPositions: [0, 1],
+    projectFilaments: [{type: 'PLA', filamentId: 'GFA00', colour: '#FFFFFF'}, soft.projectFilaments[0]]};
+  assert.deepEqual(validatePrinterState(fitTpu285(fresh(), 7), both).filaments.map(f => f.trayIndex), [28, 248]);
+  for (const change of [raw => { delete raw.ams; }, raw => { raw.ams.ams[0].zone_info[1].dry_time = 60; }]) {
+    const status = fitTpu285(fresh(), 7);
+    change(status.raw);
+    assert.equal(validatePrinterState(status, soft).filaments[0].trayIndex, 248);
+    assert.throws(() => validatePrinterState(status, both), /AMS/);
+  }
+  assert.throws(() => validatePrinterState(fitTpu285(fresh(), 7), {...both, amsMapping: [248, 248]}), /one distinct AMS-3H tray or external spool/);
+});
+
+test('an external spool is taken as 2.85 mm only from its filament, never ruled out by the placeholder diameter', () => {
+  const accepts = (spool, change) => validatePrinterState(fitTpu285(fresh(), 7, {spool}), map(248, change));
+  accepts({...TPU75A, tray_diameter: '1.75'});
+  accepts({...TPU75A, tray_info_idx: 'GFU97'});
+  // A person's own preset is known from the file, whose profile was checked, or from a diameter the printer reports.
+  accepts({...TPU75A, tray_info_idx: 'P1234567'}, {projectFilaments: [{type: 'TPU', filamentId: 'P1234567', colour: ''}]});
+  accepts({...TPU75A, tray_info_idx: 'P1234567', tray_diameter: '2.85'});
+  for (const diameter of ['Infinity', '2.85e12', '0x42', ['2.85'], 'NaN', -2.85])
+    assert.throws(() => accepts({...TPU75A, tray_info_idx: 'P1234567', tray_diameter: diameter}), /isn't known to be 2\.85 mm/);
+  assert.throws(() => accepts({...TPU75A, tray_info_idx: 'P1234567'}), /isn't known to be 2\.85 mm/);
+});
+
+for (const [name, setup, change, reason] of [
+  ['no filament is set', {spool: {}}, {}, /No filament is set for the external spool 8-Ext/],
+  ['the spool is 1.75 mm TPU', {spool: {...TPU75A, tray_info_idx: 'GFU01'}}, {}, /GFU01.*isn't known to be 2\.85 mm/],
+  ['the spool is another material', {spool: {...TPU75A, tray_type: 'PLA'}}, {}, /material PLA in slot 248 contradicts/],
+  ['the external spool belongs to a dock with another hotend', {}, {amsMapping: [255]}, /1-Ext needs a TPU285 hotend at H3C dock 1/],
+  ['the external spool belongs to an empty dock', {}, {amsMapping: [250]}, /dock 6 is missing/],
+  ['the plate was sliced for another flow', {}, {filamentNozzles: [{diameter: 0.4, flow: 'standard'}]}, /flow variant/],
+  ['the plate was sliced for another size', {}, {filamentNozzles: [{diameter: 0.6, flow: 'tpu285'}]}, /diameter does not match/],
+  ['the hotend is another material type', {type: 'HT00'}, {}, /type is unknown or does not match/],
+  ['the hotend is abnormal', {stat: 3}, {}, /dock 8 is unverified/],
+  ['the hotend is empty and the file does not load it', {}, {rackAutoFeedPositions: []}, /must hold the external spool 8-Ext/],
+  ['the hotend is empty on resume', {}, {requireIdle: false}, /must hold the external spool 8-Ext/],
+  ['the filament is only partly in', {stat: 32}, {}, /must hold the external spool 8-Ext/],
+  ['the engagement is suspect', {stat: 96}, {}, /must hold the external spool 8-Ext/],
+  ['the hotend holds an AMS-3H spool', {stat: 160, snow: 0x2007}, {}, /must hold the external spool 8-Ext/],
+  ['the hotend holds a different filament', {loaded: true, fila_id: 'GFU97'}, {}, /must hold the external spool 8-Ext/],
+]) test('an external spool is refused when ' + name, () => {
+  validatePrinterState(fitTpu285(fresh(), 7), soft);
+  assert.throws(() => validatePrinterState(fitTpu285(fresh(), 7, setup), {...soft, ...change}), reason);
+});
+
+test('the 1.75 mm AMS-3H spool beside a TPU285 hotend is still refused, whatever it is called', () => {
+  const status = fitTpu285(nineDocks(), 7);
+  assert.equal(validatePrinterState(status, soft).filaments[0].trayIndex, 248);
+  for (const spool of [{}, {...TPU75A, tray_diameter: '2.85'}]) {
+    Object.assign(status.raw.ams.ams[0].tray[7], spool);
+    assert.throws(() => validatePrinterState(status, map(35)), /dock 8 is a TPU285 hotend, which only prints 2\.85 mm TPU from an external spool/);
+  }
+});
+
+test('an external spool must have exactly one entry in the report', () => {
+  for (const slots of [undefined, [], externalSpools().filter(slot => slot.id !== '248'), [...externalSpools({248: TPU75A}), {id: 248, ...TPU75A}]]) {
+    const status = fitTpu285(fresh(), 7);
+    status.raw.vir_slot = slots;
+    assert.throws(() => validatePrinterState(status, soft), /no single entry for the external spool 8-Ext/);
+  }
 });

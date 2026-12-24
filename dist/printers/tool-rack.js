@@ -1,5 +1,5 @@
 import { rackZones, remoteDrying } from "../ams-3h.js";
-import { AMS_3H, h3cTrayIndex } from "../ams-rack.js";
+import { AMS_3H, h3cExternalTray, h3cTrayIndex } from "../ams-rack.js";
 /**
  * Read-only decoding of a tool-rack printer's report, as Bambu Studio reads it, for get_printer_status.
  *
@@ -148,9 +148,15 @@ export function decodeToolRack(raw, model = "h3c") {
         })
         : [];
     const rackAms = rackAmsUnits(raw, config.ams3h);
-    if (config.ams3h && rackAms.some(unit => unit.id === String(AMS_3H) && unit.zones)) {
+    if (config.ams3h) {
+        const ams3h = rackAms.some(unit => unit.id === String(AMS_3H) && unit.zones);
         for (const nozzle of nozzles) {
-            if (nozzle.addrId !== undefined)
+            if (nozzle.addrId === undefined)
+                continue;
+            // Studio skips the AMS-3H slot for a TPU285 hotend on this rack (7aff212e, DevNozzleSystem.cpp:1055).
+            if (rack.direct && /^HT\d\d/i.test(nozzle.type ?? ""))
+                nozzle.dockTray = h3cExternalTray(nozzle.addrId);
+            else if (ams3h)
                 nozzle.dockTray = h3cTrayIndex(AMS_3H, nozzle.addrId);
         }
     }

@@ -1,4 +1,6 @@
 import type { FilamentNozzle } from "../h3c-nozzles.js";
+import type { ProjectFilament } from "../ams-mapping.js";
+import { type ExpectedSpool } from "./expected-spools.js";
 import type { BambuClient } from "bambu-node";
 export declare const MODEL_IDS: Record<string, string>;
 export declare const SERIAL_MODELS: Record<string, string>;
@@ -16,9 +18,15 @@ export interface PrinterStateRequirements {
     /** Selected H3C plate's logical hotend group per filament. Each group binds one AMS-3H dock. */
     filamentNozzleGroups?: number[];
     filamentNozzles?: FilamentNozzle[];
+    /** The sliced file's own filaments. An H3C external spool with the same ID is the 2.85 mm one the plate was checked for. */
+    projectFilaments?: ProjectFilament[];
     /** Material positions with an inspected Studio feed sequence on this H3C plate. */
     rackAutoFeedPositions?: number[];
     amsMapping?: number[];
+    /** The spools a person chose for this job. Only the ones it maps are checked. */
+    expectedSpools?: ExpectedSpool[];
+    /** auto_match_ams chose the spools, so nobody has agreed to load one by hand. */
+    autoMatched?: boolean;
     useAMS?: boolean;
     requireIdle?: boolean;
     /** Raw gcode_file transport cannot load a mapped spool before printing. */

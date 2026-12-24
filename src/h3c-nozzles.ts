@@ -1,6 +1,12 @@
 /** Studio 2.9.2 CLI and selected-plate metadata use one logical extruder
  * and a separate, ordered hotend choice for each project filament. */
-export type FilamentNozzle = { diameter: number; flow: "standard" | "high_flow" };
+export type FilamentNozzle = { diameter: number; flow: "standard" | "high_flow" | "tpu285" };
+export type StudioFlow = "Standard" | "High Flow" | "TPU285";
+
+/** Each flow's name in Studio's presets and its NozzleVolumeType value (v02.09.02.65, PrintConfig.hpp:383). */
+const STUDIO_FLOWS: Record<FilamentNozzle["flow"], { name: StudioFlow; volume: number }> = {
+  standard: { name: "Standard", volume: 0 }, high_flow: { name: "High Flow", volume: 1 }, tpu285: { name: "TPU285", volume: 4 },
+};
 
 /**
  * The nozzle a sliced file needs, in the file's words, and the tool a dock reports, in the printer's. `type` is there only
@@ -55,7 +61,7 @@ export function matchDocks<T>(pairs: Array<{group: number; tray: T}>, docks = ne
 }
 
 export function nozzleWords(diameter: number, flow?: string, type?: string): string {
-  const words: Record<string, string> = { highflow: "high flow", tpuhighflow: "TPU high flow", e3dhighflow: "E3D high flow",
+  const words: Record<string, string> = { highflow: "high flow", tpuhighflow: "TPU high flow", tpu285: "TPU285", e3dhighflow: "E3D high flow",
     stainlesssteel: "stainless steel", hardenedsteel: "hardened steel", tungstencarbide: "tungsten carbide" };
   return [`${diameter} mm`, ...[flow, type].flatMap(value => value ? words[key(value)] ?? key(value) : [])].join(" ");
 }
@@ -64,13 +70,13 @@ export const FILAMENT_NOZZLE_SCHEMA = {
   type: "object", additionalProperties: false, required: ["diameter", "flow"],
   properties: {
     diameter: {type:"number", enum:[0.2,0.4,0.6,0.8], description:"Nozzle diameter in mm."},
-    flow: {type:"string", enum:["standard","high_flow"], description:"Installed hotend flow variant."},
+    flow: {type:"string", enum:["standard","high_flow","tpu285"], description:"Installed hotend flow variant. tpu285 is the 2.85 mm TPU hotend (0.4, 0.6 or 0.8 mm). Only 2.85 mm filament profiles use it, and they use no other."},
   },
 } as const;
 
 export function supportedNozzle(diameter: unknown, flow: unknown): FilamentNozzle | undefined {
   if (typeof diameter !== "number" || ![0.2,0.4,0.6,0.8].includes(diameter)) return;
-  if (flow !== "standard" && flow !== "high_flow") return;
+  if (flow !== "standard" && flow !== "high_flow" && flow !== "tpu285") return;
   if (diameter === 0.2 && flow !== "standard") return;
   return {diameter, flow};
 }
@@ -87,8 +93,24 @@ export function readFilamentNozzles(value:unknown): FilamentNozzle[] {
   });
 }
 
-export function studioFlow(nozzle:FilamentNozzle): "Standard" | "High Flow" {
-  return nozzle.flow === "standard" ? "Standard" : "High Flow";
+export function studioFlow(nozzle:FilamentNozzle): StudioFlow {
+  return STUDIO_FLOWS[nozzle.flow].name;
+}
+
+export function studioVolume(nozzle:FilamentNozzle): number {
+  return STUDIO_FLOWS[nozzle.flow].volume;
+}
+
+/** Read the profile's filament stock diameter, not the diameter of the nozzle. */
+export function filamentDiameter(value: unknown): number | undefined {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^\d+(\.\d+)?$/.test(value.trim()))) return;
+  const diameter = Number(value);
+  return Number.isFinite(diameter) && diameter > 0 ? diameter : undefined;
+}
+
+/** Studio groups filament above 2.5 mm with 2.85 mm TPU (v02.09.02.65, FilamentGroup.cpp:43). */
+export function is285Filament(diameter: number): boolean {
+  return diameter > 2.5;
 }
 
 /** The dense nozzle indices are logical groups. The physical AMS-3H
@@ -102,7 +124,7 @@ export function h3cNozzleArgs(nozzles:FilamentNozzle[]): string[] {
     "--nozzle-volume-type", studioFlow(nozzles[0]),
     "--filament-map-mode", "Nozzle Manual",
     "--filament-map", nozzles.map(() => 1).join(","),
-    "--filament-volume-map", nozzles.map(n => n.flow === "standard" ? 0 : 1).join(","),
+    "--filament-volume-map", nozzles.map(studioVolume).join(","),
     "--filament-nozzle-map", nozzles.map((_,i) => i).join(","),
     "--extruder-nozzle-count", String(nozzles.length),
     "--extruder-nozzle-volume-type", nozzles.map(studioFlow).join(","),

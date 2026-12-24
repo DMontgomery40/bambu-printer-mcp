@@ -69,6 +69,25 @@ export function stockRack(docks = [1, 3, 5, 6, 7], change = {}) {
   return status;
 }
 
+// A real H3C lists an external spool for each dock, 255 at dock 1 down to 247 at dock 9. With no filament set, an entry
+// still says 1.75 mm.
+export const TPU75A = {tray_info_idx: 'GFU06', tray_type: 'TPU', tray_color: '84C4E3FF'};
+export function externalSpools(set = {}) {
+  return Array.from({length: 9}, (_, i) => ({id: String(247 + i), tray_diameter: '1.75', tray_info_idx: '', tray_type: '', tray_color: '00000000', ...set[247 + i]}));
+}
+
+// Fit a TPU285 hotend at a dock (0-8), beside its external spool. Unloaded, it is what a real H3C reports at dock 8. No
+// report of a loaded one has been captured: `stat` 160 is how Studio 7aff212e decodes any engaged hotend.
+export function fitTpu285(status, dock, {spool = TPU75A, loaded = false, ...change} = {}) {
+  const {device: {nozzle}} = status.raw, tray = 255 - dock;
+  const tool = {id: 16 + dock, addr_id: dock, base_type: 1, stat: loaded ? 160 : 1, snow: tray << 8, fila_id: '', sn: 'TEST' + dock, type: 'HT01', diameter: '0.4', ...change};
+  nozzle.info = [...nozzle.info.filter(item => item.addr_id !== dock), tool];
+  nozzle.exist |= 1 << tool.id;
+  nozzle.hc |= 1 << dock;
+  status.raw.vir_slot = externalSpools({[tray]: spool});
+  return status;
+}
+
 // Reduced from a two-color H3C slice made with Bambu Studio 2.9.2.
 export const header = `; printer_model = Bambu Lab H3C
 ; nozzle_diameter = 0.4
@@ -146,3 +165,10 @@ export const mixedJob = `; filament_map_mode = Nozzle Manual
   .replace('M620 S1A',`M620 S1A
 M620.10 A0 F623.628 L0 H0.4 T240 P220 S1
 M620.10 A1 F997.805 L0 H0.6 T240 P220 S1 V16.6301`);
+
+// The same plate with the second filament on the 2.85 mm TPU hotend, as Studio 2.9.2.65 writes it: volume type 4, "TPU285".
+export const tpuProject = {...mixedProject, extruder_nozzle_volume_type: ['Standard','TPU285'], filament_volume_map: ['0','4'],
+  filament_type:['PLA','TPU'], filament_diameter:['1.75','2.85'], filament_ids:['GFA00','GFU06']};
+export const tpuJob = '; filament_diameter = 1.75,2.85\n' + mixedJob.replace('Standard,High Flow','Standard,TPU285')
+  .replace('filament_type = PLA;PLA','filament_type = PLA;TPU')
+  .replace('filament_volume_map = 0,1','filament_volume_map = 0,4').replace('Direct Drive High Flow','Direct Drive TPU285');

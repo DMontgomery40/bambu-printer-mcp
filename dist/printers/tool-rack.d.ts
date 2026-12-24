@@ -29,7 +29,7 @@ export interface ToolRackNozzle {
     nozzleId: number;
     onRack: boolean;
     addrId?: number;
-    /** AMS-3H tray associated with the dock, including when the nozzle is in use. */
+    /** The tray that feeds this dock's hotend, including when it is in use: its AMS-3H slot, or a TPU285 hotend's external spool. */
     dockTray?: number;
     printSeconds?: number;
     switchCount?: number;

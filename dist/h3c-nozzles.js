@@ -1,3 +1,7 @@
+/** Each flow's name in Studio's presets and its NozzleVolumeType value (v02.09.02.65, PrintConfig.hpp:383). */
+const STUDIO_FLOWS = {
+    standard: { name: "Standard", volume: 0 }, high_flow: { name: "High Flow", volume: 1 }, tpu285: { name: "TPU285", volume: 4 },
+};
 const key = (value = "") => value.toLowerCase().replace(/[^a-z0-9]/g, "");
 /** Without a sliced nozzle there is nothing to match. An unverified tool never fits one. */
 export function dockFits(tool, nozzle) {
@@ -43,7 +47,7 @@ export function matchDocks(pairs, docks = new Map()) {
     return docks;
 }
 export function nozzleWords(diameter, flow, type) {
-    const words = { highflow: "high flow", tpuhighflow: "TPU high flow", e3dhighflow: "E3D high flow",
+    const words = { highflow: "high flow", tpuhighflow: "TPU high flow", tpu285: "TPU285", e3dhighflow: "E3D high flow",
         stainlesssteel: "stainless steel", hardenedsteel: "hardened steel", tungstencarbide: "tungsten carbide" };
     return [`${diameter} mm`, ...[flow, type].flatMap(value => value ? words[key(value)] ?? key(value) : [])].join(" ");
 }
@@ -51,13 +55,13 @@ export const FILAMENT_NOZZLE_SCHEMA = {
     type: "object", additionalProperties: false, required: ["diameter", "flow"],
     properties: {
         diameter: { type: "number", enum: [0.2, 0.4, 0.6, 0.8], description: "Nozzle diameter in mm." },
-        flow: { type: "string", enum: ["standard", "high_flow"], description: "Installed hotend flow variant." },
+        flow: { type: "string", enum: ["standard", "high_flow", "tpu285"], description: "Installed hotend flow variant. tpu285 is the 2.85 mm TPU hotend (0.4, 0.6 or 0.8 mm). Only 2.85 mm filament profiles use it, and they use no other." },
     },
 };
 export function supportedNozzle(diameter, flow) {
     if (typeof diameter !== "number" || ![0.2, 0.4, 0.6, 0.8].includes(diameter))
         return;
-    if (flow !== "standard" && flow !== "high_flow")
+    if (flow !== "standard" && flow !== "high_flow" && flow !== "tpu285")
         return;
     if (diameter === 0.2 && flow !== "standard")
         return;
@@ -76,7 +80,21 @@ export function readFilamentNozzles(value) {
     });
 }
 export function studioFlow(nozzle) {
-    return nozzle.flow === "standard" ? "Standard" : "High Flow";
+    return STUDIO_FLOWS[nozzle.flow].name;
+}
+export function studioVolume(nozzle) {
+    return STUDIO_FLOWS[nozzle.flow].volume;
+}
+/** Read the profile's filament stock diameter, not the diameter of the nozzle. */
+export function filamentDiameter(value) {
+    if (typeof value !== "number" && (typeof value !== "string" || !/^\d+(\.\d+)?$/.test(value.trim())))
+        return;
+    const diameter = Number(value);
+    return Number.isFinite(diameter) && diameter > 0 ? diameter : undefined;
+}
+/** Studio groups filament above 2.5 mm with 2.85 mm TPU (v02.09.02.65, FilamentGroup.cpp:43). */
+export function is285Filament(diameter) {
+    return diameter > 2.5;
 }
 /** The dense nozzle indices are logical groups. The physical AMS-3H
  * tray numbers only enter the job at print time. Studio parses strings
@@ -89,7 +107,7 @@ export function h3cNozzleArgs(nozzles) {
         "--nozzle-volume-type", studioFlow(nozzles[0]),
         "--filament-map-mode", "Nozzle Manual",
         "--filament-map", nozzles.map(() => 1).join(","),
-        "--filament-volume-map", nozzles.map(n => n.flow === "standard" ? 0 : 1).join(","),
+        "--filament-volume-map", nozzles.map(studioVolume).join(","),
         "--filament-nozzle-map", nozzles.map((_, i) => i).join(","),
         "--extruder-nozzle-count", String(nozzles.length),
         "--extruder-nozzle-volume-type", nozzles.map(studioFlow).join(","),
