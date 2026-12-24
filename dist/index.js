@@ -40,7 +40,7 @@ import { DESIGN_GUIDANCE_TOOL, designGuidance } from "./design-guidance.js";
 import { BlenderMcpBridge } from "./blender-mcp-bridge.js";
 import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, FUSION_NEW_DESIGN_OUTPUT_SCHEMA, FUSION_STATUS_OUTPUT_SCHEMA, FusionMcpBridge, addinAddress } from "./fusion-mcp-bridge.js";
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake } from "./design-app-setup.js";
-import { activeRackTray } from "./printers/extruders.js";
+import { activeFeed } from "./counterpart/active-filament.js";
 import { decodeToolRack } from "./printers/tool-rack.js";
 import { AMS_3H, h3cManualFeedNote, h3cManualFeedRefusal, h3cTrayIndex, h3cTrayLabel, isH3cExternal, isH3cFeed, rackBits } from "./ams-rack.js";
 import { checkedH3cDock, externalSpoolIssue, h3cExternalSpool, h3cZoneReady, h3cFeed, h3cDockPrinting, is285Spool } from "./safety/h3c.js";
@@ -834,7 +834,8 @@ function normalizePrinterFilamentInventory(status, profiles, bambuModel, nozzleD
     // An empty dock can retain product and colour from the removed spool.
     // Older reports lacking a presence mask still use their tray state.
     const present = rack && rawAms.tray_exist_bits !== undefined ? rackBits(rawAms.tray_exist_bits) ?? 0n : undefined;
-    const trayNow = rack ? activeRackTray(status?.raw ?? { ams: rawAms }) ?? null : parseIntegerOrNull(rawAms?.tray_now);
+    const active = activeFeed({ ...(status?.raw ?? status), ams: rawAms }, status?.model ?? bambuModel);
+    const trayNow = active?.slot ?? null;
     const trays = [];
     const amsArray = Array.isArray(rawAms?.ams) ? rawAms.ams : [];
     for (const amsUnit of amsArray) {
@@ -880,10 +881,9 @@ function normalizePrinterFilamentInventory(status, profiles, bambuModel, nozzleD
         .filter((candidate) => Boolean(candidate))));
     const emptySlots = trays.filter((tray) => !tray.loaded).length;
     const resolvedProfileSlots = loadedTrays.filter((tray) => tray.resolved_profile_path).length;
-    // An H3C has an external spool per dock, so its slot is worth naming. Other printers' only one stays implied.
-    const rackExternal = rack && trayNow !== null && isH3cExternal(trayNow);
-    const currentSlot = trayNow !== null && (rackExternal || (trayNow >= 0 && trayNow < 254)) ? trayNow : null;
-    const currentSource = rackExternal || trayNow === 254 ? "external" : currentSlot !== null ? "ams" : null;
+    // Keep the external slot explicit when each dock or nozzle has its own feed.
+    const currentSlot = active?.external && !active.dual && !active.rack ? null : trayNow;
+    const currentSource = !active ? null : active.external ? "external" : "ams";
     return {
         current_slot: currentSlot,
         current_source: currentSource,

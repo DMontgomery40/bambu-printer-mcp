@@ -2,6 +2,7 @@ import { rackZones, remoteDrying, type RackZone, type RackDryingOptions } from "
 import { AMS_3H, h3cDock, h3cTrayLabel, isH3cExternal, isH3cFeed, isH3cTray, rackBits } from "../ams-rack.js";
 import type { PrinterStateRequirements } from "./printer-state.js";
 import { filamentDiameter, is285Filament, readFilamentNozzles } from "../h3c-nozzles.js";
+import { hasSpoolTag, trayReading } from "../counterpart/tray-presence.js";
 import { PrinterRefusal } from "../refusal.js";
 
 /**
@@ -148,6 +149,7 @@ export function checkedH3cDock(raw: Record<string, any>, trayIndex: number) {
  */
 function dockFeed(raw: Record<string, any>, trayIndex: number, tray: Record<string, any>,
                   {nozzle, entries, slot_id, stat}: ReturnType<typeof checkedH3cDock>, allowBusyAms = false): "engaged" | "empty" | undefined {
+  if (trayReading(raw.ams, AMS_3H, slot_id, hasSpoolTag(tray))) return;
   const source = (AMS_3H << 8) | slot_id;
   if ((stat & 32) !== 0 && (stat >> 6) === 2 && nozzle.snow === source) return "engaged";
   const printing = ["RUNNING", "PREPARE", "PAUSE"].includes(String(raw.gcode_state ?? "").toUpperCase());

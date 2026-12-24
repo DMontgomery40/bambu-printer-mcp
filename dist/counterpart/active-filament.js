@@ -2,8 +2,7 @@ import { AMS_3H, h3cRackSlot, h3cTrayLabel, isH3cExternal } from "../ams-rack.js
 import { activeExtruder, activeRackTray, unsigned32 } from "../printers/extruders.js";
 import { isDualNozzleModel, modelSpelling, normalizeModel } from "../safety/limits.js";
 import { bambuTrayLabel, NO_COLOUR_NAMES, spoolIdentity } from "./spool-identity.js";
-import { trayIdNumber, trayPresent, trayReading } from "./tray-presence.js";
-import { hasSpoolTag } from "./manual-spool.js";
+import { hasSpoolTag, trayIdNumber, trayPresent, trayReading } from "./tray-presence.js";
 function one(items, id) {
     if (!Array.isArray(items))
         return;
@@ -14,14 +13,14 @@ export function usesAms3h(raw, model) {
     return modelSpelling(model ?? "") === "h3c" || one(raw.ams?.ams, AMS_3H) !== undefined;
 }
 /** Numeric slot for printer operations, Studio label for display. Never borrow a neighbouring tray. */
-export function activeSpool(raw, model, serial, names = NO_COLOUR_NAMES) {
+export function activeFeed(raw, model = "") {
     const ams = raw.ams, rack = usesAms3h(raw, model);
     const dual = normalizeModel(model) ? isDualNozzleModel(model) : (Array.isArray(raw.device?.extruder?.info) && raw.device.extruder.info.length > 1);
     const active = activeExtruder(raw), snow = unsigned32(active?.snow);
     // A V2 update can contain only the parked extruder. The old tray_now may refer to its spool.
     if ((dual || rack) && raw.device?.extruder !== undefined && !active)
         return;
-    if (active && (snow === undefined || snow === 0xffff))
+    if (active && (snow === 0xffff || (snow === undefined && (dual || active.snow !== undefined))))
         return;
     let unit, local, slot, external;
     if (rack) {
@@ -53,6 +52,14 @@ export function activeSpool(raw, model, serial, names = NO_COLOUR_NAMES) {
             return;
         slot = external && !dual ? 254 : unit >= 128 ? unit : unit * 4 + local;
     }
+    return { slot, unit, local, external, dual, rack };
+}
+export function activeSpool(raw, model, serial, names = NO_COLOUR_NAMES) {
+    const location = activeFeed(raw, model);
+    if (!location)
+        return;
+    const { slot, unit, external, dual, rack } = location, ams = raw.ams;
+    let { local } = location;
     let tray;
     if (external) {
         const virtual = Array.isArray(raw.vir_slot) ? raw.vir_slot : [];

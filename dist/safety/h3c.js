@@ -1,6 +1,7 @@
 import { rackZones, remoteDrying } from "../ams-3h.js";
 import { AMS_3H, h3cDock, h3cTrayLabel, isH3cExternal, isH3cFeed, isH3cTray, rackBits } from "../ams-rack.js";
 import { filamentDiameter, is285Filament, readFilamentNozzles } from "../h3c-nozzles.js";
+import { hasSpoolTag, trayReading } from "../counterpart/tray-presence.js";
 import { PrinterRefusal } from "../refusal.js";
 function flag(value, bit) {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && (value & (1 << bit)) !== 0;
@@ -127,6 +128,8 @@ export function checkedH3cDock(raw, trayIndex) {
  * auto-feed docks to display/preview, while actual print dispatch (`checkedFeed`) keeps strict `raw.ams_status === 0`.
  */
 function dockFeed(raw, trayIndex, tray, { nozzle, entries, slot_id, stat }, allowBusyAms = false) {
+    if (trayReading(raw.ams, AMS_3H, slot_id, hasSpoolTag(tray)))
+        return;
     const source = (AMS_3H << 8) | slot_id;
     if ((stat & 32) !== 0 && (stat >> 6) === 2 && nozzle.snow === source)
         return "engaged";

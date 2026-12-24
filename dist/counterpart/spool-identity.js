@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { h3cTrayIndex, h3cTrayLabel } from "../ams-rack.js";
-import { hasSpoolTag, manualSpoolName } from "./manual-spool.js";
-import { trayIdNumber, trayPresent, trayReading } from "./tray-presence.js";
+import { manualSpoolName } from "./manual-spool.js";
+import { hasSpoolTag, trayIdNumber, trayPresent, trayReading } from "./tray-presence.js";
 export const NO_COLOUR_NAMES = { spool: () => undefined, colour: () => undefined };
 const hex = (s) => s.replace(/^#/, "").toUpperCase();
 const clean = (s, max) => typeof s === "string" && s.trim().length <= max &&

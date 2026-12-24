@@ -1,6 +1,4 @@
 import { type AmsSlotRequest } from "../ams-slot.js";
-/** Positive evidence of an RFID spool. Untagged spools report no tag, or one that is all zeros. */
-export declare function hasSpoolTag(tray: Record<string, any> | undefined): boolean;
 /**
  * The name a person gave the spool in this slot, or undefined. `slot` is the reported tray: 0-15, 28-36, 128-135, or
  * 254/255 (a single-nozzle printer's external spool is always 254). Pass the report's own tray object, not a copy: its

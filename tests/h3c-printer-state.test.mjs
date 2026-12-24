@@ -30,6 +30,15 @@ function readyToLoad() {
   return status;
 }
 
+test('an engaged H3C feed still needs a completed RFID read on that dock', () => {
+  for (const mask of [{tray_reading_bits:'1000000000'}, {tray_reading_bits:'0', tray_read_done_bits:'0'}]) {
+    const status = fresh();
+    status.raw.ams.ams[0].tray.find(t=>String(t.id)==='8').tag_uid = '0102030405060708';
+    Object.assign(status.raw.ams,mask);
+    assert.throws(() => validatePrinterState(status, job), /reading|engaged/);
+  }
+});
+
 test('H3C can start with a verified empty inlet on a picked or parked AMS-3H tool', () => {
   const status = readyToLoad();
   assert.deepEqual(validatePrinterState(status, pair), validatePrinterState(fresh(), pair));
