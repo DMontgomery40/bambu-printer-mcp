@@ -50,7 +50,7 @@ export function designContext(model, observation, rackSlicing = false) {
         ...(name ? { model: name } : {}),
         ...(limits ? { volumeMm: limits.volume, maxC: { nozzle: limits.nozzle, bed: limits.bed, chamber: limits.chamber },
             // This describes the current slicer route, not a hardware limitation.
-            slicing: { mixedNozzleDiameters: key === "h3c" && rackSlicing, ...(key === "h3c" ? { sameFlowRequired: !rackSlicing } : {}) } } : {}),
+            slicing: { mixedNozzleDiameters: key === "h3c" && rackSlicing, ...(key === "h3c" ? { sameFlowRequired: !rackSlicing, mixedAmsAndExternal: true } : {}) } } : {}),
     };
     if (!key || !limits || !observation)
         return { ...base, inventory: "unknown" };
@@ -68,8 +68,17 @@ export function designContext(model, observation, rackSlicing = false) {
                 ...(material ? { material } : {}), ...(name && name !== material ? { name } : {}), ...(colour ? { colour } : {}),
                 ...(opacity !== "opaque" ? { opacity } : {}) }];
     }).slice(0, 64);
+    // On H3C, each TPU285 hotend has its own external dock spool (247-255) that can combine with AMS-3H trays
+    // (28-36) on one multi-material project, matching Bambu Studio's H3C profile.
+    const h3cExternalSlots = key === "h3c" ? new Set([
+        ...tools.flatMap(t => t.slot !== undefined && isH3cExternal(t.slot) ? [t.slot] : []),
+        ...loaded.flatMap(s => s.feed === "external" ? [s.slot] : []),
+    ]) : undefined;
+    const externalHolders = key === "h3c"
+        ? (h3cExternalSlots.size > 0 || tools.length > 0 ? h3cExternalSlots.size : undefined)
+        : feed.external;
     return { ...base, observedAt: new Date(receivedAt).toISOString(), inventory: feed.known ? "reported" : "partial",
-        ...(feed.known ? { amsSlots: feed.ams_slots } : {}), ...(key !== "h3c" ? { externalHolders: feed.external } : {}),
+        ...(feed.known ? { amsSlots: feed.ams_slots } : {}), ...(externalHolders !== undefined ? { externalHolders } : {}),
         ...(tools.length ? { tools } : {}), loaded };
 }
 const text = { type: "string" }, integer = { type: "integer", minimum: 0 };
@@ -79,7 +88,7 @@ export const DESIGN_CONTEXT_OUTPUT_SCHEMA = {
         contract: { type: "string", const: COUNTERPART_CONTRACT }, model: text, inventory: { type: "string", enum: ["unknown", "partial", "reported"] }, observedAt: text,
         volumeMm: { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 },
         maxC: { type: "object", properties: { nozzle: integer, bed: integer, chamber: integer } },
-        slicing: { type: "object", properties: { mixedNozzleDiameters: { type: "boolean" }, sameFlowRequired: { type: "boolean" } } },
+        slicing: { type: "object", properties: { mixedNozzleDiameters: { type: "boolean" }, sameFlowRequired: { type: "boolean" }, mixedAmsAndExternal: { type: "boolean" } } },
         amsSlots: integer, externalHolders: integer,
         tools: { type: "array", items: { type: "object", properties: { id: integer, diameterMm: { type: "number" }, type: text, flow: text, dock: integer, slot: integer },
                 required: ["id", "diameterMm"] } },

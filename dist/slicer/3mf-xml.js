@@ -91,17 +91,20 @@ export async function sanitizePartialStudio3mf(filePath, workDir) {
     const centralRoot = central.file("3D/3dmodel.model");
     if (!centralRoot)
         return filePath;
-    let centralRootXml;
+    let centralRootSample;
     try {
         const rawRoot = await centralRoot.async("nodebuffer");
-        if (rawRoot.length > 16 * 1024 * 1024)
+        if (rawRoot.length > 256 * 1024 * 1024)
             return filePath;
-        centralRootXml = rawRoot.toString("utf8");
+        // Metadata sits at the top or bottom of <model>; avoid decoding huge inline-mesh bodies unless metadata matches.
+        centralRootSample = rawRoot.length > 128 * 1024
+            ? rawRoot.subarray(0, 64 * 1024).toString("utf8") + "\n" + rawRoot.subarray(rawRoot.length - 64 * 1024).toString("utf8")
+            : rawRoot.toString("utf8");
     }
     catch {
         return filePath;
     }
-    if (centralRootXml.replace(STUDIO_APP_META, "").replace(STUDIO_VER_META, "") === centralRootXml)
+    if (centralRootSample.replace(STUDIO_APP_META, "").replace(STUDIO_VER_META, "") === centralRootSample)
         return filePath;
     let zip;
     try {

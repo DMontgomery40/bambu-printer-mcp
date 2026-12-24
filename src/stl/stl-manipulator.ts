@@ -15,7 +15,7 @@ import * as crypto from 'crypto';
 import { spawn, type ChildProcess } from 'child_process';
 import { keepSlice, restoreSlice, sliceCacheKey } from '../slicer/slice-cache.js';
 import { listModelPlates } from '../counterpart/model-plates.js';
-import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile } from '../slicer/profile-flatten.js';
+import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, stripMismatchedFlushVolumes } from '../slicer/profile-flatten.js';
 import { plainSlicerError, UNKNOWN_SLICER_ERROR } from '../slicer/slicer-messages.js';
 import { bambuCliExitCode } from '../slicer/cli-exit-codes.js';
 import { applyProcessOverrides, type ProcessOverrides } from '../slicer/process-overrides.js';
@@ -777,13 +777,16 @@ export class STLManipulator extends EventEmitter {
     const isolate = (filePath: string, label: string): string => {
       const profile = this.readJsonFile(filePath);
       const foreign = machineKeys.filter(key => Object.prototype.hasOwnProperty.call(profile, key));
-      if (foreign.length === 0) return filePath;
       const isolated = { ...profile };
       for (const key of foreign) delete isolated[key];
-      console.error(
-        `Ignoring ${foreign.length} machine setting(s) in ${label} profile ${filePath} ` +
-        `(the selected machine preset owns them): ${foreign.slice(0, 8).join(', ')}${foreign.length > 8 ? ', ...' : ''}`
-      );
+      const flushStripped = label === 'process' && stripMismatchedFlushVolumes(isolated, bundle.filamentPaths.length);
+      if (foreign.length === 0 && !flushStripped) return filePath;
+      if (foreign.length > 0) {
+        console.error(
+          `Ignoring ${foreign.length} machine setting(s) in ${label} profile ${filePath} ` +
+          `(the selected machine preset owns them): ${foreign.slice(0, 8).join(', ')}${foreign.length > 8 ? ', ...' : ''}`
+        );
+      }
       return this.writeTempJson(path.basename(filePath, '.json'), `${label}_without_machine`, isolated);
     };
     return {
