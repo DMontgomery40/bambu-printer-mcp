@@ -35,7 +35,7 @@ export declare function makeCounterpart3mf(args: Record<string, unknown>, model?
  * is written as counterpart_make_3mf writes one, an object per assembly on its plate. An edit copies the base 3MF and
  * changes only what the script changed, so its print settings, painting, plates and other parts stay as they were.
  */
-export declare function writeCadProject3mf(manifest: unknown, partsDir: string, inputs: Record<string, string>, outPath: string): Promise<{
+export declare function writeCadProject3mf(manifest: unknown, partsDir: string, inputs: Record<string, string>, outPath: string, partBuffers?: ReadonlyMap<number, Buffer>): Promise<{
     base: string | null;
     changed: string[];
 }>;
