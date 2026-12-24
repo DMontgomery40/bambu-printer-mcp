@@ -1,5 +1,5 @@
 const MAX_TEXT_BYTES = 8 * 1024 * 1024;
-const MAX_MESH_BYTES = 64 * 1024 * 1024;
+const MAX_MESH_BYTES = 128 * 1024 * 1024;
 const MAX_MESH_TOTAL = 256 * 1024 * 1024;
 const MAX_FILAMENT = 64;
 const words = (value) => value
@@ -365,7 +365,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                 if (path && unread.has(path) && part.subtype === "normal_part" && !plate.slicedFilamentIds) {
                     incomplete.add(plate.number);
                     for (let index = 1; index <= declared; index++)
-                        add(index, label);
+                        add(index);
                 }
                 for (const state of paint?.states ?? [])
                     if (part.subtype === "normal_part")

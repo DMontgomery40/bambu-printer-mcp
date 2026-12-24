@@ -1,4 +1,4 @@
-import { normalize3mfMetadata } from "../slicer/3mf-xml.js";
+import { normalize3mfMetadata, sanitizePartialStudio3mf } from "../slicer/3mf-xml.js";
 import { h3cNozzleArgs, type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
 import { inspectPrintFile } from "../safety/print-file.js";
 import { customGcodesWithPauses, layerTops, machinePauseGcode, pausedLayers, readPlateGcode, readProjectCustomGcodes } from "../slicer/layer-pauses.js";
@@ -323,7 +323,9 @@ function describeSlicerFailure(
     ? `crashed with ${error.signal}`
     : typeof error.code === "number" ? `exited with code ${error.code}` : "failed";
   const reason = cli ? bambuCliFailureReason(error.code, cli) : undefined;
-  const output = stderr.trim() ? "" : stdout.trim().split("\n").slice(-20).join("\n");
+  const trimmedStderr = stderr.trim();
+  const opaqueStderr = !trimmedStderr || /^errors?$/i.test(trimmedStderr);
+  const output = opaqueStderr ? stdout.trim().split("\n").slice(-20).join("\n") : "";
   return `Slicer failed: the slicer ${status}${reason ? ` (${reason})` : ""}. ${error.message.trim()}${output ? `\nSlicer output: ${output}` : ""}`;
 }
 
@@ -2034,7 +2036,9 @@ export class STLManipulator extends EventEmitter {
             if (!is3mf && bambuOptions?.repetitions !== undefined && bambuOptions.cloneObjects) {
               throw new Error("Use either repetitions or clone_objects for an STL, not both.");
             }
-            const inputPath = meshTransform ? await this.transformMeshForCli(stlFilePath, bambuOptions!) : stlFilePath;
+            const inputPath = meshTransform
+              ? await this.transformMeshForCli(stlFilePath, bambuOptions!)
+              : is3mf ? await sanitizePartialStudio3mf(stlFilePath, outputDir) : stlFilePath;
             if (inputPath !== stlFilePath) temporaryFiles.push(inputPath);
             cliResult = { resultPath: path.join(outputDir, 'result.json'), startedAt: Date.now() };
             // A result.json left by an earlier run must not explain this one.

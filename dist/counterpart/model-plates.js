@@ -91,8 +91,10 @@ export async function listModelPlates(filePath, options = {}) {
             try {
                 const value = JSON.parse(await text(name));
                 // Studio's record of the filaments this plate's slice uses (0-based project positions).
-                if (Array.isArray(value.filament_ids))
+                // Studio 2.9 also writes plate_N.json on unsliced plates with filament_ids: []; only a sliced plate replaces derivation.
+                if (zip.file(`Metadata/plate_${number}.gcode`) && Array.isArray(value.filament_ids)) {
                     layout.slicedFilamentIds = value.filament_ids.filter((id) => Number.isInteger(id) && id >= 0 && id < 64);
+                }
                 if (Array.isArray(value.bbox_objects))
                     plate.objects = value.bbox_objects
                         .flatMap(object => typeof object.name === "string" && object.name !== "wipe_tower" ? [words(object.name)] : []).slice(0, 200);
@@ -117,7 +119,7 @@ export async function listModelPlates(filePath, options = {}) {
     }
     // A slice's G-code without its plate_N.json gives no filament list: the derivation stands.
     // A model file too large to read whole: its resources come first and its build items last (a plain 3MF).
-    const modelText = !modelBytes ? "" : modelBytes.length <= 64 * 1024 * 1024 ? modelBytes.toString("utf8")
+    const modelText = !modelBytes ? "" : modelBytes.length <= 128 * 1024 * 1024 ? modelBytes.toString("utf8")
         : `${head}${modelBytes.subarray(-1024 * 1024).toString("utf8")}`;
     const filaments = await plateFilaments(zip, settings, modelText, result.plates.map(plate => layouts.get(plate.index + 1) ?? { number: plate.index + 1, objectIds: [] }), options.paintLimits ?? PAINT_LIMITS);
     for (const plate of result.plates) {
