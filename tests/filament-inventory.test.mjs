@@ -721,7 +721,7 @@ test("an H3C's 2.85 mm external spool is offered with its own hotend and profile
 async function softNine(t, {soft, ams = {}} = {}) {
   const {fitTpu285} = await import("./support/h3c.mjs");
   const profile = (filament_id, flow, diameter) => [filament_id + ".json", {name: filament_id, filament_id, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"],
-    filament_extruder_variant: ["Direct Drive " + flow], filament_diameter: [diameter]}];
+    filament_extruder_variant: ["Direct Drive " + flow], filament_type: [filament_id === "GFA00" ? "PLA" : "TPU"], filament_diameter: [diameter]}];
   const {propose} = await nineDockServer(t, {docks: [], extraFiles: Object.fromEntries([profile("GFA00", "Standard", "1.75"), profile("GFU02", "Standard", "1.75"), profile("GFU06", "TPU285", "2.85")]),
     change: status => {
       for (const [dock, spool] of Object.entries(ams)) {
