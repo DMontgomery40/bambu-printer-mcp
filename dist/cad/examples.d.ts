@@ -14,6 +14,8 @@ export type CadExample = {
 } & Record<Field, string>;
 /** Simplest first: the order the list and the prompt present them in. */
 export declare const CAD_EXAMPLE_ORDER: string[];
+/** Only explicitly shipped, named examples can be executed. A caller's name is never a file path. */
+export declare function shippedExample(name: unknown): string;
 /** Every example on disk, in cookbook order (unlisted files last, by name). Empty when the folder is missing. */
 export declare function cadExamples(): CadExample[];
 /** One line per example for the cad_design prompt: "name: what it is for". */

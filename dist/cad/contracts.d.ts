@@ -18,6 +18,7 @@ export declare const CAD_TOOLS: ({
             install?: undefined;
             inputs?: undefined;
             mode?: undefined;
+            example?: undefined;
             script?: undefined;
             script_path?: undefined;
             parameters?: undefined;
@@ -102,6 +103,7 @@ export declare const CAD_TOOLS: ({
             };
             inputs?: undefined;
             mode?: undefined;
+            example?: undefined;
             script?: undefined;
             script_path?: undefined;
             parameters?: undefined;
@@ -201,6 +203,10 @@ export declare const CAD_TOOLS: ({
                 type: string;
                 enum: string[];
                 default: string;
+                description: string;
+            };
+            example: {
+                type: string;
                 description: string;
             };
             script: {
@@ -321,6 +327,7 @@ export declare const CAD_TOOLS: ({
             install?: undefined;
             inputs?: undefined;
             mode?: undefined;
+            example?: undefined;
             script?: undefined;
             script_path?: undefined;
             parameters?: undefined;
@@ -443,6 +450,7 @@ export declare const CAD_TOOLS: ({
             install?: undefined;
             inputs?: undefined;
             mode?: undefined;
+            example?: undefined;
             script?: undefined;
             script_path?: undefined;
             parameters?: undefined;

@@ -39,12 +39,8 @@ function nonEmptyText(value, label) {
         fail(`${label} must be a non-empty string without NUL characters.`);
     return value;
 }
-/** Parse a binary or ASCII STL into an indexed mesh, merging bit-identical vertices so edges stay shared. */
-async function readMesh(filePath, label) {
-    const stat = await fs.lstat(filePath).catch(() => fail(`${label} does not exist or is not readable.`));
-    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_STL_BYTES)
-        fail(`${label} must be a non-empty regular STL file of at most 256 MiB.`);
-    const buffer = await fs.readFile(filePath);
+/** Parse a binary or ASCII STL buffer into an indexed mesh, merging bit-identical vertices so edges stay shared. */
+function parseMeshBuffer(buffer, label) {
     let geometry;
     try {
         geometry = new STLLoader().parse(Uint8Array.from(buffer).buffer);
@@ -85,6 +81,13 @@ async function readMesh(filePath, label) {
     finally {
         geometry?.dispose();
     }
+}
+async function readMesh(filePath, label) {
+    const stat = await fs.lstat(filePath).catch(() => fail(`${label} does not exist or is not readable.`));
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_STL_BYTES)
+        fail(`${label} must be a non-empty regular STL file of at most 256 MiB.`);
+    const buffer = await fs.readFile(filePath);
+    return parseMeshBuffer(buffer, label);
 }
 /** Shortest decimal that reads back as the same float32. */
 const coordinate = (value) => String(Number(value.toPrecision(9)));
@@ -272,6 +275,10 @@ async function writeAssemblies(objects, outPath, application, transforms = plate
     zip.file("_rels/.rels", RELATIONSHIPS);
     zip.file("3D/3dmodel.model", modelXml(objects, transforms, application));
     zip.file("Metadata/model_settings.config", modelSettingsXml(objects, Math.max(...objects.map(object => object.plate)), labels.plateNames));
+    // A fresh model has no file dates. A timestamp in any ZIP entry (even a directory)
+    // changes the printable bytes and would create a new revision on each identical run.
+    for (const entry of Object.values(zip.files))
+        entry.date = new Date(Date.UTC(1980, 0, 1));
     await publish(outPath, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } }));
 }
 /**
@@ -481,19 +488,35 @@ function setMetadata(block, key, value, child) {
  * is written as counterpart_make_3mf writes one, an object per assembly on its plate. An edit copies the base 3MF and
  * changes only what the script changed, so its print settings, painting, plates and other parts stay as they were.
  */
-export async function writeCadProject3mf(manifest, partsDir, inputs, outPath) {
+export async function writeCadProject3mf(manifest, partsDir, inputs, outPath, partBuffers) {
     if (!manifest || typeof manifest !== "object" || Array.isArray(manifest))
         fail("The design's 3MF project manifest is malformed.");
     const project = manifest;
     if (project.version !== 1)
         fail("The design's 3MF project manifest has an unknown version.");
+    const hasObjects = project.objects !== undefined && project.objects !== null;
+    const hasBase = project.base !== undefined && project.base !== null;
+    const hasEdits = project.edits !== undefined && project.edits !== null;
+    if (hasObjects && (hasBase || hasEdits))
+        fail("The design's 3MF project manifest cannot mix objects with base or edits.");
+    if (hasEdits && !hasBase)
+        fail("The design's 3MF project manifest has edits without a base.");
     let triangles = 0;
     const stlIndexes = new Set();
     const partMesh = async (index, label) => {
         if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= MAX_PARTS || stlIndexes.has(index))
             fail(`${label} names no part file.`);
         stlIndexes.add(index);
-        const mesh = await readMesh(path.join(partsDir, `${index}.stl`), label);
+        let mesh;
+        if (partBuffers !== undefined) {
+            const preloaded = partBuffers.get(index);
+            if (!preloaded)
+                fail(`${label} is missing from verified part buffers.`);
+            mesh = parseMeshBuffer(preloaded, label);
+        }
+        else {
+            mesh = await readMesh(path.join(partsDir, `${index}.stl`), label);
+        }
         if ((triangles += mesh.triangles) > MAX_TOTAL_TRIANGLES)
             fail(`The project's new parts have more than ${MAX_TOTAL_TRIANGLES} triangles; decimate them first.`);
         return mesh;
@@ -780,7 +803,7 @@ export async function writeCadProject3mf(manifest, partsDir, inputs, outPath) {
     for (const [name, entry] of Object.entries(zip.files)) {
         if (entry.dir)
             continue;
-        output.file(name, files.get(name) ?? await entry.async("nodebuffer"), { createFolders: false });
+        output.file(name, files.get(name) ?? await entry.async("nodebuffer"), { createFolders: false, date: entry.date });
     }
     await publish(outPath, await output.generateAsync({ type: "nodebuffer", compression: "DEFLATE", compressionOptions: { level: 6 } }));
     return { base: alias, changed };
