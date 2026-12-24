@@ -1,5 +1,7 @@
 /** Array position is not a printer address. Ignore placeholders with no canonical unit and tray IDs. */
 export declare function trayIdNumber(id: unknown): number | undefined;
+/** Addressed units and trays are unique. A placeholder has no address, even for slot zero. */
+export declare function reportedAt(items: unknown, id: number): Record<string, any> | undefined;
 /**
  * Bambu Studio DevAms::GetTrayId addresses the global tray sensor mask. AMS HT may also give its own single-slot
  * mask, which dispatch reads first. A slot can retain the previous product and state after removal. A report

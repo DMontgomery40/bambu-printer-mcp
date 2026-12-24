@@ -98,7 +98,7 @@ import { isConfiguredDefaultHost, resolveBambuHostCredentials } from "./host-cre
 import { bambuPrinterInfo, bambuSliceCapabilities } from "./counterpart/info.js";
 import { DISCOVER_OUTPUT_SCHEMA, discoverBambu } from "./counterpart/discovery.js";
 import { SETUP_FIELDS_OUTPUT_SCHEMA, bambuSetupFields, slicerSetup, type SlicerSetup } from "./counterpart/setup.js";
-import { trayIdNumber, trayPresent } from "./counterpart/tray-presence.js";
+import { reportedAt, trayIdNumber, trayPresent } from "./counterpart/tray-presence.js";
 import type { IncompleteSpool } from "./counterpart/unavailable-spools.js";
 import { inspectSlicedPlate, readSlicedProject, slicedNozzle, type RackTool } from "./counterpart/sliced-plate.js";
 import { PROPOSE_FILAMENTS_INPUT_PROPERTIES, PROPOSE_FILAMENTS_OUTPUT_SCHEMA, bambuTrayLabel, loadColourNames, proposeFilaments, type ColourNames, type ProposalTray } from "./counterpart/filaments.js";
@@ -932,9 +932,11 @@ function externalSpools(status: any, profiles: FilamentProfiles, bambuModel?: st
   // X1C 01.12 can label its only virtual spool 255 even though tray_now and
   // print_3mf both use 254. Never borrow a legacy tray for a missing nozzle.
   if (!dual && virtual.length > 1) return [];
-  const spools = virtual
-    .filter((slot) => [254, 255].includes(Number(slot?.id)))
-    .map((slot) => ({ slot: dual ? Number(slot.id) : 254, tray: slot }));
+  const spools = virtual.flatMap(tray => {
+    const id = trayIdNumber(tray?.id);
+    if ((id !== 254 && id !== 255) || !reportedAt(virtual, id)) return [];
+    return [{ slot: dual ? id : 254, tray }];
+  });
   if (!dual && !virtual.length && raw?.vt_tray && typeof raw.vt_tray === "object") spools.push({ slot: 254, tray: raw.vt_tray });
   return spools.map(({ slot, tray }) => {
     const known = typeof tray?.tray_type === "string" && tray.tray_type.trim() !== "";

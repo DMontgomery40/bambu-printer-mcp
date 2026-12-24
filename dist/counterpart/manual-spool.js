@@ -12,7 +12,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 import os from "node:os";
 import path from "node:path";
 import { amsSlotWireIds, readSpoolName, reportedAmsSlot } from "../ams-slot.js";
-import { hasSpoolTag, trayIdNumber, trayPresent, trayReading } from "./tray-presence.js";
+import { hasSpoolTag, reportedAt, trayPresent, trayReading } from "./tray-presence.js";
 /** This server's folder in the config home, beside its resume records. */
 const CONFIG_FOLDER = "bambu-printer-mcp";
 const IDENTITY_FIELDS = [
@@ -141,7 +141,7 @@ function sensed(ams, target) {
         return undefined;
     if (trayReading(ams, target.amsId, target.trayId, false))
         return false;
-    const unit = Array.isArray(ams?.ams) ? ams.ams.find((item) => trayIdNumber(item?.id) === target.amsId) : undefined;
+    const unit = reportedAt(ams?.ams, target.amsId);
     return trayPresent({ tray_exist_bits: ams?.tray_exist_bits, ams: [{ id: target.amsId, tray_exist_bits: unit?.tray_exist_bits, tray: [{ id: target.trayId }] }] }, target.amsId, target.trayId);
 }
 /**
@@ -199,7 +199,7 @@ export function beginSpoolDeclaration(serial, request, model) {
             if (!started)
                 return "It could not be saved on this computer.";
             const tray = raw && reportedAmsSlot(raw, request.target, model);
-            if (!tray || !IDENTITY_FIELDS.every(field => sameField(tray, field, identity)) || ambiguous(raw, request.target))
+            if (!tray || !IDENTITY_FIELDS.every(field => sameField(tray, field, identity)))
                 return "The printer did not report exactly the declared filament, including its full colour.";
             if (hasSpoolTag(tray))
                 return "The printer reads an RFID tag on this spool.";
@@ -215,11 +215,4 @@ export function beginSpoolDeclaration(serial, request, model) {
                 forget(current);
         },
     };
-}
-/** Two reported trays share this address, so neither one proves what the slot holds. */
-function ambiguous(raw, target) {
-    if (target.kind !== "ams")
-        return false;
-    const units = raw.ams.ams.filter((unit) => Number(unit?.id) === target.amsId);
-    return units.length !== 1 || units[0].tray.filter((tray) => Number(tray?.id) === target.trayId).length !== 1;
 }
