@@ -1,7 +1,7 @@
-import { isH3cFeed } from "./ams-rack.js";
+import { isH3cExternal, isH3cFeed } from "./ams-rack.js";
 export function describeAmsTrayRange(options = {}) {
     if (options.ams3h)
-        return "28–36 (H3C AMS-3H), 247–255 (external spool of a TPU285 hotend: 256 minus its dock number) or -1 (unused)";
+        return "28–36 (H3C AMS-3H), 247–255 (dock external spool: 256 minus its dock number) or -1 (unused)";
     return options.dualNozzle
         ? "[-1, 15] (absolute tray), 128-253 (AMS-HT), 254 (left/deputy external) or 255 (right/main external)"
         : "[-1, 15] (absolute tray) or 128-254 (HT/external)";
@@ -99,7 +99,7 @@ export function projectFilaments(projectSettings) {
 export function trayColour(rawStatus, tray) {
     const units = Array.isArray(rawStatus?.ams?.ams) ? rawStatus.ams.ams : [];
     let colour;
-    if (tray === 254 || tray === 255) {
+    if (isH3cExternal(tray)) {
         const slots = Array.isArray(rawStatus?.vir_slot) ? rawStatus.vir_slot : [];
         colour = slots.find(slot => Number(slot?.id) === tray)?.tray_color ?? (tray === 254 ? rawStatus?.vt_tray?.tray_color : undefined);
     }

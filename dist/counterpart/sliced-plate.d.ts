@@ -56,7 +56,7 @@ export declare function inspectSlicedPlate({ path, plateIndex }: {
 export declare function slicedNozzle(file: Awaited<ReturnType<typeof inspectPrintFile>>, position: number): SlicedNozzle;
 /** Whether a dock's spool and tool are the ones this part was sliced for. */
 export declare function serves(plate: SlicedPlate, part: SlicedPart, tray: ProposalTray): boolean;
-/** Why a spool can't go through the TPU285 hotend it sits at. Only the file's own 2.85 mm filament or another known one can. */
+/** Why a spool's diameter doesn't match the hotend at its dock (2.85 mm TPU285 vs 1.75 mm). */
 export declare function wrongDiameter(plate: SlicedPlate, part: SlicedPart, tray: ProposalTray): string | undefined;
 /** The request as the file defines it: the file's materials and printed slots, and no H3C dock that can't serve any part. */
 export declare function applySlicedPlate<T extends {

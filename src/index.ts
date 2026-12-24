@@ -943,8 +943,8 @@ function externalSpools(status: any, profiles: FilamentProfiles, bambuModel?: st
   const raw = status?.raw ?? status ?? {};
   const virtual: any[] = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
   const dual = isDualNozzleModel(normalizeModel(status?.model) ?? bambuModel);
-  // An H3C reports an external spool for each of its nine docks, and only a TPU285 hotend prints from one. Nothing senses
-  // whether a spool is there, so one without a filament set is listed too: a person has to set it before it can print.
+  // An H3C reports an external spool for each of its nine docks (247-255): always for a TPU285 hotend (even when unset),
+  // and for a 1.75 mm dock when engaged with its external spool or bypassing an empty AMS-3H bay (decoded into dockTray).
   if ((normalizeModel(status?.model) ?? bambuModel) === "h3c") {
     const slots = new Set(decodeToolRack(raw)?.nozzles.flatMap(({ dockTray }) => dockTray !== undefined && isH3cExternal(dockTray) ? [dockTray] : []));
     return [...slots].flatMap((slot) => {
@@ -2665,7 +2665,7 @@ class BambuPrinterMCPServer {
           tray.hardwareIssue = error.message;
           continue;
         }
-        const tool = tools.find(t => t.slot === tray.slot);
+        const tool = tools.find(t => t.dock === dock.slot_id + 1);
         if (!tool?.type || !tool.flow) {
           tray.hardwareIssue = `Cannot verify the nozzle at ${tray.label}. Check its size and flow.`;
           continue;
@@ -2683,8 +2683,8 @@ class BambuPrinterMCPServer {
           continue;
         }
         const spool = external ? h3cExternalSpool(raw, tray.slot) : undefined;
-        if (spool && !tray.loaded) {
-          tray.hardwareIssue = externalSpoolIssue(raw, tray.slot);
+        if (spool && (!tray.loaded || (!dock.tpu285 && is285Spool(spool)))) {
+          tray.hardwareIssue = externalSpoolIssue(raw, tray.slot, undefined, dock.tpu285);
           continue;
         }
         tray.tool = { ...tool, ...(feed === "empty" ? { empty: true } : {}), ...(spool && is285Spool(spool) ? { spool285: true } : {}) };
@@ -2700,7 +2700,7 @@ class BambuPrinterMCPServer {
           tray.label = `${tray.label} · ${nozzle.diameter} mm ${studioFlow(nozzle)}`;
           tray.resolved_profile_path = profile.resolution === "exact-model-nozzle" ? profile.paths[0] : null;
           if (!tray.resolved_profile_path)
-            tray.nozzleIssue = `No compatible ${tray.spool_name ?? tray.tray_type} profile for ${tray.label}. ${external
+            tray.nozzleIssue = `No compatible ${tray.spool_name ?? tray.tray_type} profile for ${tray.label}. ${dock.tpu285
               ? "It needs one for 2.85 mm filament." : "Choose another dock."}`;
           continue;
         }
@@ -6223,7 +6223,19 @@ class BambuPrinterMCPServer {
                     receivedAt > Date.now() || Date.now() - receivedAt > 30_000) break;
                 const profiles = filamentProfiles();
                 const {trays} = normalizePrinterFilamentInventory(status, profiles, seen, undefined, undefined, bambuSerial);
-                trays.push(...externalSpools(status, profiles, seen, undefined, bambuSerial));
+                const ext = externalSpools(status, profiles, seen, undefined, bambuSerial);
+                if (seen === "h3c") {
+                  const rackNozzles = decodeToolRack(status.raw)?.nozzles ?? [];
+                  trays.push(...ext.filter(t => {
+                    if (t.slot === null || !isH3cExternal(t.slot)) return false;
+                    const nozzle = rackNozzles.find(n => n.dockTray === t.slot);
+                    const tpu285 = /^HT\d\d/i.test(nozzle?.type ?? "");
+                    const rawTray = h3cExternalSpool(status.raw, t.slot);
+                    return !!rawTray && (tpu285 || !is285Spool(rawTray));
+                  }));
+                } else {
+                  trays.push(...ext);
+                }
                 result = designContext(seen, {raw:status.raw, receivedAt, trays}, rackSlicing);
               } catch { /* Offline or slow design read keeps the configured limits and unknown inventory. */ }
               finally { clearTimeout(timer); }

@@ -165,7 +165,7 @@ test('H3C only accepts verified, explicit, one-to-one plate hotend groups and do
     {filamentNozzleIndices: [1]}, {usedNozzleIndices: [0]}, {nozzleFlows: undefined}, {nozzleDiameters: [0.4, 0.4]},
     {usedFilamentPositions: []}, {requireLoadedFilament: true},
   ]) {
-    assert.throws(() => validatePrinterState(fresh(), {...job, ...change}), /H3C|material|unloaded/i, JSON.stringify(change));
+    assert.throws(() => validatePrinterState(fresh(), {...job, ...change}), /H3C|material|unloaded|external spool/i, JSON.stringify(change));
   }
   for (const change of [{amsMapping: [36, 36]}, {filamentNozzleGroups: [1, 1]}]) {
     assert.throws(() => validatePrinterState(fresh(), {...pair, ...change}), /distinct AMS-3H tray/i);
@@ -377,7 +377,8 @@ for (const [name, setup, change, reason] of [
   ['no filament is set', {spool: {}}, {}, /No filament is set for the external spool 8-Ext/],
   ['the spool is 1.75 mm TPU', {spool: {...TPU75A, tray_info_idx: 'GFU01'}}, {}, /GFU01.*isn't known to be 2\.85 mm/],
   ['the spool is another material', {spool: {...TPU75A, tray_type: 'PLA'}}, {}, /material PLA in slot 248 contradicts/],
-  ['the external spool belongs to a dock with another hotend', {}, {amsMapping: [255]}, /1-Ext needs a TPU285 hotend at H3C dock 1/],
+  ['the external spool belongs to a dock with an unset standard hotend', {}, {amsMapping: [255]}, /No filament is set for the external spool 1-Ext/],
+  ['a 2.85 mm external spool sits on a standard 1.75 mm hotend', {type: 'HS01'}, {}, /8-Ext is set to 2\.85 mm TPU \(GFU06\), which prints only from a TPU285 hotend/],
   ['the external spool belongs to an empty dock', {}, {amsMapping: [250]}, /dock 6 is missing/],
   ['the plate was sliced for another flow', {}, {filamentNozzles: [{diameter: 0.4, flow: 'standard'}]}, /flow variant/],
   ['the plate was sliced for another size', {}, {filamentNozzles: [{diameter: 0.6, flow: 'tpu285'}]}, /diameter does not match/],
@@ -409,4 +410,31 @@ test('an external spool must have exactly one entry in the report', () => {
     status.raw.vir_slot = slots;
     assert.throws(() => validatePrinterState(status, soft), /no single entry for the external spool 8-Ext/);
   }
+});
+
+test('a standard 1.75 mm H3C hotend prints 1.75 mm TPU from its dock external spool (e.g. 7-Ext / slot 249)', () => {
+  const TPU90A = {tray_info_idx: 'GFU03', tray_type: 'TPU', tray_color: '56B7E6FF', tray_diameter: '1.75', nozzle_temp_min: '200', nozzle_temp_max: '240'};
+  const tpu175 = {
+    model: 'h3c', useAMS: true, amsMapping: [249], materials: ['TPU'], filamentTypes: ['TPU'], usedFilamentPositions: [0],
+    nozzleDiameters: [0.4], nozzleFlows: ['standard'], nozzleTypes: ['hardened_steel'], filamentNozzles: [{diameter: 0.4, flow: 'standard'}],
+    filamentNozzleIndices: [0], filamentNozzleGroups: [0], rackAutoFeedPositions: [0],
+    projectFilaments: [{type: 'TPU', filamentId: 'GFU03', colour: '#56B7E6'}],
+  };
+  for (const loaded of [false, true]) {
+    const status = nineDocks();
+    status.raw.ams.tray_exist_bits = '13f0000000';
+    status.raw.ams.ams[0].tray[6] = {id: '6', print_status: 0, state: 256};
+    status.raw.vir_slot = externalSpools({249: TPU90A});
+    Object.assign(status.raw.device.nozzle.info[6], loaded
+      ? {stat: 161, snow: (249 << 8) | 0, fila_id: 'GFU03', color_m: '474747FF'}
+      : {stat: 1, snow: (249 << 8) | 0xff, fila_id: ''});
+    const checked = validatePrinterState(status, tpu175);
+    assert.deepEqual(checked.reportedNozzles, [{index: 22, diameter: 0.4, type: 'hardenedsteel', flow: 'standard'}]);
+    assert.deepEqual([checked.filaments[0].material, checked.filaments[0].trayIndex], ['TPU', 249]);
+  }
+  // A 2.85 mm spool on a standard 1.75 mm dock is refused.
+  const bad = nineDocks();
+  bad.raw.vir_slot = externalSpools({249: TPU75A});
+  Object.assign(bad.raw.device.nozzle.info[6], {stat: 161, snow: (249 << 8) | 0, fila_id: 'GFU06'});
+  assert.throws(() => validatePrinterState(bad, tpu175), /7-Ext is set to 2\.85 mm TPU \(GFU06\), which prints only from a TPU285 hotend/);
 });

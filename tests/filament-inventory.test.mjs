@@ -500,6 +500,19 @@ test("design inventory preserves all nine dock identities, sizes and products in
     status:{...status, raw:noTpuRaw}, tool:"counterpart_design_context", args:{}})).inventory;
   assert.equal(withoutTpu.externalHolders, 0);
   assert.equal(withoutTpu.slicing.mixedAmsAndExternal, true);
+  // A 1.75 mm standard dock externally fed with 1.75 mm TPU 90A (slot 249 / 7-Ext) is exposed in tools and loaded.
+  const ext175Raw = structuredClone(raw);
+  ext175Raw.ams.tray_exist_bits = "13f0000000";
+  ext175Raw.ams.ams[0].tray[6] = {id:"6", state:256, print_status:0};
+  const dock7 = ext175Raw.device.nozzle.info.find(n => n.addr_id === 6);
+  Object.assign(dock7, {snow: (249 << 8) | 0, stat: 161, fila_id: "GFU03"});
+  ext175Raw.vir_slot = externalSpools({249: {tray_info_idx:"GFU03", tray_type:"TPU", tray_color:"56B7E6FF", tray_diameter:"1.75"}});
+  const ext175 = (await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", missing:true, bambuModel:"h3c",
+    status:{...status, raw:ext175Raw}, tool:"counterpart_design_context", args:{}})).inventory;
+  assert.equal(ext175.tools.find(p => p.dock === 7)?.slot, 249);
+  assert.equal(ext175.tools.find(p => p.dock === 7)?.flow, "standard");
+  assert.deepEqual(ext175.loaded.filter(s => s.feed === "external"), [{slot:249, feed:"external", label:"7-Ext", material:"TPU", colour:"#56B7E6"}]);
+  assert.equal(ext175.externalHolders, 2, "dock 7 1.75 mm external spool plus dock 8 TPU285 external holder");
   // info is reversed: entries 0–5 are docks 9–4. Only bits 1–2 (abnormal, unknown) make a tool unknown.
   for (const [n, stat] of [161, 1, 162, 163, 164, 165].entries()) raw.device.nozzle.info[n].stat = stat;
   const checked = (await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", missing:true, bambuModel:"h3c",
@@ -799,6 +812,53 @@ test("an H3C's 2.85 mm external spool is offered with its own hotend and profile
     assert.ok(!offered(answer).includes(248));
     assert.match(answer.unavailable.find(row => row.slot === 248).reason, reason);
   }
+});
+
+test("an H3C 1.75 mm standard dock exposes its externally loaded TPU 90A (7-Ext / slot 249) for proposals and slicing", async t => {
+  const {externalSpools, fitTpu285, TPU75A} = await import("./support/h3c.mjs");
+  const TPU90A = {tray_info_idx: "GFU03", tray_type: "TPU", tray_color: "56B7E6FF", tray_diameter: "1.75", nozzle_temp_min: "200", nozzle_temp_max: "240"};
+  const profile = (name, filament_id, flow, diameter) => [`${name} @BBL H3C.json`, {name: `${name} @BBL H3C`, filament_id, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"],
+    filament_extruder_variant: flow === "TPU285" ? ["Direct Drive TPU285"] : ["Direct Drive Standard", "Direct Drive High Flow"],
+    filament_type: [filament_id.startsWith("GFU") ? "TPU" : "PLA"], filament_diameter: [diameter]}];
+  const ext7 = ({loaded = true, spool = TPU90A} = {}) => status => {
+    fitTpu285(status, 7, {spool: {}});
+    status.raw.ams.tray_exist_bits = "13f0000000";
+    status.raw.ams.ams[0].tray[6] = {id: "6", print_status: 0, state: 256};
+    status.raw.vir_slot = externalSpools({249: spool});
+    Object.assign(status.raw.device.nozzle.info[6], loaded
+      ? {stat: 161, snow: (249 << 8) | 0, fila_id: spool.tray_info_idx ?? ""}
+      : {stat: 1, snow: (249 << 8) | 0xff, fila_id: ""});
+    return status;
+  };
+  const {propose, report} = await nineDockServer(t, {docks: [], change: ext7(), extraFiles: Object.fromEntries([
+    profile("Bambu PLA Basic", "GFA00", "Standard", "1.75"),
+    profile("Bambu TPU 90A", "GFU03", "Standard", "1.75"),
+    profile("Bambu TPU 75A", "GFU06", "TPU285", "2.85"),
+  ])});
+  const ask = {per_filament_nozzles: true};
+  const listed = await propose({...ask});
+  const tray7 = listed.trays.find(tr => tr.slot === 249);
+  assert.deepEqual([tray7?.feed, tray7?.label, tray7?.material, tray7?.filamentId, tray7?.colour, tray7?.nozzle, tray7?.manualFeedNote, path.basename(tray7?.profile ?? "")],
+    ["external", "7-Ext · 0.4 mm Standard", "TPU", "GFU03", "#56B7E6", {diameter: 0.4, flow: "standard"}, undefined, "Bambu TPU 90A @BBL H3C.json"]);
+  // Unset TPU285 dock 8 still stays in unavailable, while 7-Ext is selectable and auto-matched for TPU requests.
+  assert.equal(listed.unavailable.find(row => row.slot === 248)?.label, "8-Ext");
+  const singleTpu = await propose({...ask, single: {material: "TPU"}});
+  assert.deepEqual([singleTpu.single.needsChoice, singleTpu.single.selectedSlot, singleTpu.single.selection],
+    [false, 249, {material: "TPU", useAms: false, amsSlots: [249], autoMatchAms: false}]);
+  const mixed = await propose({...ask, filaments: [BLACK, {index: 2, colour: "#56B7E6", material: "TPU"}]});
+  assert.deepEqual([mixed.mapping, mixed.problems], [[{index: 1, slot: 28}, {index: 2, slot: 249}], []]);
+  // A colour-only non-TPU part doesn't falsely call 7-Ext "2.85 mm".
+  const byColour = await propose({...ask, filaments: [BLACK, {index: 2, colour: "#56B7E6"}]});
+  assert.match(byColour.proposal[1].note, /is loaded on 7-Ext · 0\.4 mm Standard as an external TPU spool\. Closest here/);
+  // Unloaded 7-Ext (declared in vir_slot, hotend empty) carries manualFeedNote.
+  await report([], ext7({loaded: false}));
+  const unloaded = await propose({...ask});
+  assert.match(unloaded.trays.find(tr => tr.slot === 249)?.manualFeedNote ?? "", /7-Ext isn't in its hotend yet/);
+  // A 2.85 mm spool on standard dock 7 is rejected into unavailable.
+  await report([], ext7({loaded: true, spool: TPU75A}));
+  const bad285 = await propose({...ask});
+  assert.ok(!offered(bad285).includes(249));
+  assert.match(bad285.unavailable.find(row => row.slot === 249)?.reason ?? "", /prints only from a TPU285 hotend/);
 });
 
 /** Eight AMS-3H docks and dock 8's 2.85 mm external spool, each with a profile. */

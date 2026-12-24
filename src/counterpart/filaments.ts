@@ -293,7 +293,7 @@ export function proposeFilaments(input: SingleSpoolContext & {
       row.note = !loaded && blocked ? `${words} is loaded on ${blocked.label}, but that spool can’t be used now. Closest available: ${describe(tray)}.`
         : !loaded ? `${words} isn’t loaded. Closest loaded: ${describe(tray)}.`
         : rack ? `${words} is loaded on ${loaded.label}, but this sliced plate can’t print this part from there. Closest that fits: ${describe(tray)}.`
-        : mixedFeeds && !suitsExternal(filament, loaded) ? `${words} is loaded on ${loaded.label} in 2.85 mm ${loaded.material}. Closest here: ${describe(tray)}.`
+        : mixedFeeds && !suitsExternal(filament, loaded) ? `${words} is loaded on ${loaded.label}${loaded.nozzle?.flow === "tpu285" ? ` in 2.85 mm ${loaded.material}` : ` as an external ${loaded.material} spool`}. Closest here: ${describe(tray)}.`
         : !mixedFeeds && loaded.feed !== tray.feed ? `${words} is loaded on ${loaded.label}, but one print feeds from one source. Closest here: ${describe(tray)}.`
         : wanted && materialOf(loaded.material) !== wanted ? `${loaded.label} holds ${words}. This part needs ${filament.material}. The closest match is ${describe(tray)}.`
         : `${words} is on ${loaded.label}, which another colour of this model already prints from. Closest other spool: ${describe(tray)}.`;
@@ -317,8 +317,9 @@ export function proposeFilaments(input: SingleSpoolContext & {
     const left = menu.filter(tray => tray.feed === "external" && !used.has(tray.slot));
     if (!left.length) return tooFewSpools();
     used.add(left[0]!.slot);
+    const only285 = left.every(tray => tray.nozzle?.flow === "tpu285");
     return { code: "choices-incomplete", index: filament.index,
-      message: `Only 2.85 mm ${left[0]!.material} on ${left.map(tray => tray.label).join(", ")} is left for “${partName(filament)}”, and the model doesn’t ask for it there. Choose the spools yourself to print this plate.` };
+      message: `Only ${only285 ? "2.85 mm " : "external "}${left[0]!.material} on ${left.map(tray => tray.label).join(", ")} is left for “${partName(filament)}”, and the model doesn’t ask for it there. Choose the spools yourself to print this plate.` };
   };
   /** A painted part has no row to show a manualFeedNote on, so a person has to choose such a spool for it. */
   const paintedByHand = (painted: PaintedFilament, tray: ProposalTray): ProposalProblem => ({ code: "manual-feed", index: painted.index,

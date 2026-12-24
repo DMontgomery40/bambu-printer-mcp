@@ -122,12 +122,11 @@ export function checkedH3cDock(raw: Record<string, any>, trayIndex: number) {
   // Studio 7aff212e gives a TPU285 hotend on this rack the external spool 255 - addr_id instead of its AMS-3H slot
   // (DevNozzleSystem.cpp:1055, snow 0xF800 at dock 8, where it is stock) and matches it only with 2.85 mm filament
   // (FilamentGroup.cpp:43, filaments_blacklist.json). The AMS-3H's 1.75 mm spool can't print there, whatever `stat` says.
+  // Standard and high-flow 1.75 mm docks can also bypass AMS-3H and print 1.75 mm filament (such as TPU 90A) from
+  // their dock external spool (255 - addr_id, e.g. 249 / 7-Ext).
   const tpu285 = /^HT\d\d/i.test(String(nozzle.type));
   if (tpu285 && !isH3cExternal(trayIndex)) {
     throw new PrinterRefusal("printer-not-ready", `H3C nozzle at AMS-3H dock ${slot_id + 1} is a TPU285 hotend, which only prints 2.85 mm TPU from an external spool. Use another dock for this spool.`);
-  }
-  if (!tpu285 && isH3cExternal(trayIndex)) {
-    throw new PrinterRefusal("printer-not-ready", `The external spool ${h3cTrayLabel(trayIndex)} needs a TPU285 hotend at H3C dock ${slot_id + 1}, and the printer reports another type there. Fit the TPU285 hotend, or use that dock's AMS-3H slot.`);
   }
   // Bits 5 and 6–8 indicate filament and engagement. A hotend with bit 0 set may not have its serial yet, which Studio
   // never asks for. One reported as reliable must have it.
@@ -136,7 +135,7 @@ export function checkedH3cDock(raw: Record<string, any>, trayIndex: number) {
   if (stat === undefined || (stat === nozzle.stat && (!serial || serial === "N/A"))) {
     throw new PrinterRefusal("printer-not-ready", `H3C nozzle at AMS-3H dock ${slot_id + 1} is unverified. Re-read that hotend in Bambu Studio, then refresh the spools.`);
   }
-  return {nozzle, entries, index, slot_id, stat};
+  return {nozzle, entries, index, slot_id, stat, tpu285};
 }
 
 /**
@@ -173,7 +172,7 @@ function dockFeed(raw: Record<string, any>, trayIndex: number, tray: Record<stri
 function externalFeed(trayIndex: number, {nozzle, stat}: ReturnType<typeof checkedH3cDock>): "engaged" | "empty" | undefined {
   if (!Number.isInteger(nozzle.snow) || nozzle.snow >> 8 !== trayIndex) return undefined;
   if ((stat & 32) !== 0 && (stat >> 6) === 2 && nozzle.snow === trayIndex << 8) return "engaged";
-  return (stat & 32) === 0 && (stat >> 6) === 0 ? "empty" : undefined;
+  return (stat & 32) === 0 && (stat >> 6) === 0 && ((nozzle.snow & 0xff) === 0 || (nozzle.snow & 0xff) === 0xff) ? "empty" : undefined;
 }
 
 /** The report's own entry for an external spool. A real H3C lists all nine, 247-255, with or without a filament set. */
@@ -195,17 +194,24 @@ export function is285Spool(tray: Record<string, any>, sliced?: string): boolean 
   return !!id && (id === sliced?.trim() || TPU285_FILAMENTS.has(id) || (diameter !== undefined && is285Filament(diameter)));
 }
 
-/** A person sets an external spool's filament, so these are the words for the two ways that can be missing or wrong. */
-export function externalSpoolIssue(raw: Record<string, any>, trayIndex: number, sliced?: string): string | undefined {
+/** A person sets an external spool's filament, so these are the words for the ways that can be missing or mismatched. */
+export function externalSpoolIssue(raw: Record<string, any>, trayIndex: number, sliced?: string, tpu285 = true): string | undefined {
   const label = h3cTrayLabel(trayIndex), tray = h3cExternalSpool(raw, trayIndex);
   if (!tray) return `The printer's report has no single entry for the external spool ${label}. Refresh the spools and try again.`;
   if (![tray.tray_info_idx, tray.tray_type].every(value => typeof value === "string" && value.trim()))
-    return `No filament is set for the external spool ${label}. Set its 2.85 mm TPU on the printer or in Bambu Studio, then refresh the spools.`;
-  if (!is285Spool(tray, sliced)) return not285(label, tray.tray_type, tray.tray_info_idx);
+    return tpu285
+      ? `No filament is set for the external spool ${label}. Set its 2.85 mm TPU on the printer or in Bambu Studio, then refresh the spools.`
+      : `No filament is set for the external spool ${label}. Set its filament on the printer or in Bambu Studio, then refresh the spools.`;
+  if (tpu285 && !is285Spool(tray, sliced)) return not285(label, tray.tray_type, tray.tray_info_idx);
+  if (!tpu285 && is285Spool(tray)) return needsTpu285(label, tray.tray_type, tray.tray_info_idx);
 }
 
 export function not285(label: string, material: string, filamentId: string): string {
   return `The external spool ${label} is set to ${material} (${filamentId}), which isn't known to be 2.85 mm. A TPU285 hotend prints only 2.85 mm TPU. Check the spool and set its filament again.`;
+}
+
+export function needsTpu285(label: string, material: string, filamentId: string): string {
+  return `The external spool ${label} is set to 2.85 mm ${material} (${filamentId}), which prints only from a TPU285 hotend. Fit a TPU285 hotend or load 1.75 mm filament.`;
 }
 
 function zoneReady(zones: RackZone[] | undefined, trayIndex: number): boolean {
@@ -259,15 +265,15 @@ function checkedFeed(trayIndex: number, trayBits: bigint, ams: Record<string, an
   return { position, index, ...hotend(nozzle, index), tray };
 }
 
-/** The same report, hardware and material checks for the external spool of a TPU285 hotend. */
+/** The same report, hardware and material checks for a dock's external spool (TPU285 or 1.75 mm bypass). */
 function checkedExternalFeed(trayIndex: number, raw: Record<string, any>, autoFeed: boolean, position: number, sliced?: string): RackFeed {
   const dock = checkedH3cDock(raw, trayIndex);
-  const {nozzle, index} = dock;
-  const issue = externalSpoolIssue(raw, trayIndex, sliced);
+  const {nozzle, index, tpu285} = dock;
+  const issue = externalSpoolIssue(raw, trayIndex, sliced, tpu285);
   if (issue) throw new PrinterRefusal("printer-not-ready", issue);
   const feed = h3cFeed(raw, trayIndex, dock);
   if (feed !== "engaged" && !(autoFeed && feed === "empty")) {
-    throw new PrinterRefusal("printer-not-ready", `The TPU285 hotend at H3C dock ${dock.slot_id + 1} must hold the external spool ${h3cTrayLabel(trayIndex)}, or be empty for a file that loads it. Load that spool on the printer, then try again.`);
+    throw new PrinterRefusal("printer-not-ready", `The ${tpu285 ? "TPU285 " : ""}hotend at H3C dock ${dock.slot_id + 1} must hold the external spool ${h3cTrayLabel(trayIndex)}, or be empty for a file that loads it. Load that spool on the printer, then try again.`);
   }
   return { position, index, ...hotend(nozzle, index), tray: h3cExternalSpool(raw, trayIndex)!, ...(feed === "empty" ? { handFeed: true as const } : {}) };
 }

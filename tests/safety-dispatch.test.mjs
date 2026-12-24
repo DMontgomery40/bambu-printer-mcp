@@ -302,7 +302,7 @@ test("H3C sends the checked plate and both AMS-3H representations to the root ov
 
   for (const change of [{autoOffsetCali: 1}, {autoOffsetCali: 2}, {useAMS: false}, {amsSlots: [8, 0]}, {amsSlots: [36, 36]}, {amsSlots: [36, 254]}]) {
     const rejected = isolatedPrinter(freshH3c());
-    await assert.rejects(rejected.printer.print3mf(host, status.serial, token, {...options, ...change}), /H3C|AMS-3H/);
+    await assert.rejects(rejected.printer.print3mf(host, status.serial, token, {...options, ...change}), /H3C|AMS-3H|external spool/);
     assertNoDispatch(rejected.events);
   }
 });

@@ -650,7 +650,7 @@ for (const [name, change, reason] of [
   ["another 2.85 mm filament", { spool: { ...TPU75A, tray_info_idx: "GFU97" } }, /8-Ext spool changed/],
   ["another colour", { spool: { ...TPU75A, tray_color: "000000FF" } }, /8-Ext spool changed/],
   ["no filament", { spool: {} }, /No filament is set for the external spool 8-Ext/],
-  ["an ordinary hotend", { type: "HS01" }, /8-Ext needs a TPU285 hotend/],
+  ["an ordinary hotend", { type: "HS01" }, /8-Ext is set to 2\.85 mm TPU \(GFU06\), which prints only from a TPU285 hotend/],
 ]) test("an external spool is bound from the match to the print: " + name, async t => {
   const run = await server(t, softRack(7, { loaded: true }), { file: soft, afterMatch: softRack(7, { loaded: true, ...change }) });
   const refused = await run.print();
@@ -781,7 +781,7 @@ test("an explicit mapping can't send a plate to the wrong feed", async t => {
     [[28, 35], /dock 8 is a TPU285 hotend, which only prints 2\.85 mm TPU from an external spool/],
     [[28, 28], /one distinct AMS-3H tray or external spool/],
     [[248, 28], /contradicts declared PLA|flow variant|diameter does not match/],
-    [[28, 255], /1-Ext needs a TPU285 hotend/],
+    [[28, 255], /No filament is set for the external spool 1-Ext/],
     [[28, 246], /247–255/],
     [[28, 256], /247–255/],
     [[28, 248], /maps an AMS-3H tray, so it can't be sent with use_ams: false/, { use_ams: false }],
