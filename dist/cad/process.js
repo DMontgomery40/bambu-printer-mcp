@@ -6,9 +6,9 @@ export function runCadProcess(file, args, options) {
     return new Promise((resolve, reject) => {
         options.signal?.throwIfAborted();
         const child = spawn(file, args, {
-            env: options.env,
+            env: options.exportsReady ? { ...options.env, CAD_WAIT_FOR_EXPORTS: "1" } : options.env,
             cwd: options.cwd,
-            stdio: ["ignore", "pipe", "pipe"],
+            stdio: [options.exportsReady ? "pipe" : "ignore", "pipe", "pipe"],
             detached: process.platform !== "win32",
         });
         let stdout = "", stderr = "", failure;
@@ -28,6 +28,13 @@ export function runCadProcess(file, args, options) {
         const timer = setTimeout(() => stop(new Error(`CAD process timed out after ${options.timeoutMs} ms; execution was stopped, not replayed.`)), options.timeoutMs);
         const abort = () => stop(new Error("CAD operation cancelled; execution was stopped, not replayed."));
         options.signal?.addEventListener("abort", abort, { once: true });
+        if (options.exportsReady && child.stdin) {
+            const gate = child.stdin;
+            gate.on("error", stop);
+            options.exportsReady.then(() => { if (gate.writable)
+                gate.end("inspect\n"); }, () => { if (gate.writable)
+                stop(new Error("CAD build failed before inspection.")); });
+        }
         child.stdout.on("data", (b) => {
             stdout += b.toString();
             if (Buffer.byteLength(stdout) > 2 * 1024 * 1024)

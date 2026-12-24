@@ -3,6 +3,8 @@ export interface CadProcessOptions {
     cwd?: string;
     timeoutMs: number;
     signal?: AbortSignal;
+    /** Release a preloading inspector on its private stdin only after the build is verified. */
+    exportsReady?: Promise<unknown>;
 }
 export interface CadSystem {
     platform: NodeJS.Platform;
