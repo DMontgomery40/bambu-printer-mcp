@@ -63,6 +63,10 @@ export declare class CadEngine {
     private inputFile;
     run(args: CadArguments, signal?: AbortSignal): Promise<Record<string, unknown>>;
     /**
+     * Read a bounded sidecar file beneath job without following symlinks on any path component.
+     */
+    private readSafeSidecar;
+    /**
      * When build() returned project_3mf(), write <name>.3mf from the sandbox's manifest and part STLs (this trusted
      * process writes it; the sandbox only meshed the parts) and read it back as list_3mf_plates does.
      */
