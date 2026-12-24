@@ -18,6 +18,7 @@ import { assertNotStatusOnly, assertSupportedTarget, reportDisplayModel, statusO
 import { decodeToolRack } from "./tool-rack.js";
 import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot } from "../ams-slot.js";
+import { beginSpoolDeclaration, observeSpoolReport, stampSpoolReport } from "../counterpart/manual-spool.js";
 import fs from "node:fs/promises";
 import { createReadStream, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -509,6 +510,7 @@ class BambuClientStore extends BambuConnections {
                 const printMessage = parsed?.print;
                 if (printMessage && typeof printMessage === "object" && isStatusUpdate(printMessage)) {
                     this.updateReportSnapshot(key, printMessage);
+                    observeSpoolReport(serial, printMessage, this.reportSnapshots.get(key));
                     this.reportObserved(host, serial, key);
                 }
             }
@@ -1002,7 +1004,10 @@ export class BambuImplementation {
     }
     /** Safety reads never use the display cache or configured-serial model inference. */
     async getSafetyStatus(host, serial, token) {
-        return readFreshPrinterStatus(await this.getPrinter(host, serial, token), serial);
+        const status = await readFreshPrinterStatus(await this.getPrinter(host, serial, token), serial);
+        // Its trays may have arrived any time after the request, so that is the only time they are sure to follow.
+        stampSpoolReport(status.raw, status.observation.requestedAt);
+        return status;
     }
     /**
      * The merged MQTT report for counterpart_print_progress and when it arrived.
@@ -2089,12 +2094,14 @@ export class BambuImplementation {
     /**
      * Declare an AMS slot's or the external spool's filament (set_ams_slot). Reads a fresh report first and refuses
      * while a job is active, sends Studio's ams_filament_setting, then reads fresh reports until the slot shows what
-     * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed).
+     * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed). A spool name
+     * stays on this server, and is saved only when the same read-back proves the whole declaration.
      */
     async setAmsSlot(host, serial, token, request, options = {}) {
         assertSupportedTarget(serial);
         const readBackMs = options.readBackMs ?? AMS_SLOT_READBACK_MS;
         const intervalMs = options.readBackIntervalMs ?? AMS_SLOT_READBACK_INTERVAL_MS;
+        let declaration;
         return withPrinterOperation(host, serial, async (assertActive) => {
             const before = await this.getSafetyStatus(host, serial, token);
             const model = String(before?.model ?? "");
@@ -2123,9 +2130,11 @@ export class BambuImplementation {
             const alreadySet = previous !== undefined && amsSlotDifferences(sent, previous, request.clear).length === 0;
             assertActive();
             const printer = await this.getPrinter(host, serial, token);
+            declaration = beginSpoolDeclaration(serial, request, model);
             await printer.publish(payload);
             const deadline = Date.now() + readBackMs;
             let reported;
+            let confirmed;
             let differences = ["no report"];
             // One read may still be in flight at the deadline (a fresh read is bounded by its own timeout).
             while (Date.now() + intervalMs <= deadline) {
@@ -2142,10 +2151,13 @@ export class BambuImplementation {
                 if (tray) {
                     reported = describeReportedSlot(tray);
                     differences = amsSlotDifferences(sent, reported, request.clear);
-                    if (differences.length === 0)
+                    if (differences.length === 0) {
+                        confirmed = raw;
                         break;
+                    }
                 }
             }
+            const nameNotSaved = declaration.remember(confirmed);
             // "applied" means the slot was seen to change to what was sent; a slot that already said so is "unchanged",
             // since that report cannot show whether the printer took the command.
             const status = differences.length === 0 ? (alreadySet ? "unchanged" : "applied") : reported ? "mismatch" : "unconfirmed";
@@ -2165,10 +2177,11 @@ export class BambuImplementation {
                 previous: previous ?? null,
                 reported: reported ?? null,
                 ...(status === "mismatch" ? { differences } : {}),
+                ...(request.spoolName ? { spool_name: request.spoolName, spool_name_saved: !nameNotSaved, ...(nameNotSaved ? { spool_name_note: `The name was not saved. ${nameNotSaved}` } : {}) } : {}),
                 declaration: "manual",
                 note: AMS_SLOT_DECLARATION_NOTE,
             };
-        });
+        }).finally(() => declaration?.end());
     }
     async skipObjects(host, serial, token, objectIds) {
         const normalizedObjectIds = objectIds

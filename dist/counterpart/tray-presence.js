@@ -24,13 +24,27 @@ export function trayPresent(ams, unit, tray) {
         return undefined;
     const ht = unit >= 128 && unit < 254 && tray === 0;
     const local = ht && units[0].tray_exist_bits !== undefined;
-    const mask = presenceMask(local ? units[0].tray_exist_bits : ams.tray_exist_bits);
     const bit = local ? 0
         : unit >= 0 && unit <= 3 && tray <= 3 ? unit * 4 + tray
             : ht && unit <= 135 ? 16 + unit - 128
                 : unit === 32 && tray <= 8 ? 28 + tray
                     : undefined;
-    if (mask === undefined || bit === undefined)
+    if (bit === undefined)
         return undefined;
-    return (mask & (1n << BigInt(bit))) !== 0n;
+    const mask = presenceMask(local ? units[0].tray_exist_bits : ams.tray_exist_bits);
+    return mask === undefined ? undefined : (mask & (1n << BigInt(bit))) !== 0n;
+}
+/** During a read the printer can still report the previous spool. */
+export function trayReading(ams, unit, tray, tagged) {
+    const bit = unit === 32 && tray <= 8 ? 28 + tray
+        : unit >= 128 && unit <= 135 ? 16 + unit - 128
+            : unit >= 0 && unit <= 3 && tray <= 3 ? unit * 4 + tray : undefined;
+    if (bit === undefined)
+        return true;
+    const mask = 1n << BigInt(bit);
+    if (ams?.tray_exist_bits !== undefined && presenceMask(ams.tray_exist_bits) === undefined)
+        return true;
+    if (ams?.tray_reading_bits !== undefined && ((presenceMask(ams.tray_reading_bits) ?? mask) & mask) !== 0n)
+        return true;
+    return tagged && ams?.tray_read_done_bits !== undefined && ((presenceMask(ams.tray_read_done_bits) ?? 0n) & mask) === 0n;
 }

@@ -55,6 +55,13 @@ export function normalizeTrayColor(value) {
         throw new Error("color must be #RRGGBB or #RRGGBBAA.");
     return (hex.length === 6 ? `${hex}FF` : hex).toUpperCase();
 }
+/** A spool name as a person typed it: one line of 1 to 128 characters, without the space around it. */
+export function readSpoolName(value) {
+    const name = typeof value === "string" && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufffe\uffff]/.test(value) ? value.trim() : "";
+    if (!name || name.length > 128)
+        throw new Error("spool_name must be a single line of 1 to 128 characters.");
+    return name;
+}
 /**
  * Build the filament fields from a resolved profile and/or explicit arguments. Explicit
  * arguments win over the profile. Temperatures are integers with 0 < min <= max <= 300.
@@ -64,7 +71,7 @@ export function buildAmsSlotRequest(args, profile) {
     if (args.clear !== undefined && typeof args.clear !== "boolean")
         throw new Error("clear must be a boolean.");
     if (args.clear === true) {
-        for (const key of ["filament_profile", "tray_info_idx", "tray_type", "color", "nozzle_temp_min", "nozzle_temp_max"]) {
+        for (const key of ["filament_profile", "tray_info_idx", "tray_type", "color", "nozzle_temp_min", "nozzle_temp_max", "spool_name"]) {
             if (args[key] !== undefined)
                 throw new Error(`clear: true resets the slot; do not also pass ${key}.`);
         }
@@ -94,7 +101,8 @@ export function buildAmsSlotRequest(args, profile) {
         throw new Error("nozzle_temp_min must not be above nozzle_temp_max.");
     // A hand-given filament id carries the profile's setting id only when it is that profile's own filament id.
     const settingId = args.tray_info_idx === undefined || trayInfoIdx === profile?.filamentId ? String(profile?.settingId ?? "") : "";
-    return { target, clear: false, filament: { trayInfoIdx, trayType, settingId, color, tempMin, tempMax } };
+    const spoolName = args.spool_name === undefined ? undefined : readSpoolName(args.spool_name);
+    return { target, clear: false, filament: { trayInfoIdx, trayType, settingId, color, tempMin, tempMax }, ...(spoolName ? { spoolName } : {}) };
 }
 /** Wire ids for the target. External trays follow Studio: tray_id is always 254; ams_id picks the nozzle. */
 export function amsSlotWireIds(target, model) {

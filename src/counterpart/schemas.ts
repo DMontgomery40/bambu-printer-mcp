@@ -24,7 +24,7 @@ export type PrintProgress = {
   state: PrintState;
   job?: { name: string; id?: string; progress?: number; elapsedSec?: number; remainingSec?: number; layer?: number; totalLayers?: number; stage?: string };
   temps?: { nozzle?: Temperature; bed?: Temperature; chamber?: number };
-  activeFilament?: { slot?: string; material?: string; color?: string };
+  activeFilament?: import("./active-filament.js").ActiveFilament;
   problems: Problem[];
   printAdvisory?: PrintAdvisory;
 };
@@ -139,8 +139,8 @@ export const PRINT_PROGRESS_OUTPUT_SCHEMA = {
     activeFilament: {
       type: "object",
       properties: {
-        slot: { type: "string" },
-        material: { type: "string" },
+        slot: { type: "string" }, label: { type: "string", maxLength: 64 }, material: { type: "string" },
+        name: { type: "string", maxLength: 128 }, nameSource: { type: "string", enum: ["rfid", "manual"] },
         color: { type: "string", pattern: "^#[0-9A-Fa-f]{6}$" },
       },
     },

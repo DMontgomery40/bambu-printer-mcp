@@ -128,7 +128,7 @@ test("a running MCP finds H3C PLA Wood after Studio is installed at its previous
   const {freshH3c} = await import("./support/h3c.mjs");
   const status = freshH3c();
   const tray = Array.from({ length: 9 }, (_, i) => ({ id: String(8 - i), state: 11, tray_info_idx: "GFA16",
-    tray_type: "PLA", tray_sub_brands: "PLA Wood", tray_color: "995F11FF" }));
+    tray_type: "PLA", tray_sub_brands: "PLA Wood", tag_uid: "0123456789AC", tray_color: "995F11FF" }));
   status.raw.ams.ams[0].tray = tray;
   status.raw.ams.tray_exist_bits = "1ff0000000";
   Object.assign(status.raw.device.nozzle, {exist: 0x1ff0000, hc: 0x1ff, info: tray.map(({id}) => ({
@@ -161,11 +161,27 @@ test("a running MCP finds H3C PLA Wood after Studio is installed at its previous
   assert.equal(await fs.realpath(installed.single.profile), await fs.realpath(expected));
 });
 
+test("direct inventory uses the same tagged identity as live progress, including dock 7 of an AMS-3H", async t => {
+  const colourCodes = [{fila_id:"GFG01", color_code:"P1", fila_color:["#F9C1BD80"], fila_color_name:{en:"Translucent Pink"}}];
+  const base = {state:11,tray_type:"PETG",tray_sub_brands:"PETG Translucent",tray_info_idx:"GFG01",tray_color:"F9C1BD80",tray_id_name:"G01-P1"};
+  const ams = {tray_now:"6",tray_exist_bits:"c00000000",tray_read_done_bits:"1ff0000000",tray_reading_bits:"0",ams:[{id:"32",tray:[
+    {...base,id:"6",tag_uid:"01234567890ABC"},{...base,id:"7"},{...base,id:"8",tag_uid:"01234567890ABD"}]}]};
+  const status = {connected:true,model:"H3C",status:"RUNNING",raw:{ams}};
+  const {inventory} = await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", override:true,
+    status, colourCodes, bambuModel:"h3c"});
+  assert.equal(inventory.current_slot,34);
+  assert.deepEqual(inventory.trays.map(row=>[row.slot,row.label,row.loaded,row.spool_name]),[
+    [34,"AMS-3H 7",true,"Translucent Pink PETG"],[35,"AMS-3H 8",true,"PETG Translucent"],[36,"AMS-3H 9",false,null],
+  ]);
+});
+
 test("a running MCP drops stale profile matches and colour names when Studio replaces its tree", async t => {
+  const tagged = structuredClone(ONE_TRAY);
+  tagged.ams.ams[0].tray[0].tag_uid = "0123456789AB";
   const colours = en => [{ fila_id: "GFL99", fila_color: ["#FFFFFFFF"], fila_color_name: { en } }];
   const { inventory, read, filamentDir } = await inventoryFixture(t, {
     binary: "BambuStudio.app/Contents/MacOS/BambuStudio", profiles: "BambuStudio.app/Contents/Resources/profiles",
-    colourCodes: colours("White"),
+    status: tagged, colourCodes: colours("White"),
   });
   assert.equal(inventory.summary.resolved_profile_slots, 1);
   assert.equal(inventory.trays[0].spool_name, "White PLA");
@@ -215,8 +231,8 @@ test("filament inventory remains available when the profile directory cannot be 
 
 test("counterpart_propose_filaments reads the live AMS once: Studio's colour names, tray labels, and an AMS-HT as print_3mf numbers it", async t => {
   const status = { connected: true, model: "P2S", status: "IDLE", ams: { ams: [
-    { id: "0", tray: [{ id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "000000FF" }, { id: "1", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "FEC600FF" }] },
-    { id: "128", tray: [{ id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "FFFFFFFF" }] }] } };
+    { id: "0", tray: [{ id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tray_color: "000000FF" }, { id: "1", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tag_uid: "0123456789AD", tray_color: "FEC600FF" }] },
+    { id: "128", tray: [{ id: "0", state: 11, tray_info_idx: "GFL99", tray_type: "PLA", tag_uid: "0123456789AE", tray_color: "FFFFFFFF" }] }] } };
   const colourCodes = [{ fila_id: "GFL99", fila_color: ["#FEC600FF"], fila_color_name: { en: "Sunflower Yellow" } }, { fila_id: "GFL99", fila_color: ["#FFFFFFFF"], fila_color_name: { en: "Jade White" } },
     { fila_id: "GFA05", fila_color: ["#FFFFFFFF"], fila_color_name: { en: "White" } }];
   const { inventory: proposal } = await inventoryFixture(t, { binary: "Bambu Studio/bambu-studio.exe", profiles: "Bambu Studio/resources/profiles", status, colourCodes,

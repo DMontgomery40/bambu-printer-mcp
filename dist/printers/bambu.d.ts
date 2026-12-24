@@ -258,7 +258,8 @@ export declare class BambuImplementation {
     /**
      * Declare an AMS slot's or the external spool's filament (set_ams_slot). Reads a fresh report first and refuses
      * while a job is active, sends Studio's ams_filament_setting, then reads fresh reports until the slot shows what
-     * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed).
+     * was sent (applied), shows something else (mismatch), or the read-back window ends (unconfirmed). A spool name
+     * stays on this server, and is saved only when the same read-back proves the whole declaration.
      */
     setAmsSlot(host: string, serial: string, token: string, request: AmsSlotRequest, options?: {
         readBackMs?: number;

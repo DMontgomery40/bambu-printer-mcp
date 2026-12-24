@@ -145,7 +145,7 @@ export declare const SETUP_FIELDS_OUTPUT_SCHEMA: {
                             properties: {
                                 name: {
                                     type: string;
-                                    enum: ("model" | "host" | "slicer" | "port" | "profiles" | "serial" | "secret" | "slicer-path")[];
+                                    enum: ("model" | "host" | "slicer" | "profiles" | "serial" | "port" | "secret" | "slicer-path")[];
                                 };
                                 env: {
                                     type: string;
@@ -264,7 +264,7 @@ export declare const SETUP_FIELDS_OUTPUT_SCHEMA: {
                         properties: {
                             name: {
                                 type: string;
-                                enum: ("model" | "host" | "slicer" | "port" | "profiles" | "serial" | "secret" | "slicer-path")[];
+                                enum: ("model" | "host" | "slicer" | "profiles" | "serial" | "port" | "secret" | "slicer-path")[];
                             };
                             env: {
                                 type: string;

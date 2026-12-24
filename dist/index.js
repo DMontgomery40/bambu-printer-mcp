@@ -68,7 +68,8 @@ import { DISCOVER_OUTPUT_SCHEMA, discoverBambu } from "./counterpart/discovery.j
 import { SETUP_FIELDS_OUTPUT_SCHEMA, bambuSetupFields, slicerSetup } from "./counterpart/setup.js";
 import { trayIdNumber, trayPresent } from "./counterpart/tray-presence.js";
 import { inspectSlicedPlate, readSlicedProject, slicedNozzle } from "./counterpart/sliced-plate.js";
-import { PROPOSE_FILAMENTS_INPUT_PROPERTIES, PROPOSE_FILAMENTS_OUTPUT_SCHEMA, bambuTrayLabel, loadColourNames, proposeFilaments, spoolName } from "./counterpart/filaments.js";
+import { PROPOSE_FILAMENTS_INPUT_PROPERTIES, PROPOSE_FILAMENTS_OUTPUT_SCHEMA, bambuTrayLabel, loadColourNames, proposeFilaments } from "./counterpart/filaments.js";
+import { spoolIdentity } from "./counterpart/spool-identity.js";
 import { DESIGN_PROMPTS, FDM_CAPABILITY_GUIDANCE, FDM_CAPABILITY_RESOURCE, FDM_CAPABILITY_URI, FDM_FIT_GUIDANCE, FDM_FIT_RESOURCE, FDM_FIT_URI, FDM_SLICING_PROMPT, SERVER_INSTRUCTIONS, slicingGuidance } from "./design-guidance.js";
 import { bambuProgress, offlineProgress } from "./counterpart/progress.js";
 import { makeCounterpart3mf } from "./counterpart/make-3mf.js";
@@ -752,6 +753,7 @@ function trayEntry(profiles, tray, ids, bambuModel, nozzleDiameter) {
             profileResolution.resolution === "generic" ? "low" :
                 "none";
     const trayType = typeof tray?.tray_type === "string" ? tray.tray_type : null;
+    const identity = spoolIdentity(tray, { serial: ids.serial, ams: ids.ams, unit: ids.amsId, local: ids.trayId, slot: ids.slot, external: ids.external }, profiles.names);
     const traySubBrands = typeof tray?.tray_sub_brands === "string" ? tray.tray_sub_brands : null;
     const trayColor = typeof tray?.tray_color === "string" ? tray.tray_color : null;
     const displayParts = [
@@ -780,7 +782,7 @@ function trayEntry(profiles, tray, ids, bambuModel, nozzleDiameter) {
         match_confidence: matchConfidence,
         display_name: displayParts.length > 0 ? displayParts.join(" ") : "empty/unknown",
         label: ids.label ?? (ids.amsId !== null && ids.trayId !== null ? bambuTrayLabel(ids.amsId, ids.trayId) : null),
-        spool_name: trayType ? spoolName(traySubBrands || trayType, trayInfoIdx && trayColor ? profiles.names.spool(trayInfoIdx, trayColor) : undefined) : null,
+        spool_name: ids.present === false ? null : identity?.name ?? (trayType ? traySubBrands || trayType : null),
         profile_candidates: profileResolution.paths,
     };
 }
@@ -789,7 +791,7 @@ function trayEntry(profiles, tray, ids, bambuModel, nozzleDiameter) {
  * mapping 254 for either report format. A spool is loaded once the printer
  * knows its type (tray_type), as Bambu Studio shows it.
  */
-function externalSpools(status, profiles, bambuModel, nozzleDiameter) {
+function externalSpools(status, profiles, bambuModel, nozzleDiameter, serial) {
     const raw = status?.raw ?? status ?? {};
     const virtual = Array.isArray(raw?.vir_slot) ? raw.vir_slot : [];
     const dual = isDualNozzleModel(normalizeModel(status?.model) ?? bambuModel);
@@ -802,7 +804,7 @@ function externalSpools(status, profiles, bambuModel, nozzleDiameter) {
             if (!tray)
                 return [];
             const known = [tray.tray_type, tray.tray_info_idx].every(value => typeof value === "string" && value.trim() !== "");
-            return [{ ...trayEntry(profiles, tray, { amsId: slot, trayId: 0, slot, state: known ? 1 : 0, label: h3cTrayLabel(slot) }, bambuModel, nozzleDiameter),
+            return [{ ...trayEntry(profiles, tray, { amsId: slot, trayId: 0, slot, external: true, serial, state: known ? 1 : 0, label: h3cTrayLabel(slot) }, bambuModel, nozzleDiameter),
                     loaded: known, present: true }];
         });
     }
@@ -819,11 +821,11 @@ function externalSpools(status, profiles, bambuModel, nozzleDiameter) {
         const known = typeof tray?.tray_type === "string" && tray.tray_type.trim() !== "";
         // Dual-nozzle printers: 255 feeds the right (main) nozzle and 254 the left.
         const label = !dual ? "External" : slot === 255 ? "Right external" : "Left external";
-        const entry = trayEntry(profiles, tray, { amsId: slot, trayId: 0, slot, state: known ? 1 : 0, label }, bambuModel, nozzleDiameter);
+        const entry = trayEntry(profiles, tray, { amsId: slot, trayId: 0, slot, external: true, serial, state: known ? 1 : 0, label }, bambuModel, nozzleDiameter);
         return { ...entry, loaded: known };
     });
 }
-function normalizePrinterFilamentInventory(status, profiles, bambuModel, nozzleDiameter, nozzleVolumeType) {
+function normalizePrinterFilamentInventory(status, profiles, bambuModel, nozzleDiameter, nozzleVolumeType, serial) {
     const rawAms = status?.raw?.ams || status?.ams || {};
     const rack = (normalizeModel(status?.model) ?? bambuModel) === "h3c";
     const profileModel = rack ? "h3c" : bambuModel;
@@ -848,7 +850,7 @@ function normalizePrinterFilamentInventory(status, profiles, bambuModel, nozzleD
             if (slot === undefined)
                 continue;
             const state = present !== undefined && !(present & (1n << BigInt(slot))) ? 0 : parseIntegerOrNull(tray?.state) ?? 0;
-            trays.push(trayEntry(profiles, tray, { amsId, trayId, slot, state, present: trayPresent(rawAms, amsId, trayId) }, profileModel, nozzleDiameter));
+            trays.push(trayEntry(profiles, tray, { amsId, trayId, slot, state, serial, ams: rawAms, present: trayPresent(rawAms, amsId, trayId) }, profileModel, nozzleDiameter));
         }
     }
     const loadedTrays = trays.filter((tray) => tray.loaded);
@@ -2176,7 +2178,7 @@ class BambuPrinterMCPServer {
             if (name)
                 throw new Error(`Bambu Lab ${name} feeds are unavailable for slicing. Check get_printer_status for the printer's report.`);
             const model = freshSpools ? checkedSpoolModel(status, bambuModel) : bambuModel;
-            const inventory = normalizePrinterFilamentInventory(status, profiles, model, nozzleDiameter, nozzleVolumeType);
+            const inventory = normalizePrinterFilamentInventory(status, profiles, model, nozzleDiameter, nozzleVolumeType, bambuSerial);
             return { status, inventory, model };
         };
         let { status, inventory, model } = await read();
@@ -2193,7 +2195,7 @@ class BambuPrinterMCPServer {
                 tray.present = trayPresent(status.raw?.ams ?? status.ams, tray.ams_id, tray.tray_id);
         // Even an empty external slot can precede the AMS report.
         if (freshSpools)
-            inventory.trays.push(...externalSpools(status, profiles, model, nozzleDiameter));
+            inventory.trays.push(...externalSpools(status, profiles, model, nozzleDiameter, bambuSerial));
         if (freshSpools && model === "h3c") {
             const raw = status.raw ?? {};
             const diameter = Number(normalizeFilamentNozzleDiameter(nozzleDiameter));
@@ -3386,6 +3388,7 @@ class BambuPrinterMCPServer {
                                 color: { type: "string", description: "Spool colour, #RRGGBB or #RRGGBBAA. Required unless clear is true; slicers match slots by it." },
                                 nozzle_temp_min: { type: "number", description: "Integer °C, 1-300. Defaults to the profile's nozzle_temperature_range_low." },
                                 nozzle_temp_max: { type: "number", description: "Integer °C, 1-300, not below nozzle_temp_min. Defaults to the profile's nozzle_temperature_range_high." },
+                                spool_name: { type: "string", minLength: 1, maxLength: 128, description: "User-entered name of a manually assigned spool. Kept locally after a matching printer readback." },
                                 clear: { type: "boolean", description: "Reset the slot to no filament, as Studio's Reset does. Takes no filament fields." },
                                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
@@ -5097,8 +5100,8 @@ class BambuPrinterMCPServer {
                                     receivedAt > Date.now() || Date.now() - receivedAt > 30000)
                                     break;
                                 const profiles = filamentProfiles();
-                                const { trays } = normalizePrinterFilamentInventory(status, profiles, seen);
-                                trays.push(...externalSpools(status, profiles, seen));
+                                const { trays } = normalizePrinterFilamentInventory(status, profiles, seen, undefined, undefined, bambuSerial);
+                                trays.push(...externalSpools(status, profiles, seen, undefined, bambuSerial));
                                 result = designContext(seen, { raw: status.raw, receivedAt, trays }, rackSlicing);
                             }
                             catch { /* Offline or slow design read keeps the configured limits and unknown inventory. */ }
@@ -5210,7 +5213,7 @@ class BambuPrinterMCPServer {
                         if (report)
                             void this.bambu.flightRecords.sample(flightKey(host, bambuSerial), after => this.bambu.cameraSnapshot(host, bambuSerial, bambuToken, { bambuModel: progressModel, timeoutMs: 8000, capturedAfter: after })).catch(() => undefined);
                         result = report
-                            ? bambuProgress(report.raw, { receivedAt: report.receivedAt, serial: bambuSerial, model: progressModel, connectionMode: progressConnection?.mode })
+                            ? bambuProgress(report.raw, { names: loadColourNames(filamentProfileDirectory()), receivedAt: report.receivedAt, serial: bambuSerial, model: progressModel, connectionMode: progressConnection?.mode })
                             : offlineProgress(Date.now());
                         const physical = this.bambu.flightRecords.physicalForReport(flightKey(host, bambuSerial), report?.raw);
                         result = { ...result, physical, problems: [...physicalProblems(physical, result.state === "finished"), ...result.problems] };

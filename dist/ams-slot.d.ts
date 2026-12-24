@@ -28,6 +28,8 @@ export interface AmsSlotRequest {
     target: AmsSlotTarget;
     clear: boolean;
     filament: AmsSlotFilament;
+    /** A person's name for the spool, kept by this server (counterpart/manual-spool.ts). The printer never gets it. */
+    spoolName?: string;
 }
 export interface AmsSlotPayload {
     print: {
@@ -48,6 +50,8 @@ export interface AmsSlotPayload {
 export declare function parseAmsSlotTarget(args: Record<string, unknown>): AmsSlotTarget;
 /** "#RRGGBB", "RRGGBB" or with alpha -> "RRGGBBAA" (alpha FF when not given). */
 export declare function normalizeTrayColor(value: unknown): string;
+/** A spool name as a person typed it: one line of 1 to 128 characters, without the space around it. */
+export declare function readSpoolName(value: unknown): string;
 /**
  * Build the filament fields from a resolved profile and/or explicit arguments. Explicit
  * arguments win over the profile. Temperatures are integers with 0 < min <= max <= 300.

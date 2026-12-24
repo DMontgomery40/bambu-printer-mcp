@@ -1,3 +1,4 @@
+import type { ColourNames } from "./spool-identity.js";
 import { type HmsText } from "../safety/hms-messages.js";
 import { type PrintAdvisory, type PrintProgress, type PrintState, type Problem } from "./schemas.js";
 /** print_error / fail_reason 0300400C: "The task was canceled." in every bundled Bambu Studio table. */
@@ -30,6 +31,7 @@ export declare function bambuPrintAdvisory(raw: Record<string, any>, options?: {
 export declare function bambuProgress(raw: Record<string, any>, options: {
     receivedAt: number;
     serial: string;
+    names?: ColourNames;
     model?: string;
     connectionMode?: string;
     platform?: NodeJS.Platform;

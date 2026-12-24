@@ -1,3 +1,11 @@
+/**
+ * counterpart_propose_filaments (counterpart/1): which loaded spool prints each of a model's colours, proposed before
+ * slicing. Nearest colour in OKLab with the asked-for material preferred; one print feeds from one source. Each spool
+ * carries the words a person reads ("A2", "Sunflower Yellow PLA Basic") and every part an explicit verdict, so a client
+ * renders the result instead of re-deriving it. Pure: the server supplies the live trays.
+ */
+import { type ColourNames } from "./spool-identity.js";
+export { NO_COLOUR_NAMES, type ColourNames, loadColourNames, bambuTrayLabel, spoolName } from "./spool-identity.js";
 import { type FilamentNozzle } from "../h3c-nozzles.js";
 import { type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
@@ -103,17 +111,6 @@ export declare function matchColours(model: Array<{
     externalByIndex?: Map<number, number>;
     mixedFeeds?: boolean;
 }): (Match | undefined)[];
-/** The colour names Bambu Studio itself uses for its filaments (profiles/BBL/filament/filaments_color_codes.json). */
-export type ColourNames = {
-    spool(filamentId: string, colour: string): string | undefined;
-    colour(colour: string): string | undefined;
-};
-export declare const NO_COLOUR_NAMES: ColourNames;
-export declare function loadColourNames(filamentProfileDir: string | undefined): ColourNames;
-/** Where a Bambu tray sits, as Bambu Studio labels it: AMS units A–D with trays 1–4, AMS HT units by letter. */
-export declare function bambuTrayLabel(amsId: number, trayId: number): string;
-/** A spool's name: its colour name (when Bambu names it) and product ("Sunflower Yellow PLA Basic"), else the product. */
-export declare function spoolName(product: string, colourName: string | undefined): string;
 export declare function proposeFilaments(input: SingleSpoolContext & {
     trays: ProposalTray[];
     filaments: ProposalFilament[];
@@ -494,4 +491,3 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
     };
     required: string[];
 };
-export {};

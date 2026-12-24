@@ -6,3 +6,5 @@ export declare function trayIdNumber(id: unknown): number | undefined;
  * without an unambiguous address and a sensor reading says nothing about presence.
  */
 export declare function trayPresent(ams: any, unit: number | null, tray: number | null): boolean | undefined;
+/** During a read the printer can still report the previous spool. */
+export declare function trayReading(ams: any, unit: number, tray: number, tagged: boolean): boolean;

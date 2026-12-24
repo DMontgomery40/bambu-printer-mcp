@@ -157,10 +157,10 @@ test("temperatures, chamber sensor and active filament", () => {
   ] };
   const p1s = progress({ gcode_state: "IDLE", nozzle_temper: 25.40625, nozzle_target_temper: 0, bed_temper: 21.9, bed_target_temper: 0, chamber_temper: 5, ams });
   assert.deepEqual(p1s.temps, { nozzle: { actual: 25.4, target: 0 }, bed: { actual: 21.9, target: 0 } }, "P1S reports a constant chamber value, so it is omitted");
-  assert.deepEqual(p1s.activeFilament, { slot: "1", material: "PLA", color: "#FEC600" });
-  assert.deepEqual(progress({ gcode_state: "IDLE", ams: { ...ams, tray_now: "6" } }).activeFilament, { slot: "6", material: "PETG", color: "#77EDD7" });
+  assert.deepEqual(p1s.activeFilament, { slot: "1", label: "A2", material: "PLA", color: "#FEC600" });
+  assert.deepEqual(progress({ gcode_state: "IDLE", ams: { ...ams, tray_now: "6" } }).activeFilament, { slot: "6", label: "B3", material: "PETG", color: "#77EDD7" });
   assert.deepEqual(progress({ gcode_state: "IDLE", ams: { tray_now: "254" }, vt_tray: { id: "254", tray_type: "PETG", tray_color: "FFFFFFFF" } }).activeFilament,
-    { slot: "ext", material: "PETG", color: "#FFFFFF" });
+    { slot: "ext", label: "External", material: "PETG", color: "#FFFFFF" });
   assert.deepEqual(progress({ gcode_state: "IDLE", ams: { tray_now: "254" }, vt_tray: { tray_type: "", tray_color: "FFFFFF00" } }).activeFilament, { slot: "ext" });
   assert.equal(progress({ gcode_state: "IDLE", ams: { tray_now: "255" } }).activeFilament, undefined);
   assert.equal(progress({ gcode_state: "IDLE", chamber_temper: 31.25 }, { model: "x1c" }).temps.chamber, 31.3);
@@ -772,7 +772,7 @@ test("counterpart_print_progress reports an unreachable printer as offline withi
 
 test("an AMS-HT tray is addressed by its unit id, as Bambu Studio's V1 parser does", () => {
   const ams = { tray_now: "128", ams: [{ id: "0", tray: [{ id: "0", tray_type: "PLA" }] }, { id: "128", tray: [{ id: "0", tray_type: "PETG-HF", tray_color: "112233FF" }] }] };
-  assert.deepEqual(progress({ gcode_state: "RUNNING", ams }).activeFilament, { slot: "128", material: "PETG-HF", color: "#112233" });
+  assert.deepEqual(progress({ gcode_state: "RUNNING", ams }).activeFilament, { slot: "128", label: "AMS HT A", material: "PETG-HF", color: "#112233" });
 });
 
 test("H3C progress follows the active dock through a colour change", () => {
@@ -782,14 +782,14 @@ test("H3C progress follows the active dock through a colour change", () => {
     {id: "8", tray_type: "PLA", tray_color: "FFFFFFFF"},
   ]}]};
   const raw = {gcode_state: "RUNNING", ams};
-  assert.deepEqual(progress(raw, options).activeFilament, {slot: "36", material: "PLA", color: "#FFFFFF"});
+  assert.deepEqual(progress(raw, options).activeFilament, {slot: "36", label: "AMS-3H 9", material: "PLA", color: "#FFFFFF"});
   const current = snow => progress({...raw, device: {extruder: {state: 2, info: [{id: 0, snow}]}}}, options).activeFilament;
-  assert.deepEqual(current(8192), {slot: "28", material: "PLA", color: "#000000"});
+  assert.deepEqual(current(8192), {slot: "28", label: "AMS-3H 1", material: "PLA", color: "#000000"});
   assert.equal(current(0xffff), undefined);
   assert.equal(current(8201), undefined);
   // An external spool is known by its dock, set or not. The slot byte 0xff means none is in.
   raw.vir_slot = externalSpools({248: TPU75A});
-  assert.deepEqual(current(0xf800), {slot: "248", material: "TPU", color: "#84C4E3"});
+  assert.deepEqual(current(0xf800), {slot: "248", label: "8-Ext", material: "TPU", color: "#84C4E3"});
   assert.deepEqual(current(0xff00), {slot: "255"});
   assert.equal(current(0xf8ff), undefined);
   assert.equal(current(0xf600), undefined);
@@ -806,16 +806,16 @@ test("V2 reports take the active extruder's packed temperature and loaded filame
   // Right (main) nozzle 0 printing from AMS 1 slot 2.
   const right = progress(report(0, [(1 << 8) | 2, 0xffff]), { serial: "094TEST", model: "h2d" });
   assert.deepEqual(right.temps.nozzle, { actual: 212, target: 220 });
-  assert.deepEqual(right.activeFilament, { slot: "6", material: "ABS", color: "#0000FF" });
+  assert.deepEqual(right.activeFilament, { slot: "6", label: "B3", material: "ABS", color: "#0000FF" });
   // Left (deputy) nozzle 1 on its external spool.
   const left = progress(report(1, [(0 << 8) | 1, (254 << 8) | 0]), { serial: "094TEST", model: "h2d" });
   assert.deepEqual(left.temps.nozzle, { actual: 25, target: 0 });
-  assert.deepEqual(left.activeFilament, { slot: "254", material: "PETG", color: "#00FF00" });
+  assert.deepEqual(left.activeFilament, { slot: "254", label: "Left external", material: "PETG", color: "#00FF00" });
   // Nothing loaded on the active nozzle.
   assert.equal(progress(report(1, [(0 << 8) | 1, 0xffff]), { serial: "094TEST", model: "h2d" }).activeFilament, undefined);
   // A single-nozzle V2 printer's external spool is "ext"; dual-nozzle X2D names the nozzle's slot.
-  assert.deepEqual(progress({ ...report(0, [(255 << 8) | 0]), vir_slot: [{ id: "254", tray_type: "TPU" }] }, { serial: "093TEST", model: "h2s" }).activeFilament, { slot: "ext", material: "TPU" });
-  assert.deepEqual(progress(report(0, [(255 << 8) | 0]), { serial: "20PTEST", model: "x2d" }).activeFilament, { slot: "255", material: "PLA", color: "#FFFFFF" });
+  assert.deepEqual(progress({ ...report(0, [(255 << 8) | 0]), vir_slot: [{ id: "254", tray_type: "TPU" }] }, { serial: "093TEST", model: "h2s" }).activeFilament, { slot: "ext", label: "External", material: "TPU" });
+  assert.deepEqual(progress(report(0, [(255 << 8) | 0]), { serial: "20PTEST", model: "x2d" }).activeFilament, { slot: "255", label: "Right external", material: "PLA", color: "#FFFFFF" });
   // Without device.extruder, the legacy fields are used.
   assert.deepEqual(progress({ gcode_state: "RUNNING", nozzle_temper: 205, nozzle_target_temper: 210, ams: { ...ams, tray_now: "1" } }).temps.nozzle, { actual: 205, target: 210 });
 });

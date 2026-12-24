@@ -4,13 +4,13 @@
  * tool share it. Display data only: never a safety decision.
  */
 import path from "node:path";
-import { h3cRackSlot, isH3cExternal } from "../ams-rack.js";
+import { activeSpool } from "./active-filament.js";
+import type { ColourNames } from "./spool-identity.js";
 import { BAMBU_STAGES } from "../printers/bambu-stages.js";
-import { activeExtruder, activeNozzleTemperature, activeRackTray, unsigned32 } from "../printers/extruders.js";
+import { activeNozzleTemperature } from "../printers/extruders.js";
 import { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES, type HmsText } from "../safety/hms-messages.js";
 import { studioDownloadedText } from "../studio-hms-text.js";
-import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
-import { h3cExternalSpool } from "../safety/h3c.js";
+import { normalizeModel } from "../safety/limits.js";
 import { finiteNumber, hmsCode, isHiddenNotice, mqttSignatureRequired } from "../safety/printer-state.js";
 import { COUNTERPART_CONTRACT, type PrintAdvisory, type PrintProgress, type PrintState, type Problem, type ProblemSeverity, type Temperature } from "./schemas.js";
 
@@ -120,74 +120,9 @@ function chamber(raw: Record<string, any>, model: string): number | undefined {
   return CHAMBER_SENSOR_MODELS.has(normalizeModel(model) ?? "") && sensor !== undefined ? round1(sensor) : undefined;
 }
 
-function rgb(value: unknown): string | undefined {
-  return typeof value === "string" && /^#?[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value)
-    ? `#${value.replace(/^#/, "").slice(0, 6).toUpperCase()}` : undefined;
-}
-
 /** V2 reports pack the active nozzle's current temperature in the low 16 bits and its target in the high 16. */
 function nozzleTemperature(raw: Record<string, any>): Temperature | undefined {
   return activeNozzleTemperature(raw) ?? temperature(raw.nozzle_temper, raw.nozzle_target_temper);
-}
-
-function amsTray(raw: Record<string, any>, amsId: number, slotId: number): Record<string, any> | undefined {
-  const units: any[] = Array.isArray(raw.ams?.ams) ? raw.ams.ams : [];
-  const unit = units.find((candidate, index) => (finiteNumber(candidate?.id) ?? index) === amsId);
-  const trays: any[] = Array.isArray(unit?.tray) ? unit.tray : [];
-  return trays.find((candidate, index) => (finiteNumber(candidate?.id) ?? index) === slotId);
-}
-
-/** The external spool's report: per-nozzle vir_slot entries (254 deputy/left, 255 main/right), else legacy vt_tray. */
-function externalTray(raw: Record<string, any>, id: number): Record<string, any> | undefined {
-  if (Array.isArray(raw.vir_slot)) {
-    const slot = raw.vir_slot.find((entry: any) => finiteNumber(entry?.id) === id) ?? (raw.vir_slot.length === 1 ? raw.vir_slot[0] : undefined);
-    if (slot) return slot;
-  }
-  return raw.vt_tray && typeof raw.vt_tray === "object" ? raw.vt_tray : undefined;
-}
-
-function described(slot: string, tray: Record<string, any> | undefined): NonNullable<PrintProgress["activeFilament"]> {
-  const material = text(tray?.tray_type);
-  const color = material ? rgb(tray?.tray_color) : undefined;
-  return { slot, ...(material ? { material } : {}), ...(color ? { color } : {}) };
-}
-
-/**
- * The loaded filament. slot is the index ams_slots uses: amsId*4+tray for an
- * AMS, the unit id (128+) for an AMS-HT, and "ext" for a single-nozzle
- * printer's external spool ("254"/"255" per nozzle on dual-nozzle printers,
- * "247"-"255" per dock on an H3C).
- */
-function activeFilament(raw: Record<string, any>, model: string): PrintProgress["activeFilament"] {
-  if (normalizeModel(model) === "h3c") {
-    const index = activeRackTray(raw);
-    if (index === undefined) return undefined;
-    const { ams_id, slot_id } = h3cRackSlot(index);
-    return described(String(index), isH3cExternal(index) ? h3cExternalSpool(raw, index) : amsTray(raw, ams_id, slot_id));
-  }
-  const dualNozzle = isDualNozzleModel(model);
-  const extruder = activeExtruder(raw);
-  const snow = unsigned32(extruder?.snow);
-  if (extruder && snow !== undefined) {
-    if (snow === 0xffff) return undefined;
-    const amsId = (snow >> 8) & 0xff, slotId = snow & 0xff;
-    if (amsId === 254 || amsId === 255) return described(dualNozzle ? String(amsId) : "ext", externalTray(raw, amsId));
-    if (amsId >= 0x80 && amsId <= 0x87) return described(String(amsId), amsTray(raw, amsId, slotId));
-    return described(String(amsId * 4 + slotId), amsTray(raw, amsId, slotId));
-  }
-  // V1 (DevExtruderSystem.cpp ParseV1_0): tray_now 255 none, 254 the external spool,
-  // 0x80-0x87 an AMS-HT unit, else amsId*4+tray.
-  const trayNow = finiteNumber(raw.ams?.tray_now);
-  if (trayNow === undefined || !Number.isInteger(trayNow) || trayNow < 0 || trayNow >= 255) return undefined;
-  if (trayNow === 254) return described("ext", externalTray(raw, 254));
-  if (trayNow >= 0x80 && trayNow <= 0x87) {
-    const units: any[] = Array.isArray(raw.ams?.ams) ? raw.ams.ams : [];
-    const unit = units.find(candidate => finiteNumber(candidate?.id) === trayNow);
-    const trays: any[] = Array.isArray(unit?.tray) ? unit.tray : [];
-    // An AMS-HT has one tray; Bambu Studio addresses it as tray_now & 3.
-    return described(String(trayNow), amsTray(raw, trayNow, trayNow & 0x3) ?? (trays.length === 1 ? trays[0] : undefined));
-  }
-  return described(String(trayNow), amsTray(raw, Math.floor(trayNow / 4), trayNow % 4));
 }
 
 /** A printer file path's basename (the jobName raw G-code prints return), as KAN-216 reads it. */
@@ -257,7 +192,7 @@ export function bambuPrintAdvisory(
 /** One merged MQTT report and the time it arrived → counterpart/1 progress. */
 export function bambuProgress(
   raw: Record<string, any>,
-  options: { receivedAt: number; serial: string; model?: string; connectionMode?: string; platform?: NodeJS.Platform },
+  options: { receivedAt: number; serial: string; names?: ColourNames; model?: string; connectionMode?: string; platform?: NodeJS.Platform },
 ): PrintProgress {
   const model = options.model ?? "";
   const state = bambuState(raw);
@@ -270,7 +205,7 @@ export function bambuProgress(
   if (nozzle || bed || chamberTemperature !== undefined) {
     result.temps = { ...(nozzle ? { nozzle } : {}), ...(bed ? { bed } : {}), ...(chamberTemperature !== undefined ? { chamber: chamberTemperature } : {}) };
   }
-  const filament = activeFilament(raw, model);
+  const filament = activeSpool(raw, model, options.serial, options.names);
   if (filament) result.activeFilament = filament;
   result.problems = bambuProblems(raw, options.serial, model);
   const printAdvisory = bambuPrintAdvisory(raw, options);
