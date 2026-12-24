@@ -5,7 +5,7 @@
  * renders the result instead of re-deriving it. Pure: the server supplies the live trays.
  */
 import { type ColourNames } from "./spool-identity.js";
-export { NO_COLOUR_NAMES, type ColourNames, loadColourNames, bambuTrayLabel, spoolName } from "./spool-identity.js";
+export { materialKey, NO_COLOUR_NAMES, type ColourNames, loadColourNames, bambuTrayLabel, spoolName } from "./spool-identity.js";
 import { type FilamentNozzle } from "../h3c-nozzles.js";
 import { type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";

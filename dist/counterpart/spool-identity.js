@@ -75,6 +75,22 @@ export function bambuTrayLabel(amsId, trayId) {
 export function spoolName(product, colourName) {
     return (colourName ? colourName + " " + product : product).trim().slice(0, 128);
 }
+/**
+ * Base Bambu material type for matching model/profile labels (e.g. "TPU 90A", "PLA Basic", "TPU for AMS")
+ * against printer `tray_type` ("TPU", "PLA", "TPU-AMS"), while keeping hyphenated types like TPU-AMS and PLA-CF distinct.
+ */
+export function materialKey(value) {
+    const raw = value?.trim().toUpperCase().replace(/^BAMBU(?: LAB)?\s+/, "").replace(/^GENERIC\s+/, "");
+    if (!raw)
+        return undefined;
+    if (/^TPU\s+FOR\s+AMS(?:\b|$)/.test(raw))
+        return "TPU-AMS";
+    if (/^SUPPORT(?:\s+FOR)?\s+(?:PLA(?:\/PETG)?|W)(?:\b|$)/.test(raw))
+        return "SUPPORT-PLA";
+    if (/^SUPPORT(?:\s+FOR)?\s+(?:PA(?:\/PET)?|G)(?:\b|$)/.test(raw))
+        return "SUPPORT-PA";
+    return raw.split(/\s+/)[0];
+}
 /** A tray being read can still carry every detail of the old spool, including its profile. */
 export function inventorySpool(tray, { ams, unit, local, external }) {
     if (!external && !reportedAt(reportedAt(ams?.ams, unit)?.tray, local))
