@@ -123,6 +123,10 @@ export function checkedH3cDock(raw, trayIndex) {
  * `engaged`: the hotend holds this tray's spool. `empty`: it can load it, if the file does so and the AMS is idle.
  * Studio 2.9.2 DevMapping::QuerySlotFeedBlock permits the motorized AMS-3H to load an empty inlet. On 01.01.03.00 the
  * empty slot byte is FF and the upper byte is 255 - addr_id. A partially loaded tool is neither state.
+ * On direct-connected H3C racks (Studio 2.9.2.65 DevNozzleSystem.cpp:1203-1212), inlet occupancy comes strictly from
+ * `stat` bit 5 and bits 6-8 (not `fila_id`): firmware retains the previously printed filament ID in `nozzle.fila_id`
+ * after a spool is unloaded (`stat === 0`, `snow === 0xF7FF`), so any string `fila_id` is valid on an empty dock while
+ * engaged docks still require `nozzle.fila_id === tray.tray_info_idx`.
  * During preview/listing while another dock is actively printing (`allowBusyAms: true`), `ams_status` is non-zero
  * (e.g. 768) because the active dock is printing; idle empty docks with `tray.print_status === 0` remain valid
  * auto-feed docks to display/preview, while actual print dispatch (`checkedFeed`) keeps strict `raw.ams_status === 0`.
@@ -136,7 +140,7 @@ function dockFeed(raw, trayIndex, tray, { nozzle, entries, slot_id, stat }, allo
     const printing = ["RUNNING", "PREPARE", "PAUSE"].includes(String(raw.gcode_state ?? "").toUpperCase());
     const amsOk = raw.ams_status === 0 || (allowBusyAms && printing);
     if (stat === 0 && amsOk && rackBits(raw.ams?.tray_reading_bits) === 0n && nozzle.base_type === 0 && /^HS(00|01|05)$/.test(nozzle.type) &&
-        nozzle.fila_id === "" && nozzle.snow === (((255 - slot_id) << 8) | 255) &&
+        typeof nozzle.fila_id === "string" && nozzle.snow === (((255 - slot_id) << 8) | 255) &&
         !entries.some(item => item?.snow === source) && tray.print_status === 0 && [1.75, "1.75"].includes(tray.tray_diameter) &&
         ((rackBits(raw.ams?.tray_read_done_bits) ?? 0n) & (1n << BigInt(trayIndex))) !== 0n)
         return "empty";
