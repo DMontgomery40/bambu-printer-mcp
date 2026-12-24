@@ -41,13 +41,13 @@ export function ownLocalOf(current: Connection): Connection | undefined {
  * ownLocal is the printer's own local route (X2D native or Bambu Connect), kept apart from the current choice
  * so switching to Developer Mode or Bambu Cloud and back returns to it.
  */
-export function routeOptions(current: Connection, bridgeConfigured: boolean, ownLocal = ownLocalOf(current)): RouteOption[] {
+export function routeOptions(current: Connection, bridgeConfigured: boolean, ownLocal: Connection | null | undefined = ownLocalOf(current)): RouteOption[] {
   const signedControls = "Uses the configured authenticated connection for Print, Pause, Resume and Stop.";
   const nativeControls = process.platform === "darwin"
     ? "Uses Bambu Studio's local networking plug-in for Print, Pause, Resume and Stop. On macOS, a locally built helper needs LAN Only and Developer Mode on the printer; Bambu Cloud and Bambu Handy stop working while it is on."
     : "Uses Bambu Studio's local networking plug-in for Print, Pause, Resume and Stop.";
   const needsBridge = "Needs FULU's BambuNetwork bridge (BAMBU_NETWORK_BRIDGE_COMMAND).";
-  const local = bridgeConfigured || ownLocal !== undefined;
+  const local = bridgeConfigured || Boolean(ownLocal);
   const localControls = ownLocal?.mode === "bambu_native" ? nativeControls : signedControls;
   return [
     { id: "lan", label: "Local network", available: local, ...(local ? {} : { reason: needsBridge }), controls: localControls },
@@ -61,7 +61,7 @@ export function routeOptions(current: Connection, bridgeConfigured: boolean, own
  * The configured defaults for a route. Cloud and the local network use FULU's BambuNetwork; an X2D native or
  * Bambu Connect setup keeps its own mode for the local network. Developer Mode is the direct LAN route.
  */
-export function connectionForRoute(route: PrintRoute, current: Connection, bridgeConfigured = true, ownLocal = ownLocalOf(current)): Connection {
+export function connectionForRoute(route: PrintRoute, current: Connection, bridgeConfigured = true, ownLocal: Connection | null | undefined = ownLocalOf(current)): Connection {
   const option = routeOptions(current, bridgeConfigured, ownLocal).find(item => item.id === route);
   if (!option?.available) throw new Error(`The ${option?.label ?? route} connection isn't available here. ${option?.reason ?? ""}`.trim());
   if (route === "cloud") return { mode: "bambu_network", type: "cloud" };

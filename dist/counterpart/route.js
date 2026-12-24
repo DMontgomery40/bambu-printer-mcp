@@ -26,7 +26,7 @@ export function routeOptions(current, bridgeConfigured, ownLocal = ownLocalOf(cu
         ? "Uses Bambu Studio's local networking plug-in for Print, Pause, Resume and Stop. On macOS, a locally built helper needs LAN Only and Developer Mode on the printer; Bambu Cloud and Bambu Handy stop working while it is on."
         : "Uses Bambu Studio's local networking plug-in for Print, Pause, Resume and Stop.";
     const needsBridge = "Needs FULU's BambuNetwork bridge (BAMBU_NETWORK_BRIDGE_COMMAND).";
-    const local = bridgeConfigured || ownLocal !== undefined;
+    const local = bridgeConfigured || Boolean(ownLocal);
     const localControls = ownLocal?.mode === "bambu_native" ? nativeControls : signedControls;
     return [
         { id: "lan", label: "Local network", available: local, ...(local ? {} : { reason: needsBridge }), controls: localControls },

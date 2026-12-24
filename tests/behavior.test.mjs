@@ -718,13 +718,13 @@ test("printer model safety: schema requires bambu_model, rejects missing/invalid
   assert.equal(statusOnlyResult.isError, true, "print_3mf with the status-only P3C must error");
   assert.match(statusOnlyResult.content?.[0]?.text || "", /P3C in printer status only/);
 
-  for (const connection_mode of ["bambu_network", "bambu_native", "bambu_connect"]) {
+  for (const connection_mode of ["bambu_native", "bambu_connect"]) {
     const unsupported = await client.callTool({
       name: "print_3mf",
       arguments: { three_mf_path: "/tmp/nonexistent_test.3mf", bambu_model: "h3c", connection_mode },
     });
     assert.equal(unsupported.isError, true);
-    assert.match(unsupported.content[0].text, /H3C requires print_3mf with connection_mode lan_mqtt_ftps/);
+    assert.match(unsupported.content[0].text, /H3C requires print_3mf with connection_mode lan_mqtt_ftps or bambu_network/);
   }
 
   // --- Runtime validation: every valid model, including H2C, passes model validation ---

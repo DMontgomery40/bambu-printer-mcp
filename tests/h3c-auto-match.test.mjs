@@ -15,6 +15,7 @@ import { trackedMkdtemp } from "./support/temp.mjs";
 
 const serverEntry = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const printerModule = new URL("../dist/printers/bambu.js", import.meta.url).href;
+const fakeFuluHost = fileURLToPath(new URL("./fixtures/fake-fulu-host.mjs", import.meta.url));
 const WHITE = "#FFFFFF", BLACK = "#000000";
 
 /** AMS-3H docks holding engaged Bambu PLA Basic, each with its own fixed tool. `stat: 0` is an empty hotend, ready to load. */
@@ -53,7 +54,7 @@ const second = { ...mixed, plate: [1], gcode: mixedJob.replace("M650.1 S0", "M65
   .replace("M620 S0A\nT0\nM621 S0A", "M620 S1A\nT1\nM621 S1A").replace(/(G1 X20 Y20 E1\n)[^]*?M621 S1A\n/, "$1") };
 
 /** The real MCP server and dispatch checks. Only the printer's reports and network endpoints are stand-ins. `afterMatch`: the later reports, in order. The last one repeats. */
-async function server(t, status, { file: plate, args = {}, afterMatch } = {}) {
+async function server(t, status, { file: plate, args = {}, afterMatch, env = {} } = {}) {
   const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-h3c-auto-match-"));
   const log = path.join(dir, "events.jsonl"), slicer = path.join(dir, "bambu-studio");
   await fs.writeFile(log, "");
@@ -77,7 +78,7 @@ async function server(t, status, { file: plate, args = {}, afterMatch } = {}) {
     args: ["--import", `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`, serverEntry],
     env: { ...process.env, MCP_TRANSPORT: "stdio", BAMBU_DISPATCH_CHECK_MS: "0", BAMBU_MODEL: "", BAMBU_PRINTER_MODEL: "",
       PRINTER_HOST: "127.0.0.1", BAMBU_PRINTER_HOST: "127.0.0.1", BAMBU_SERIAL: status.serial, BAMBU_PRINTER_SERIAL: status.serial,
-      BAMBU_TOKEN: "TEST_TOKEN", BAMBU_PRINTER_ACCESS_TOKEN: "TEST_TOKEN", SLICER_TYPE: "bambustudio", SLICER_PATH: slicer, BAMBU_STUDIO_PATH: "" },
+      BAMBU_TOKEN: "TEST_TOKEN", BAMBU_PRINTER_ACCESS_TOKEN: "TEST_TOKEN", SLICER_TYPE: "bambustudio", SLICER_PATH: slicer, BAMBU_STUDIO_PATH: "", ...env },
   }));
   const file = await sliced(dir, plate);
   const sha256 = createHash("sha256").update(await fs.readFile(file)).digest("hex");
@@ -852,4 +853,71 @@ test("a sliced plate's proposal explains an external spool it can't use", async 
     assert.match(proposal.unavailable.find(tray => tray.slot === 248).reason, reason);
     assert.equal(proposal.problems.length, 1);
   }));
+});
+
+test("H3C prints mixed AMS-3H and external spools over Bambu Cloud and authenticated LAN (bambu_network)", async t => {
+  const { externalSpools } = await import("./support/h3c.mjs");
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-h3c-cloud-"));
+  const bridgeLog = path.join(dir, "fulu.jsonl");
+  const quote = s => `'${String(s).replace(/'/g, "'\\''")}'`;
+  const bridgeEnv = {
+    BAMBU_NETWORK_BRIDGE_COMMAND: `${quote(process.execPath)} ${quote(fakeFuluHost)}`,
+    BAMBU_NETWORK_CONFIG_DIR: path.join(dir, "config"),
+    PJARCZAK_BAMBU_PLUGIN_DIR: path.join(dir, "plugins"),
+    FAKE_FULU_LOG: bridgeLog,
+    FAKE_FULU_LOGGED_IN: "1",
+  };
+  const TPU90A = { tray_info_idx: "GFU03", tray_type: "TPU", tray_color: "56B7E6FF", tray_diameter: "1.75", nozzle_temp_min: "200", nozzle_temp_max: "240" };
+  const makeStatus = () => {
+    const status = rack([{ dock: 5, color: "#939393", sku: "GFU02", material: "TPU-AMS" }, { dock: 6, color: "#56B7E6", sku: "GFU03", material: "TPU" }]);
+    // Simulate real H3C in Cloud/Authorization Control mode (bit 29 set) with no USB drive and internal eMMC support.
+    status.raw.fun = "14021FD1BB0F9CB3";
+    status.raw.fun2 = "19F833B7F";
+    status.raw.sdcard = false;
+    status.raw.home_flag = -1066965872;
+    status.raw.ams.tray_exist_bits = status.raw.ams.tray_read_done_bits = (1n << 33n).toString(16);
+    status.raw.ams.ams[0].tray = [status.raw.ams.ams[0].tray[0], { id: "6", print_status: 0, state: 256 }];
+    status.raw.vir_slot = externalSpools({ 249: TPU90A });
+    Object.assign(status.raw.device.nozzle.info[1], { stat: 161, snow: (249 << 8) | 0, fila_id: "GFU03" });
+    return status;
+  };
+  const dualTpuPlate = {
+    gcode: job.replace("filament_type = PLA;PLA", "filament_type = TPU;TPU-AMS"),
+    colors: ["#66C7FF", "#939393"],
+    skus: ["GFU03", "GFU02"],
+    project: { filament_type: ["TPU", "TPU-AMS"], filament_ids: ["GFU03", "GFU02"], filament_colour: ["#66C7FF", "#939393"] },
+  };
+
+  // Cloud route: no USB drive -> goes straight to net.start_print with H3C ams_mapping2, ams_mapping_info, and nozzles_info.
+  const cloudRun = await server(t, makeStatus(), { file: dualTpuPlate, env: bridgeEnv });
+  const cloudRes = await cloudRun.print({ connection_mode: "bambu_network", connection_type: "cloud", auto_match_ams: undefined, ams_slots: [249, 33] });
+  assert.notEqual(cloudRes.isError, true, cloudRes.content?.[0]?.text);
+  const cloudPayload = JSON.parse(cloudRes.content[0].text);
+  assert.equal(cloudPayload.bridgeMethod, "net.start_print");
+  assert.equal(cloudPayload.useAMS, true);
+  assert.deepEqual(JSON.parse(cloudPayload.params.ams_mapping), [249, 33]);
+  assert.deepEqual(JSON.parse(cloudPayload.params.ams_mapping2), [{ ams_id: 249, slot_id: 0 }, { ams_id: 32, slot_id: 5 }]);
+  assert.deepEqual(JSON.parse(cloudPayload.params.ams_mapping_info).map(e => [e.ams, e.targetColor, e.filamentId]), [
+    [249, "56B7E6FF", "GFU03"],
+    [33, "939393FF", "GFU02"],
+  ]);
+  assert.equal(cloudPayload.params.nozzles_info, "[]");
+  assert.equal(cloudPayload.params.task_use_ams, true);
+
+  // Authenticated LAN route: no USB drive + internalPrintingSupported -> sets try_emmc_print: true on net.start_local_print.
+  const lanRun = await server(t, makeStatus(), { file: dualTpuPlate, env: bridgeEnv });
+  const lanRes = await lanRun.print({ connection_mode: "bambu_network", connection_type: "lan", auto_match_ams: undefined, ams_slots: [249, 33] });
+  assert.notEqual(lanRes.isError, true, lanRes.content?.[0]?.text);
+  const lanPayload = JSON.parse(lanRes.content[0].text);
+  assert.equal(lanPayload.bridgeMethod, "net.start_local_print");
+  assert.equal(lanPayload.params.try_emmc_print, true);
+  assert.deepEqual(JSON.parse(lanPayload.params.ams_mapping2), [{ ams_id: 249, slot_id: 0 }, { ams_id: 32, slot_id: 5 }]);
+
+  // Spool swap before dispatch is caught on bambu_network too.
+  const swapped = makeStatus();
+  swapped.raw.vir_slot = externalSpools({ 249: { ...TPU90A, tray_color: "000000FF" } });
+  const swapRun = await server(t, makeStatus(), { file: dualTpuPlate, env: bridgeEnv, afterMatch: [makeStatus(), swapped] });
+  const swapRes = await swapRun.print({ connection_mode: "bambu_network", connection_type: "cloud", auto_match_ams: undefined, ams_slots: [249, 33] });
+  assert.equal(swapRes.isError, true);
+  assert.match(swapRes.content[0].text, /7-Ext spool changed/);
 });

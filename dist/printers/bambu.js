@@ -771,7 +771,7 @@ function h3cPrintStorage(raw) {
 }
 // The plate can deliberately use a substitute for its project filament. Bind the
 // actual selected trays by value before any confirmation or upload can yield.
-function rackSpools(raw, job) {
+export function rackSpools(raw, job) {
     const spools = new Map();
     for (const [index, { tray }] of h3cFeeds(raw, job)) {
         const rgb = typeof tray.tray_color === "string"
@@ -781,7 +781,7 @@ function rackSpools(raw, job) {
     }
     return spools;
 }
-function checkRackSpools(fresh, expected) {
+export function checkRackSpools(fresh, expected) {
     for (const [index, spool] of expected) {
         const actual = fresh.get(index);
         if (!actual || actual.filamentId !== spool.filamentId || (spool.rgb !== undefined && actual.rgb !== spool.rgb)) {

@@ -137,6 +137,13 @@ function configuredBridgeConfigDir(env = process.env) {
  * folder but not /tmp or /var/folders, so the host would see an empty folder. Undefined without the image.
  */
 export function bridgeSnapshotRoot(env = process.env) {
+    const explicitSnapshotDir = trimEnv(env.BAMBU_NETWORK_SNAPSHOT_DIR);
+    if (explicitSnapshotDir) {
+        const root = path.resolve(explicitSnapshotDir);
+        fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+        clearStaleSnapshots(root);
+        return root;
+    }
     if (explicitBridgeCommand(env) || !bridgeContainer(env))
         return undefined;
     const root = path.join(configuredBridgeConfigDir(env), "print-snapshots");
