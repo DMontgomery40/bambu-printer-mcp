@@ -114,10 +114,11 @@ export type CheckedFile = {
 export declare function defaultResumeStateDir(env?: NodeJS.ProcessEnv): string;
 /** What a resume needs to know about a started file (filePath, the inspected snapshot): its bytes, printed plate, limits and used materials. */
 export declare function checkedFile(inspection: PrintFileInspection, filePath: string): Promise<CheckedFile>;
-declare function rackSpools(raw: Record<string, any>, job: PrinterStateRequirements): Map<number, {
+export declare function rackSpools(raw: Record<string, any>, job: PrinterStateRequirements): Map<number, {
     filamentId: string;
     rgb?: string;
 }>;
+export declare function checkRackSpools(fresh: ReturnType<typeof rackSpools>, expected: ReturnType<typeof rackSpools>): void;
 export type PrintPreflight = {
     finishedJob?: string;
     serial: string;

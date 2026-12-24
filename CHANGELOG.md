@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.135] – 2026-12-24
+
+- Enable Bambu Cloud and authenticated Local network (`bambu_network`) printing and route switching for Bambu Lab H3C:
+  - Remove the H3C `directOnly` / `lan_mqtt_ftps`-only restriction in `counterpart_print_route`, `print_3mf`, and `print3mfViaBambuNetwork` (`src/index.ts`), keeping `bambu_native`/`bambu_connect` excluded from H3C.
+  - Wire full H3C rack mapping (`ams_mapping`, `ams_mapping2` via `h3cRackSlot`, `ams_mapping_info` with AMS-3H and external `targetColor` via `trayColour`, `nozzles_info: "[]"`, `h3cUseAms`, `try_emmc_print` fallback when no USB drive is present, `auto_match_ams` with `slicedRackNozzles`, and rack spool preflight binding) into `print3mfViaBambuNetwork` and `src/ams-mapping.ts`.
+- Validation ran `tests/h3c-auto-match.test.mjs`, `tests/counterpart.test.mjs`, `tests/behavior.test.mjs`, `tests/version-release.test.mjs`, and `npm --prefix site run build`.
+
 ## [1.1.134] – 2026-12-24
 
 - Support 1.75 mm external dock spools (such as Bambu TPU 90A `GFU03` on `7-Ext` / slot `249`) on standard and high-flow H3C docks in addition to 2.85 mm `TPU285` docks:

@@ -694,20 +694,25 @@ test("counterpart_print_route without FULU's bridge: only Developer Mode can be 
   assert.equal(refused.isError, true);
 });
 
-test("H3C only offers direct LAN printing even with a bridge and native defaults", async t => {
+test("H3C offers LAN, Cloud, and Developer routes with a bridge, and only Developer Mode without one", async t => {
   for (const env of [
     { ...WITH_BRIDGE, BAMBU_MODEL: "h3c", BAMBU_DEFAULT_CONNECTION_MODE: "bambu_native" },
     { ...WITH_BRIDGE, BAMBU_MODEL: "", BAMBU_PRINTER_MODEL: "", BAMBU_SERIAL: "32XTEST" },
   ]) {
     const { client } = await server(t, env);
-    assert.deepEqual((await route(client)).choices, ["developer"]);
-    for (const r of ["lan", "cloud"]) {
-      const refused = await client.callTool({ name: "counterpart_print_route", arguments: { route: r } });
-      assert.equal(refused.isError, true);
-      assert.match(refused.content[0].text, /H3C.*developer/);
-    }
-    assert.equal((await route(client, { route: "developer" })).mode, "lan_mqtt_ftps");
+    assert.deepEqual((await route(client)).choices, ["lan", "cloud", "developer"]);
+    const cloud = await route(client, { route: "cloud" });
+    assert.deepEqual([cloud.route, cloud.mode, cloud.type], ["cloud", "bambu_network", "cloud"]);
+    const lan = await route(client, { route: "lan" });
+    assert.deepEqual([lan.route, lan.mode, lan.type], ["lan", "bambu_network", "lan"]);
+    const dev = await route(client, { route: "developer" });
+    assert.deepEqual([dev.route, dev.mode, dev.type], ["developer", "lan_mqtt_ftps", "lan"]);
   }
+  const { client: noBridge } = await server(t, { ...ROUTE_ENV, BAMBU_MODEL: "h3c", BAMBU_DEFAULT_CONNECTION_MODE: "bambu_native" });
+  assert.deepEqual((await route(noBridge)).choices, ["developer"]);
+  const refused = await noBridge.callTool({ name: "counterpart_print_route", arguments: { route: "cloud" } });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /BAMBU_NETWORK_BRIDGE_COMMAND/);
 });
 
 test("counterpart_print_route keeps an X2D native setup as its local network", async t => {

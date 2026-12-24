@@ -85,14 +85,14 @@ import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY
 import type { RackDryingOptions } from "./ams-3h.js";
 import { activeFeed } from "./counterpart/active-filament.js";
 import { decodeToolRack } from "./printers/tool-rack.js";
-import { AMS_3H, h3cManualFeedNote, h3cManualFeedRefusal, h3cTrayLabel, isH3cExternal, isH3cFeed, rackBits } from "./ams-rack.js";
-import { checkedH3cDock, externalSpoolIssue, h3cExternalSpool, h3cZoneReady, h3cFeed, h3cDockPrinting, is285Spool } from "./safety/h3c.js";
+import { AMS_3H, h3cManualFeedNote, h3cManualFeedRefusal, h3cRackSlot, h3cTrayLabel, isH3cExternal, isH3cFeed, rackBits } from "./ams-rack.js";
+import { checkedH3cDock, externalSpoolIssue, h3cExternalSpool, h3cZoneReady, h3cFeed, h3cFeeds, h3cDockPrinting, is285Spool } from "./safety/h3c.js";
 import { EXPECTED_SPOOLS_INPUT, readExpectedSpools } from "./safety/expected-spools.js";
 import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, matchDocks, nozzleWords, readFilamentNozzles, studioFlow, supportedNozzle, unloadedDock, type FilamentNozzle, type SlicedNozzle, type StudioFlow } from "./h3c-nozzles.js";
-import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
+import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, h3cUseAms, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF, extractBambuTemplateSettings, getCollarCharmRolePolicy, hasBambuProjectSettings, hasSlicerSettingsFile, parse3MF, withExtractedSettingsCleanup } from './3mf_parser.js';
 import type { ThreeMFAmsRequirements } from "./types.js";
-import { BambuImplementation, assertDirectPrintSupported, checkedFile, defaultResumeStateDir } from "./printers/bambu.js";
+import { BambuImplementation, assertDirectPrintSupported, checkedFile, checkRackSpools, defaultResumeStateDir, rackSpools } from "./printers/bambu.js";
 import { resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "./studio-print-options.js";
 import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
@@ -1646,9 +1646,9 @@ function stringifyBridgeJson(value: unknown): string | undefined {
   return JSON.stringify(value);
 }
 
-function nativeAmsMapping2(mapping: number[] | undefined, dualNozzle = false): string | undefined {
+function nativeAmsMapping2(mapping: number[] | undefined, dualNozzle = false, rack = false): string | undefined {
   if (!mapping || mapping.length === 0) return undefined;
-  return JSON.stringify(mapping.map((value) => bridgeAmsMapping2Entry(value, dualNozzle)));
+  return JSON.stringify(mapping.map((value) => rack && value >= 0 ? h3cRackSlot(value) : bridgeAmsMapping2Entry(value, dualNozzle)));
 }
 
 function redactPrintParams(params: Record<string, unknown>): Record<string, unknown> {
@@ -2103,13 +2103,17 @@ class BambuPrinterMCPServer {
     bambuSerial: string,
     bambuToken: string,
     printModel?: string,
-    printNozzle?: string
-  ): Promise<{ useAMS: boolean; finalAmsMapping?: number[]; finalAmsSlots?: number[] }> {
+    printNozzle?: string,
+    plateIndex = 0,
+    printNozzles?: number[],
+    printBedType?: string
+  ): Promise<{ useAMS: boolean; finalAmsMapping?: number[]; finalAmsSlots?: number[]; matchedRack?: Map<number, { filamentId: string; rgb: string }> }> {
     const parsed3MFData = await parse3MF(threeMFPath);
     let parsedAmsMapping: number[] | undefined;
-    const trayOptions = { dualNozzle: isDualNozzleModel(printModel) };
+    const requiresProjectMapping = Boolean(printModel && PROJECT_MAPPING_MODELS.has(printModel));
+    const trayOptions = { dualNozzle: isDualNozzleModel(printModel), ams3h: printModel === "h3c" };
 
-    if (parsed3MFData.slicerConfig?.ams_mapping) {
+    if (!requiresProjectMapping && parsed3MFData.slicerConfig?.ams_mapping) {
       const slots = normalizeAmsMappingObject(parsed3MFData.slicerConfig.ams_mapping as Record<string, unknown>, "ams_mapping", trayOptions);
       if (slots.length > 0) {
         parsedAmsMapping = slots;
@@ -2118,6 +2122,7 @@ class BambuPrinterMCPServer {
 
     let finalAmsMapping = parsedAmsMapping;
     let finalAmsSlots: number[] | undefined;
+    let matchedRack: Map<number, { filamentId: string; rgb: string }> | undefined;
     let useAMS = args?.use_ams !== undefined ? Boolean(args.use_ams) : (!!finalAmsMapping && finalAmsMapping.length > 0);
     const hasUserAmsMapping = hasAmsMappingInput(args?.ams_mapping);
     const hasUserAmsSlots = Array.isArray(args?.ams_slots);
@@ -2147,25 +2152,55 @@ class BambuPrinterMCPServer {
       useAMS = userSlots.length > 0;
     }
 
-    if (!hasUserAmsMapping && !hasUserAmsSlots && args?.auto_match_ams) {
-      const requirements = await analyze3MFAmsRequirements(
-        threeMFPath,
-        args?.plate_index !== undefined ? Number(args.plate_index) : 0
-      );
+    if (!hasUserAmsMapping && !hasUserAmsSlots && args?.auto_match_ams && args?.use_ams !== false) {
+      const requirements = await analyze3MFAmsRequirements(threeMFPath, plateIndex);
+      const hotends = printModel === "h3c"
+        ? await slicedRackNozzles(threeMFPath, { plateIndex, nozzleDiameters: printNozzles, bedType: printBedType }) : undefined;
       const inventory = await this.getResolvedPrinterFilamentInventory(
         host,
         bambuSerial,
         bambuToken,
         printModel,
-        printNozzle
+        printNozzle,
+        !!hotends
       );
-      const resolved = resolveAmsSlotsFromRequirements(requirements, inventory);
+      const resolved = resolveAmsSlotsFromRequirements(requirements, inventory, hotends);
       if (resolved.missing.length > 0) {
+        if (hotends) {
+          const message = `auto_match_ams could not find loaded AMS trays for: ${resolved.missing
+            .map((missing) => {
+              const position = missing.filament_position, hotend = hotends(position);
+              const sharing = resolved.missing.filter((other) => other !== missing && hotends(other.filament_position).group === hotend.group);
+              return (missing.tray_info_idx || `filament position ${position}`) +
+                ` (${nozzleWords(hotend.nozzle.diameter, hotend.nozzle.flow, hotend.nozzle.type)}${sharing.length
+                  ? `, sharing one hotend with ${sharing.map((other) => other.tray_info_idx || `filament position ${other.filament_position}`).join(" and ")}` : ""})`;
+            })
+            .join(", ")}`;
+          const byHand = [...new Set(resolved.missing.flatMap(({ slot }) =>
+            slot === undefined ? [] : [h3cManualFeedRefusal(slot)]))];
+          const blocked = inventory.trays.flatMap((tray) => {
+            const unset = !tray.loaded && tray.slot !== null && isH3cExternal(tray.slot);
+            const needs = resolved.missing.filter((missing) => unset ? hotends(missing.filament_position).nozzle.flow === "tpu285"
+              : tray.loaded && missing.tray_info_idx === tray.tray_info_idx);
+            return (needs.length ? tray.hardwareIssue : undefined)
+              ?? needs.map((missing) => unloadedDock(tray.label, tray.tool, hotends(missing.filament_position).nozzle)).find(Boolean) ?? [];
+          });
+          const reasons = [...byHand, ...blocked];
+          if (reasons.length) throw new PrinterRefusal("printer-not-ready", `${message}. ${reasons.join(" ")}`);
+          throw new Error(message);
+        }
         throw new Error(`Could not auto-match AMS slots: ${JSON.stringify(resolved.missing)}`);
       }
       finalAmsSlots = resolved.ams_slots;
       finalAmsMapping = undefined;
-      useAMS = true;
+      if (hotends) {
+        matchedRack = new Map(resolved.matches.map(match => {
+          const rgb = normalizeRgbColor(match.matched_color);
+          if (!rgb) throw new Error(`The matched ${h3cTrayLabel(match.slot)} spool has no verified colour. Check the loaded spools and choose again.`);
+          return [match.slot, { filamentId: match.tray_info_idx, rgb: rgb.toUpperCase() }];
+        }));
+      }
+      useAMS = finalAmsSlots.length > 0;
     }
 
     if (args?.use_ams === false) {
@@ -2180,7 +2215,7 @@ class BambuPrinterMCPServer {
       useAMS = false;
     }
 
-    return { useAMS, finalAmsMapping, finalAmsSlots };
+    return { useAMS, finalAmsMapping, finalAmsSlots, matchedRack };
   }
 
   private async print3mfViaBambuNetwork(
@@ -2199,7 +2234,9 @@ class BambuPrinterMCPServer {
     }
 
     const printModel = await this.resolveBambuModel(args?.bambu_model as string | undefined);
-    if (printModel === "h3c") throw new Error("H3C requires print_3mf with connection_mode lan_mqtt_ftps.");
+    if (native && printModel === "h3c") throw new Error("H3C requires print_3mf with connection_mode lan_mqtt_ftps or bambu_network.");
+    const rack = printModel === "h3c";
+    const dualNozzle = isDualNozzleModel(printModel);
     const printBedType = resolveBedType(args?.bed_type as string | undefined);
     const printNozzles = requestedPrintNozzles(args);
     const printNozzle = String(printNozzles?.[0] ?? DEFAULT_NOZZLE_DIAMETER);
@@ -2258,14 +2295,17 @@ class BambuPrinterMCPServer {
       signal
     );
     signal?.throwIfAborted();
-    const { useAMS, finalAmsMapping, finalAmsSlots } = await this.resolveAmsPrintSettings(
+    const { useAMS, finalAmsMapping, finalAmsSlots, matchedRack } = await this.resolveAmsPrintSettings(
       threeMFPath,
       args,
       host,
       bambuSerial,
       bambuToken,
       printModel,
-      printNozzle
+      printNozzle,
+      plateIndex,
+      printNozzles,
+      printBedType
     );
     if (native && args.use_ams !== false && !useAMS) {
       throw new Error("Native printing requires ams_mapping, ams_slots, auto_match_ams, or explicit use_ams: false for an external spool.");
@@ -2287,9 +2327,18 @@ class BambuPrinterMCPServer {
         mapping = Array(inspection.materials.length).fill(-1);
         inspection.usedFilamentPositions.forEach((position, index) => { mapping![position] = finalAmsSlots[index]; });
       }
-      if (!useAMS) {
+      if (rack) {
+        if (!mapping) throw new Error("H3C requires AMS-3H slots 28–36, or 247–255 for a dock external spool, in ams_slots or ams_mapping, or auto_match_ams: true.");
+        for (const position of inspection.usedFilamentPositions) {
+          if (mapping[position] === undefined || mapping[position] < 0) {
+            throw new Error(`Missing physical filament mapping for project filament ${position}.`);
+          }
+          if (args?.use_ams === false && !isH3cExternal(mapping[position])) {
+            throw new Error("This H3C plate maps an AMS-3H tray, so it can't be sent with use_ams: false. Leave use_ams out, or map only external spools (247–255).");
+          }
+        }
+      } else if (!useAMS) {
         mapping ??= Array(inspection.materials.length).fill(-1);
-        const dualNozzle = isDualNozzleModel(printModel);
         for (const position of inspection.usedFilamentPositions) {
           if (mapping[position] === undefined || mapping[position] < 0) {
             mapping[position] = externalTrayForNozzle(inspection.filamentNozzleIndices?.[position], dualNozzle);
@@ -2299,14 +2348,16 @@ class BambuPrinterMCPServer {
           }
         }
       }
-      const requirements = { ...inspection, amsMapping: mapping, useAMS, expectedSpools: readExpectedSpools(args.expected_spools) };
+      const requirements = { ...inspection, amsMapping: mapping, useAMS: rack || useAMS, expectedSpools: readExpectedSpools(args.expected_spools), ...(matchedRack ? { autoMatched: true } : {}) };
       const initialStatus = await this.bambu.getSafetyStatus(devIp, devId, mqttToken);
       validatePrinterState(initialStatus, requirements);
-      const preflight = await this.bambu.confirmPrintPreflight(devId, initialStatus, inspection);
+      if (matchedRack) checkRackSpools(rackSpools(initialStatus.raw, requirements), matchedRack);
+      const preflight = await this.bambu.confirmPrintPreflight(devId, initialStatus, inspection, requirements);
       const confirmedStatus = await this.bambu.getSafetyStatus(devIp, devId, mqttToken);
       validatePrinterState(confirmedStatus, requirements);
       this.bambu.assertPrintPreflight(confirmedStatus, preflight);
-      const amsMapping = stringifyBridgeJson(mapping?.map(value => bridgeAmsMappingValue(value, isDualNozzleModel(printModel))));
+      const wireUseAMS = rack ? h3cUseAms(mapping!, confirmedStatus.raw) : useAMS;
+      const amsMapping = stringifyBridgeJson(mapping?.map(value => bridgeAmsMappingValue(value, dualNozzle || rack)));
       const remoteFileName = uniquePrintName(threeMFPath);
       const checkedName = remoteFileName.replace(/(?:\.gcode)?\.3mf$/i, "");
       if (cloudFallbackMethod && externalStorageState(confirmedStatus.raw) !== "normal") {
@@ -2333,12 +2384,12 @@ class BambuPrinterMCPServer {
         ftp_file_md5: String(args?.ftp_file_md5 || ""),
         nozzle_mapping: stringifyBridgeJson(args?.nozzle_mapping) || "",
         ams_mapping: amsMapping || "",
-        ams_mapping2: nativeAmsMapping2(mapping, isDualNozzleModel(printModel)) || "",
+        ams_mapping2: nativeAmsMapping2(mapping, dualNozzle, rack) || "",
         // Bambu Studio and FULU's slicer send this with every job (get_ams_mapping_result).
         ams_mapping_info: mapping && inspection.projectFilaments?.length
           ? JSON.stringify(studioAmsMappingInfo(inspection.projectFilaments, mapping, tray => trayColour(confirmedStatus.raw, tray)))
           : "",
-        nozzles_info: stringifyBridgeJson(args?.nozzles_info) || "",
+        nozzles_info: stringifyBridgeJson(args?.nozzles_info) || (rack ? "[]" : ""),
         connection_type: connectionType,
         comments: String(args?.comments || ""),
         origin_profile_id: args?.origin_profile_id !== undefined ? Number(args.origin_profile_id) : 0,
@@ -2357,7 +2408,7 @@ class BambuPrinterMCPServer {
         task_vibration_cali: studio.task_vibration_cali,
         task_layer_inspect: studio.task_layer_inspect,
         task_record_timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : false,
-        task_use_ams: useAMS,
+        task_use_ams: wireUseAMS,
         task_bed_type: printBedType,
         extra_options: stringifyBridgeJson(args?.extra_options) || "",
         auto_bed_leveling: studio.auto_bed_leveling,
@@ -2365,7 +2416,7 @@ class BambuPrinterMCPServer {
         auto_offset_cali: studio.auto_offset_cali,
         extruder_cali_manual_mode: studio.extruder_cali_manual_mode,
         task_ext_change_assist: args?.external_change_assist !== undefined ? Boolean(args.external_change_assist) : false,
-        try_emmc_print: args?.try_emmc_print !== undefined ? Boolean(args.try_emmc_print) : false,
+        try_emmc_print: args?.try_emmc_print !== undefined ? Boolean(args.try_emmc_print) : (rack && externalStorageState(confirmedStatus.raw) !== "normal" && internalPrintingSupported(confirmedStatus.raw)),
       };
 
       assertActive();
@@ -2409,6 +2460,7 @@ class BambuPrinterMCPServer {
         this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false);
         return { ...nativeResult, autoSliced, projectName, plateIndex, useAMS, amsMapping: mapping };
       }
+      let manualFeedSlots: number[] = [];
       const bridgeOptions: BambuNetworkBridgeOptions = {
         ...this.bridgeOptionsFromArgs(args, "print_3mf_bambu_network"),
         beforeDispatch: async method => {
@@ -2417,6 +2469,7 @@ class BambuPrinterMCPServer {
           const dispatchStatus = await this.bambu.getSafetyStatus(devIp, devId, password || bambuToken);
           validatePrinterState(dispatchStatus, requirements);
           this.bambu.assertPrintPreflight(dispatchStatus, preflight);
+          if (rack) manualFeedSlots = [...h3cFeeds(dispatchStatus.raw, requirements)].flatMap(([index, feed]) => feed.handFeed ? [index] : []);
         },
         assertDispatchAllowed: method => { if (method === bridgeMethod || method === cloudFallbackMethod) { signal?.throwIfAborted(); assertActive(); this.bambu.recordFlightDispatch(devIp,devId,remoteFileName,requirements,resumeFile); markPrintCommandSent(); } },
         onDispatched: method => { if (method === bridgeMethod || method === cloudFallbackMethod) retainForDispatchedUpload(); },
@@ -2462,7 +2515,9 @@ class BambuPrinterMCPServer {
 
       return {
         status: "success",
-        message: `FULU BambuNetwork ${bridgeMethod.replace(/^net\./, "")} command for ${threeMfFilename} sent successfully.${firstAttempt}`,
+        message: `FULU BambuNetwork ${bridgeMethod.replace(/^net\./, "")} command for ${threeMfFilename} sent successfully.${firstAttempt}` +
+          manualFeedSlots.map(index => ` ${h3cManualFeedNote(index)}`).join(""),
+        ...(manualFeedSlots.length ? { manualFeedSlots } : {}),
         bridgeMethod,
         bridgeResult,
         clientJobId,
@@ -2471,7 +2526,7 @@ class BambuPrinterMCPServer {
         plateIndex,
         bridgePlateIndex: plateIndex + 1,
         printerJobName: checkedName,
-        useAMS,
+        useAMS: wireUseAMS,
         amsMapping: mapping,
         params: redactPrintParams(params),
       };
@@ -5795,8 +5850,8 @@ class BambuPrinterMCPServer {
             const requestedModel = printModel;
             const expectedSpools = readExpectedSpools(args.expected_spools);
             const connectionMode = resolveConnection(args, requestedModel).mode;
-            if (printModel === "h3c" && connectionMode !== "lan_mqtt_ftps")
-              throw new Error("H3C requires print_3mf with connection_mode lan_mqtt_ftps.");
+            if (printModel === "h3c" && connectionMode !== "lan_mqtt_ftps" && connectionMode !== "bambu_network")
+              throw new Error("H3C requires print_3mf with connection_mode lan_mqtt_ftps or bambu_network.");
             // X2D firmware accepts the Bambu Studio :6000/eMMC route but
             // rejects the legacy direct FTPS STOR operation with 553. Keep
             // an explicit old-mode request from re-entering that known-bad
@@ -6332,13 +6387,14 @@ class BambuPrinterMCPServer {
             const bridgeConfigured = Boolean(this.bambuNetwork.resolveBridgeCommand());
             const routeModel = this.displayModel(args, bambuSerial, configuredModel);
             const normalizedRouteModel = normalizeModel(routeModel);
-            const directOnly = normalizedRouteModel === "h3c";
             // The printer's own local route (X2D native by default, or a configured native/Bambu Connect mode),
             // resolved from the start-up configuration so it survives choosing another route.
-            const ownLocal = ownLocalOf({ mode: CONFIGURED_CONNECTION.mode || (normalizedRouteModel === "x2d" ? "bambu_native" : ""), type: "lan" });
+            // H3C uses bambu_network (or direct lan_mqtt_ftps), never connection_mode=bambu_native/bambu_connect.
+            const ownLocal = normalizedRouteModel === "h3c"
+              ? null
+              : ownLocalOf({ mode: CONFIGURED_CONNECTION.mode || (normalizedRouteModel === "x2d" ? "bambu_native" : ""), type: "lan" });
             if (args?.route !== undefined) {
               if (!PRINT_ROUTES.includes(args.route as PrintRoute)) throw new Error('route must be "lan", "cloud" or "developer".');
-              if (directOnly && args.route !== "developer") throw new Error("H3C printing requires the developer route (lan_mqtt_ftps).");
               const next = connectionForRoute(args.route as PrintRoute, resolveConnection({}, routeModel), bridgeConfigured, ownLocal);
               // dotenv loaded .env from the working directory at start; a client's own env block has no file to update.
               const file = path.resolve(process.cwd(), ".env");
@@ -6353,10 +6409,7 @@ class BambuPrinterMCPServer {
               DEFAULT_BAMBU_CONNECTION_TYPE = next.type;
             }
             const connection = resolveConnection({}, routeModel);
-            const options = routeOptions(connection, bridgeConfigured, ownLocal).map(option =>
-              directOnly && option.id !== "developer"
-                ? { ...option, available: false, reason: "H3C printing requires the developer route (lan_mqtt_ftps)." }
-                : option);
+            const options = routeOptions(connection, bridgeConfigured, ownLocal);
             result = { route: routeOf(connection), mode: connection.mode, type: connection.type,
               choices: options.filter(option => option.available).map(option => option.id), options, savedTo };
             break;

@@ -887,7 +887,7 @@ function h3cPrintStorage(raw: Record<string, any>): "usb" | "internal" | "unrepo
 
 // The plate can deliberately use a substitute for its project filament. Bind the
 // actual selected trays by value before any confirmation or upload can yield.
-function rackSpools(raw: Record<string, any>, job: PrinterStateRequirements) {
+export function rackSpools(raw: Record<string, any>, job: PrinterStateRequirements) {
   const spools = new Map<number, { filamentId: string; rgb?: string }>();
   for (const [index, { tray }] of h3cFeeds(raw, job)) {
     const rgb = typeof tray.tray_color === "string"
@@ -898,7 +898,7 @@ function rackSpools(raw: Record<string, any>, job: PrinterStateRequirements) {
   return spools;
 }
 
-function checkRackSpools(fresh: ReturnType<typeof rackSpools>, expected: ReturnType<typeof rackSpools>) {
+export function checkRackSpools(fresh: ReturnType<typeof rackSpools>, expected: ReturnType<typeof rackSpools>) {
   for (const [index, spool] of expected) {
     const actual = fresh.get(index);
     if (!actual || actual.filamentId !== spool.filamentId || (spool.rgb !== undefined && actual.rgb !== spool.rgb)) {

@@ -1,4 +1,4 @@
-import { isH3cExternal, isH3cFeed } from "./ams-rack.js";
+import { AMS_3H, h3cDock, isH3cExternal, isH3cFeed, isH3cTray } from "./ams-rack.js";
 export function describeAmsTrayRange(options = {}) {
     if (options.ams3h)
         return "28–36 (H3C AMS-3H), 247–255 (dock external spool: 256 minus its dock number) or -1 (unused)";
@@ -102,6 +102,10 @@ export function trayColour(rawStatus, tray) {
     if (isH3cExternal(tray)) {
         const slots = Array.isArray(rawStatus?.vir_slot) ? rawStatus.vir_slot : [];
         colour = slots.find(slot => Number(slot?.id) === tray)?.tray_color ?? (tray === 254 ? rawStatus?.vt_tray?.tray_color : undefined);
+    }
+    else if (isH3cTray(tray)) {
+        const unit = units.find(candidate => Number(candidate?.id) === AMS_3H);
+        colour = (Array.isArray(unit?.tray) ? unit.tray : []).find((slot) => Number(slot?.id) === h3cDock(tray))?.tray_color;
     }
     else if (tray >= 128) {
         colour = units.find(unit => Number(unit?.id) === tray)?.tray?.[0]?.tray_color;

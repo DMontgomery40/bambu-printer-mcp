@@ -1,4 +1,4 @@
-import { isH3cExternal, isH3cFeed } from "./ams-rack.js";
+import { AMS_3H, h3cDock, isH3cExternal, isH3cFeed, isH3cTray } from "./ams-rack.js";
 
 /** Tray-value options. `dualNozzle` admits 255, the right/main nozzle external spool that
  * dual-nozzle printers report beside the left/deputy external spool 254 (Bambu Studio
@@ -112,6 +112,9 @@ export function trayColour(rawStatus: any, tray: number): string | undefined {
   if (isH3cExternal(tray)) {
     const slots: any[] = Array.isArray(rawStatus?.vir_slot) ? rawStatus.vir_slot : [];
     colour = slots.find(slot => Number(slot?.id) === tray)?.tray_color ?? (tray === 254 ? rawStatus?.vt_tray?.tray_color : undefined);
+  } else if (isH3cTray(tray)) {
+    const unit = units.find(candidate => Number(candidate?.id) === AMS_3H);
+    colour = (Array.isArray(unit?.tray) ? unit.tray : []).find((slot: any) => Number(slot?.id) === h3cDock(tray))?.tray_color;
   } else if (tray >= 128) {
     colour = units.find(unit => Number(unit?.id) === tray)?.tray?.[0]?.tray_color;
   } else if (tray >= 0) {
