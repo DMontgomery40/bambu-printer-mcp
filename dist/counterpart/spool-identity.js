@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { h3cTrayIndex, h3cTrayLabel } from "../ams-rack.js";
 import { manualSpoolName } from "./manual-spool.js";
-import { hasSpoolTag, trayIdNumber, trayPresent, trayReading } from "./tray-presence.js";
+import { hasSpoolTag, reportedAt, trayPresent, trayReading } from "./tray-presence.js";
 export const NO_COLOUR_NAMES = { spool: () => undefined, colour: () => undefined };
 const hex = (s) => s.replace(/^#/, "").toUpperCase();
 const clean = (s, max) => typeof s === "string" && s.trim().length <= max &&
@@ -77,6 +77,8 @@ export function spoolName(product, colourName) {
 }
 /** A tray being read can still carry every detail of the old spool, including its profile. */
 export function inventorySpool(tray, { ams, unit, local, external }) {
+    if (!external && !reportedAt(reportedAt(ams?.ams, unit)?.tray, local))
+        return;
     if (external || !trayReading(ams, unit, local, hasSpoolTag(tray)))
         return tray;
     return undefined;
@@ -84,17 +86,14 @@ export function inventorySpool(tray, { ams, unit, local, external }) {
 /** Report only the identity associated with this physical spool. Never resolve a manual spool by colour. */
 export function spoolIdentity(tray, observation, names) {
     const { serial, ams, unit, local, slot, external } = observation;
+    // Looking up a changed spool can forget a manual name. Only an unambiguous report can do that.
+    if (!external && !reportedAt(reportedAt(ams?.ams, unit)?.tray, local))
+        return;
     const present = external ? undefined : trayPresent(ams, unit, local);
     const reading = !external && trayReading(ams, unit, local, hasSpoolTag(tray));
     const manual = manualSpoolName(serial, slot, tray, reading ? false : present);
     if (!tray || present === false || reading || !clean(tray.tray_type, 64))
         return;
-    if (!external) {
-        const matches = Array.isArray(ams?.ams) ? ams.ams.filter((a) => trayIdNumber(a?.id) === unit) : [];
-        if (matches.length !== 1 || !Array.isArray(matches[0].tray) ||
-            matches[0].tray.filter((t) => trayIdNumber(t?.id) === local).length !== 1)
-            return;
-    }
     if (!hasSpoolTag(tray))
         return manual ? { name: manual, nameSource: "manual" } : undefined;
     const id = clean(tray.tray_info_idx, 64), rgba = clean(tray.tray_color, 9);

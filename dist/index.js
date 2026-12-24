@@ -42,7 +42,7 @@ import { FUSION_EXPORT_OUTPUT_SCHEMA, FUSION_MCP_DEFAULT_ARGS, FUSION_MCP_PIN, F
 import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY, FUSION_SETUP_OUTPUT_SCHEMA, FusionAddinSetup, defaultSetupSystem, parseAddonHandshake } from "./design-app-setup.js";
 import { activeFeed } from "./counterpart/active-filament.js";
 import { decodeToolRack } from "./printers/tool-rack.js";
-import { AMS_3H, h3cManualFeedNote, h3cManualFeedRefusal, h3cTrayIndex, h3cTrayLabel, isH3cExternal, isH3cFeed, rackBits } from "./ams-rack.js";
+import { AMS_3H, h3cManualFeedNote, h3cManualFeedRefusal, h3cTrayLabel, isH3cExternal, isH3cFeed, rackBits } from "./ams-rack.js";
 import { checkedH3cDock, externalSpoolIssue, h3cExternalSpool, h3cZoneReady, h3cFeed, h3cDockPrinting, is285Spool } from "./safety/h3c.js";
 import { EXPECTED_SPOOLS_INPUT, readExpectedSpools } from "./safety/expected-spools.js";
 import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, matchDocks, nozzleWords, readFilamentNozzles, studioFlow, supportedNozzle, unloadedDock } from "./h3c-nozzles.js";
@@ -66,7 +66,7 @@ import { isConfiguredDefaultHost, resolveBambuHostCredentials } from "./host-cre
 import { bambuPrinterInfo, bambuSliceCapabilities } from "./counterpart/info.js";
 import { DISCOVER_OUTPUT_SCHEMA, discoverBambu } from "./counterpart/discovery.js";
 import { SETUP_FIELDS_OUTPUT_SCHEMA, bambuSetupFields, slicerSetup } from "./counterpart/setup.js";
-import { reportedAt, trayIdNumber, trayPresent } from "./counterpart/tray-presence.js";
+import { amsTrayRows, reportedAt, trayIdNumber, trayPresent } from "./counterpart/tray-presence.js";
 import { inspectSlicedPlate, readSlicedProject, slicedNozzle } from "./counterpart/sliced-plate.js";
 import { PROPOSE_FILAMENTS_INPUT_PROPERTIES, PROPOSE_FILAMENTS_OUTPUT_SCHEMA, bambuTrayLabel, loadColourNames, proposeFilaments } from "./counterpart/filaments.js";
 import { inventorySpool, spoolIdentity } from "./counterpart/spool-identity.js";
@@ -840,24 +840,9 @@ function normalizePrinterFilamentInventory(status, profiles, bambuModel, nozzleD
     const active = activeFeed({ ...(status?.raw ?? status), ams: rawAms }, status?.model ?? bambuModel);
     const trayNow = active?.slot ?? null;
     const trays = [];
-    const amsArray = Array.isArray(rawAms?.ams) ? rawAms.ams : [];
-    for (const amsUnit of amsArray) {
-        const amsId = trayIdNumber(amsUnit?.id);
-        if (amsId === undefined || !Array.isArray(amsUnit?.tray))
-            continue;
-        for (const tray of amsUnit.tray) {
-            const trayId = trayIdNumber(tray?.id);
-            if (trayId === undefined)
-                continue;
-            // AMS HT has one tray. Both automatic resolution and manual selection use its unit ID.
-            const slot = rack ? h3cTrayIndex(amsId, trayId)
-                : amsId >= 128 && amsId < 254 && trayId === 0 ? amsId
-                    : amsId <= 3 && trayId <= 3 ? amsId * 4 + trayId : undefined;
-            if (slot === undefined)
-                continue;
-            const state = present !== undefined && !(present & (1n << BigInt(slot))) ? 0 : parseIntegerOrNull(tray?.state) ?? 0;
-            trays.push(trayEntry(profiles, tray, { amsId, trayId, slot, state, serial, ams: rawAms, present: trayPresent(rawAms, amsId, trayId) }, profileModel, nozzleDiameter));
-        }
+    for (const { amsId, trayId, slot, tray, present: sensed } of amsTrayRows(rawAms, rack)) {
+        const state = present !== undefined && !(present & (1n << BigInt(slot))) ? 0 : parseIntegerOrNull(tray?.state) ?? 0;
+        trays.push(trayEntry(profiles, tray, { amsId, trayId, slot, state, serial, ams: rawAms, present: sensed }, profileModel, nozzleDiameter));
     }
     const loadedTrays = trays.filter((tray) => tray.loaded);
     // An H3C tool can belong to a dock's external feeder instead of its AMS slot.

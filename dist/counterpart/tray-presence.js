@@ -1,3 +1,4 @@
+import { h3cTrayIndex } from "../ams-rack.js";
 /** Array position is not a printer address. Ignore placeholders with no canonical unit and tray IDs. */
 export function trayIdNumber(id) {
     return (typeof id === "string" || typeof id === "number") && /^(?:0|[1-9]\d{0,2})$/.test(String(id)) ? Number(id) : undefined;
@@ -8,6 +9,36 @@ export function reportedAt(items, id) {
         return;
     const found = items.filter(item => trayIdNumber(item?.id) === id);
     return found.length === 1 ? found[0] : undefined;
+}
+/** A single-slot HT uses its unit ID as the global slot. A second local tray is never an alias. */
+export function amsTraySlot(unit, local, rack) {
+    if (rack)
+        return h3cTrayIndex(unit, local);
+    if (unit >= 128 && unit < 254 && local === 0)
+        return unit;
+    if (unit <= 3 && local <= 3)
+        return unit * 4 + local;
+    return undefined;
+}
+/** Report each physical address once. Conflicting rows have a location but no trustworthy contents. */
+export function* amsTrayRows(ams, rack) {
+    const seen = new Set();
+    for (const unit of Array.isArray(ams?.ams) ? ams.ams : []) {
+        const amsId = trayIdNumber(unit?.id);
+        if (amsId === undefined || !Array.isArray(unit?.tray))
+            continue;
+        for (const row of unit.tray) {
+            const trayId = trayIdNumber(row?.id);
+            if (trayId === undefined)
+                continue;
+            const slot = amsTraySlot(amsId, trayId, rack);
+            if (slot === undefined || seen.has(slot))
+                continue;
+            seen.add(slot);
+            const tray = reportedAt(reportedAt(ams.ams, amsId)?.tray, trayId);
+            yield { amsId, trayId, slot, tray, present: trayPresent(ams, amsId, trayId) };
+        }
+    }
 }
 /** A printer mask is either an integer or hex text, including the high AMS-3H bits. */
 function presenceMask(value) {
