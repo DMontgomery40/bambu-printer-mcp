@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.129] – 2026-12-24
+
+- Gate design and slicing guidance strictly by printer hardware profile (`PrinterGuidanceContext`, `fdmCoreForPrinter`, `fdmMulticolorForPrinter`, `fdmFlexuresForPrinter`, `slicingGuidance`, `designPromptText`) so each Bambu Lab family (H3C 9-dock AMS-3H toolchanger with soft-TPU bypass dock rules, external TPU285 2.85 mm, and PLA Palette CMYKW optical color mixing; dual-nozzle H2D/H2D Pro/H2C/X2D; enclosed single-nozzle X1C/X1E/P1S/P2S/H2S/X1; open-frame A1/A1 mini/P1P; and neutral unconfigured fallback) receives only matching engineering and slicing guidance without cross-model leakage.
+- Add MCP elicitation (`elicitInput`) to `design_guidance` for 0 / 1 / >1 printers: auto-select a single configured printer or single `available_printers` entry with zero elicitation, elicit Bambu model selection when 0 printers are configured, elicit from connected printers when >1 printers are provided via `available_printers` or `PRINTERS`/`BAMBU_PRINTERS`, cache accepted choices per session, fall back gracefully to neutral guidance when elicitation is unsupported or declined, and return resolved `printer_profile` metadata alongside `{ name, title, text }`.
+- Add verified Bambu Lab Technical Data Sheet elastomer and TPU guidance to `fdm_flexures` (TPU 85A, TPU 90A at 1.24 g/cm³, TPU 95A HF, and Shore 68D TPU for AMS densities, tensile and impact properties, multi-shore polyurethane thermal fusion vs. mechanical interlocks against rigid polymers, overhang/bridging rules, and drying).
+- Update `fdm_design` (`FDM_CORE`) and `fdm_multicolor` to direct designs to select the right filament from either `printer.loaded` or the Filament Library (`sparesOnHand`) and note which spare spool to load when it is not currently loaded.
+- Expand `src/cad/purpose.py` density resolution to recognize exact TPU Shore grades (`TPU 75A`, `TPU 85A`, `TPU 90A`, `TPU 95A` / `TPU 95A HF`, `TPU for AMS` / `TPU 68D`) across whitespace and hyphen spellings while preserving `material_declared`.
+- Validation uses offline unit and stdio MCP regressions covering `cad-purpose`, `cad-examples`, `design-guidance` (all printer profiles and 0/1/>1 elicitation paths), `version-release`, and `mcpb-packaging`; no physical print was run.
+
 ## [1.1.128] – 2026-12-24
 
 - Add `counterpart_filament_presets` to list installed Bambu Studio and OrcaSlicer system and user filament presets with flattened, editable temperature, flow, volumetric speed, cooling, retraction, drying, and opacity defaults, and advertise `capabilities.filamentPresets` and `capabilities.customFilaments` in `counterpart_printer_info`.

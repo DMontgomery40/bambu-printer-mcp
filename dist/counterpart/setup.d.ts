@@ -123,7 +123,7 @@ export declare const SETUP_FIELDS_OUTPUT_SCHEMA: {
                 properties: {
                     kind: {
                         type: string;
-                        enum: ("bambu" | "octoprint" | "klipper" | "prusa" | "duet" | "repetier" | "creality")[];
+                        enum: ("prusa" | "bambu" | "klipper" | "octoprint" | "duet" | "repetier" | "creality")[];
                     };
                     label: {
                         type: string;
