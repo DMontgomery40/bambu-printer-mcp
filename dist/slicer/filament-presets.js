@@ -867,7 +867,8 @@ function matchTokens(text) {
         .trim()
         .replace(/\bCARBON FIB(?:ER|RE)\b/g, "CF")
         .replace(/\bGLASS FIB(?:ER|RE)\b/g, "GF")
-        .replace(/\bHIGH FLOW\b/g, "HF");
+        .replace(/\bHIGH FLOW\b/g, "HF")
+        .replace(/\bTPU\s+(?:FOR\s+)?AMS\b/g, "TPU 68D");
     return normalized ? normalized.split(" ") : [];
 }
 const KNOWN_POLYMER_TOKEN = /^(?:PPA|PPS|PETG|PLA|ABS|ASA|TPU|PVA|BVOH|HIPS|PP|POM|PET|PA(?:6|12|HT)?|PC|NYLON)$/;
@@ -891,12 +892,18 @@ export function matchFilamentPreset(presets, match) {
     const family = presetPolymerFamily(matchedMaterial);
     const variants = new Set(tokens.filter(t => t !== polymer));
     const hardness = tokens.find(t => /^\d{2,3}[AD]$/.test(t));
-    if (match.opacity === "translucent" || match.opacity === "clear")
+    if (match.opacity === "translucent" ||
+        match.opacity === "clear" ||
+        (match.opacity !== "opaque" && (variants.has("CLEAR") || variants.has("TRANSPARENT")))) {
         variants.add("TRANSLUCENT");
+    }
     let best;
     let score = -Infinity;
     for (const preset of presets) {
         const tags = matchTokens([preset.material, preset.displayName, preset.id.split("@")[0]].join(" "));
+        if ((preset.defaultOpacity === "translucent" || preset.defaultOpacity === "clear") && !tags.includes("TRANSLUCENT")) {
+            tags.push("TRANSLUCENT");
+        }
         const fibre = tags.find(t => t === "CF" || t === "GF");
         const presetMatTokens = matchTokens(preset.material);
         const presetPolymer = presetMatTokens.find(t => t !== "CF" && t !== "GF") ?? preset.material;
