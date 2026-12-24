@@ -17,9 +17,13 @@ def _tri_dist_sq(triangles, points):
     ab = triangles[:, 1] - a
     ac = triangles[:, 2] - a
     ap = points - a
-    # A zero-area triangle is the union of its three segments. A repeated
-    # vertex makes one or more of the usual Voronoi tests ambiguous.
-    flat = ~np.any(np.cross(ab, ac), axis=1)
+    # A degenerate or near-collinear triangle is the union of its three segments.
+    # Use a relative squared-area threshold so rotated collinear faces do not
+    # suffer catastrophic cancellation in the Voronoi cross-terms below.
+    cross = np.cross(ab, ac)
+    flat = np.einsum('ij,ij->i', cross, cross) <= 1e-24 * np.maximum(
+        np.einsum('ij,ij->i', ab, ab), np.einsum('ij,ij->i', ac, ac)
+    ) ** 2
     if flat.any():
         out = np.full(len(points), np.inf)
         t, q = triangles[flat], points[flat]
@@ -216,15 +220,15 @@ class _Proximity:
         points = np.asarray(points, float).reshape(-1, 3)
         if not len(self.tri):
             return np.ones(len(points), bool)
-        far = self.vertices.query(points)[0] > tolerance
+        far = ~(self.vertices.query(points)[0] <= tolerance)
         ids = np.flatnonzero(far)
         for start in range(0, len(ids), 256):
             some = ids[start:start + 256]
             upper = self._bounds(points[some])
-            need = upper > tolerance
+            need = ~(upper <= tolerance)
             far[some] = False
             if need.any():
-                far[some[need]] = self._refine(points[some[need]], upper[need]) > tolerance
+                far[some[need]] = ~(self._refine(points[some[need]], upper[need]) <= tolerance)
         return far
 
 

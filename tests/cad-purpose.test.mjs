@@ -61,6 +61,16 @@ from geometry import _tri_dist_sq, fast_closest_distance, fast_max_distance
 a, b, c = [0,0,0], [1,0,0], [2,0,0]
 dist = _tri_dist_sq([[a,a,b],[a,b,c],[a,a,a]], [[0.5,0.1,0]] * 3)
 np.testing.assert_allclose(dist, [0.01, 0.01, 0.26], atol=1e-15)
+rng_rot = np.random.default_rng(917)
+base_tri = np.array([[0., 0., 0.], [10., 0., 0.], [20., 0., 0.]])
+base_pt = np.array([10., 0.1, 0.])
+rot_tris, rot_pts = [], []
+for _ in range(200):
+    q, _ = np.linalg.qr(rng_rot.normal(size=(3, 3)))
+    shift = rng_rot.uniform(-50., 50., 3)
+    rot_tris.append(base_tri @ q.T + shift)
+    rot_pts.append(base_pt @ q.T + shift)
+np.testing.assert_allclose(_tri_dist_sq(rot_tris, rot_pts), 0.01, rtol=0, atol=1e-12)
 cube = trimesh.creation.box([2,2,2])
 assert fast_closest_distance(cube, [[0,0,0]])[0] == 1.
 cube.apply_translation([5,0,0])
