@@ -4,6 +4,7 @@ import { amsTraySlot, reportedAt, trayIdNumber } from "./tray-presence.js";
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
 import { normalizeFilamentColour } from "../slicer/filament-presets.js";
 import { splitSpools, type IncompleteSpool } from "./unavailable-spools.js";
+import { materialKey } from "./spool-identity.js";
 import type { ChosenSpool, FilamentProposal, PaintedFilament, ProposalFilament, ProposalTray } from "./filaments.js";
 
 type Request = { preferredMaterial?: string; material?: string; feed?: "ams" | "external"; slot?: number };
@@ -92,11 +93,11 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
   const {preferredMaterial, material: required, slot, feed} = readSingleSpoolRequest(input);
   const {trays, unavailable} = splitSpools(input.fixedFeeds ? [] : input.trays, t => t.sliceable && !!t.profile, input.fixedFeeds ? [] : input.incomplete);
   const chosen = input.chosen?.[0];
-  const eligible = (tray: ProposalTray) => (!feed || feed === tray.feed) && (!required || material(tray.material) === material(required));
+  const eligible = (tray: ProposalTray) => (!feed || feed === tray.feed) && (!required || materialKey(tray.material) === materialKey(required));
   const available = trays.filter(eligible);
   // Nothing but a person loads a spool with a manualFeedNote, so only a person picks one, as in Bambu Studio's send dialog.
   const ready = available.filter(t => !t.manualFeedNote);
-  const preferred = preferredMaterial ? ready.filter(t => material(t.material) === material(preferredMaterial)) : [];
+  const preferred = preferredMaterial ? ready.filter(t => materialKey(t.material) === materialKey(preferredMaterial)) : [];
   const pool = preferred.length ? preferred : ready;
   const current = pool.find(t => t.slot === input.currentSlot);
   const proposed = current ?? pool[0];
@@ -112,7 +113,7 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
     const actual = fixed?.material?.trim();
     if (required && !actual)
       return stop("material-unverified", "The printer cannot verify the requested material. Check the loaded spool.");
-    if (required && actual && material(required) !== material(actual))
+    if (required && actual && materialKey(required) !== materialKey(actual))
       return stop("material-not-loaded", `The printer reports ${actual}. Check the loaded spool before choosing ${required}.`);
     if (actual && fixed?.profile) return {...base, problems:[], single: {
       reason:"current", note:`The printer reports ${actual}.`, needsChoice:false, selection:{material:actual}, profile:fixed.profile,
@@ -142,7 +143,7 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
     return stop("manual-feed", `${available.map(t => t.manualFeedNote).join(" ")} Load it first, or choose it to print anyway.`);
   if (!selected && !input.trays.some(eligible)) {
     const sameFeed = input.incomplete?.filter(t => !feed || feed === t.feed);
-    const partial = sameFeed?.find(t => !required || material(t.material) === material(required))
+    const partial = sameFeed?.find(t => !required || materialKey(t.material) === materialKey(required))
       ?? sameFeed?.find(t => !t.material);
     const row = partial && unavailable.find(t => t.slot === partial.slot);
     if (row) return stop("spool-unidentified", `${row.label} · ${row.reason}`);

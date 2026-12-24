@@ -437,4 +437,24 @@ test('a standard 1.75 mm H3C hotend prints 1.75 mm TPU from its dock external sp
   bad.raw.vir_slot = externalSpools({249: TPU75A});
   Object.assign(bad.raw.device.nozzle.info[6], {stat: 161, snow: (249 << 8) | 0, fila_id: 'GFU06'});
   assert.throws(() => validatePrinterState(bad, tpu175), /7-Ext is set to 2\.85 mm TPU \(GFU06\), which prints only from a TPU285 hotend/);
+
+  // Two distinct hotend groups cannot use both the AMS-3H tray and the external spool of the same physical dock.
+  const dualFeedSameDock = nineDocks();
+  dualFeedSameDock.raw.ams_status = 0;
+  Object.assign(dualFeedSameDock.raw.ams, {tray_reading_bits: '0', tray_read_done_bits: dualFeedSameDock.raw.ams.tray_exist_bits});
+  Object.assign(dualFeedSameDock.raw.ams.ams[0].tray[6], {print_status: 0, tray_info_idx: 'GFA00', tray_type: 'PLA', tray_diameter: '1.75'});
+  dualFeedSameDock.raw.vir_slot = externalSpools({249: TPU90A});
+  Object.assign(dualFeedSameDock.raw.device.nozzle.info[6], {base_type: 0, stat: 1, snow: (249 << 8) | 0xff, fila_id: ''});
+  assert.throws(() => validatePrinterState(dualFeedSameDock, {
+    ...tpu175,
+    amsMapping: [34, 249],
+    materials: ['PLA', 'TPU'],
+    filamentTypes: ['PLA', 'TPU'],
+    usedFilamentPositions: [0, 1],
+    filamentNozzles: [{diameter: 0.4, flow: 'standard'}, {diameter: 0.4, flow: 'standard'}],
+    filamentNozzleIndices: [0, 0],
+    filamentNozzleGroups: [0, 1],
+    rackAutoFeedPositions: [0, 1],
+    projectFilaments: [{type: 'PLA', filamentId: 'GFA00', colour: '#FFFFFF'}, {type: 'TPU', filamentId: 'GFU03', colour: '#56B7E6'}],
+  }), /one distinct AMS-3H tray or external spool on its own dock/);
 });

@@ -823,6 +823,8 @@ test("an H3C 1.75 mm standard dock exposes its externally loaded TPU 90A (7-Ext 
   const ext7 = ({loaded = true, spool = TPU90A} = {}) => status => {
     fitTpu285(status, 7, {spool: {}});
     status.raw.ams.tray_exist_bits = "13f0000000";
+    status.raw.ams.ams[0].tray[5] = {id: "5", state: 11, print_status: 0, tray_info_idx: "GFU02", tray_type: "TPU-AMS", tray_sub_brands: "TPU for AMS", tray_color: "939393FF", tray_diameter: "1.75"};
+    status.raw.device.nozzle.info[5].fila_id = "GFU02";
     status.raw.ams.ams[0].tray[6] = {id: "6", print_status: 0, state: 256};
     status.raw.vir_slot = externalSpools({249: spool});
     Object.assign(status.raw.device.nozzle.info[6], loaded
@@ -832,6 +834,7 @@ test("an H3C 1.75 mm standard dock exposes its externally loaded TPU 90A (7-Ext 
   };
   const {propose, report} = await nineDockServer(t, {docks: [], change: ext7(), extraFiles: Object.fromEntries([
     profile("Bambu PLA Basic", "GFA00", "Standard", "1.75"),
+    profile("Bambu TPU for AMS", "GFU02", "Standard", "1.75"),
     profile("Bambu TPU 90A", "GFU03", "Standard", "1.75"),
     profile("Bambu TPU 75A", "GFU06", "TPU285", "2.85"),
   ])});
@@ -840,13 +843,24 @@ test("an H3C 1.75 mm standard dock exposes its externally loaded TPU 90A (7-Ext 
   const tray7 = listed.trays.find(tr => tr.slot === 249);
   assert.deepEqual([tray7?.feed, tray7?.label, tray7?.material, tray7?.filamentId, tray7?.colour, tray7?.nozzle, tray7?.manualFeedNote, path.basename(tray7?.profile ?? "")],
     ["external", "7-Ext · 0.4 mm Standard", "TPU", "GFU03", "#56B7E6", {diameter: 0.4, flow: "standard"}, undefined, "Bambu TPU 90A @BBL H3C.json"]);
-  // Unset TPU285 dock 8 still stays in unavailable, while 7-Ext is selectable and auto-matched for TPU requests.
+  // Unset TPU285 dock 8 still stays in unavailable, while 7-Ext is selectable and auto-matched for TPU and graded TPU (e.g. TPU 90A) requests.
   assert.equal(listed.unavailable.find(row => row.slot === 248)?.label, "8-Ext");
-  const singleTpu = await propose({...ask, single: {material: "TPU"}});
-  assert.deepEqual([singleTpu.single.needsChoice, singleTpu.single.selectedSlot, singleTpu.single.selection],
-    [false, 249, {material: "TPU", useAms: false, amsSlots: [249], autoMatchAms: false}]);
+  for (const material of ["TPU", "TPU 90A"]) {
+    const singleTpu = await propose({...ask, single: {material}});
+    assert.deepEqual([singleTpu.single.needsChoice, singleTpu.single.selectedSlot, singleTpu.single.selection],
+      [false, 249, {material: "TPU", useAms: false, amsSlots: [249], autoMatchAms: false}], material);
+  }
+  const singleTpuAms = await propose({...ask, single: {material: "TPU for AMS"}});
+  assert.equal(singleTpuAms.single.selectedSlot, 33);
   const mixed = await propose({...ask, filaments: [BLACK, {index: 2, colour: "#56B7E6", material: "TPU"}]});
   assert.deepEqual([mixed.mapping, mixed.problems], [[{index: 1, slot: 28}, {index: 2, slot: 249}], []]);
+  // Dual-TPU multi-part 3MF (TPU 90A + TPU-AMS): matches 7-Ext (TPU / GFU03) and AMS-3H 6 (TPU-AMS / GFU02) with no material mismatch.
+  const dualTpu = await propose({...ask, filaments: [
+    {index: 1, name: "Soft sleeve and three-roll pouch", colour: "#66C7FF", material: "TPU 90A"},
+    {index: 2, name: "Frame, rim, strap anchor and pouch spine", colour: "#939393", material: "TPU-AMS"},
+  ]});
+  assert.deepEqual([dualTpu.mapping, dualTpu.problems], [[{index: 1, slot: 249}, {index: 2, slot: 33}], []]);
+  assert.deepEqual(dualTpu.proposal.map(row => [row.slot, row.verdict, row.materialMismatch]), [[249, "same-colour", undefined], [33, "same-colour", undefined]]);
   // A colour-only non-TPU part doesn't falsely call 7-Ext "2.85 mm".
   const byColour = await propose({...ask, filaments: [BLACK, {index: 2, colour: "#56B7E6"}]});
   assert.match(byColour.proposal[1].note, /is loaded on 7-Ext · 0\.4 mm Standard as an external TPU spool\. Closest here/);

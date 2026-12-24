@@ -72,6 +72,7 @@ export function h3cFeeds(raw: Record<string, any>, job: PrinterStateRequirements
   const tools = job.filamentNozzles && readFilamentNozzles(job.filamentNozzles);
   if (tools && tools.length !== job.materials.length) throw new Error("Incomplete H3C nozzle mapping.");
   const groups = new Map<number, number>();
+  const docks = new Map<number, number>();
   for (const position of positions) {
     const trayIndex = job.amsMapping[position];
     const group = job.filamentNozzleGroups?.[position];
@@ -79,11 +80,15 @@ export function h3cFeeds(raw: Record<string, any>, job: PrinterStateRequirements
         group === undefined || !Number.isInteger(group) || group < 0 || group > 8) {
       throw new Error(`H3C filament ${position} needs a verified extruder, hotend group and AMS-3H tray or external spool.`);
     }
-    if (groups.has(group) ? groups.get(group) !== trayIndex : feeds.has(trayIndex)) {
-      throw new Error("Each H3C hotend group must map to one distinct AMS-3H tray or external spool.");
+    const dock = h3cDock(trayIndex);
+    if (groups.has(group)
+      ? groups.get(group) !== trayIndex
+      : feeds.has(trayIndex) || docks.has(dock)) {
+      throw new Error("Each H3C hotend group must map to one distinct AMS-3H tray or external spool on its own dock.");
     }
     if (isH3cTray(trayIndex) && !zoneReady(zones, trayIndex)) throw new Error("Selected AMS-3H tray has a busy or unknown drying zone.");
     groups.set(group, trayIndex);
+    docks.set(dock, trayIndex);
     const autoFeed = job.requireIdle !== false && job.rackAutoFeedPositions?.includes(position) === true;
     const prior = feeds.get(trayIndex);
     if (tools && prior && (tools[prior.position].diameter !== tools[position].diameter || tools[prior.position].flow !== tools[position].flow))

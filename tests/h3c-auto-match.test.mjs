@@ -781,7 +781,7 @@ test("an explicit mapping can't send a plate to the wrong feed", async t => {
     [[28, 35], /dock 8 is a TPU285 hotend, which only prints 2\.85 mm TPU from an external spool/],
     [[28, 28], /one distinct AMS-3H tray or external spool/],
     [[248, 28], /contradicts declared PLA|flow variant|diameter does not match/],
-    [[28, 255], /No filament is set for the external spool 1-Ext/],
+    [[28, 255], /one distinct AMS-3H tray or external spool on its own dock/],
     [[28, 246], /247–255/],
     [[28, 256], /247–255/],
     [[28, 248], /maps an AMS-3H tray, so it can't be sent with use_ams: false/, { use_ams: false }],
