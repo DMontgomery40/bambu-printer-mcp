@@ -60,6 +60,7 @@ import { assertSupportedTarget, isStatusOnlyModel, statusOnlyPrinterName, status
 import { isDualNozzleModel, normalizeModel } from "./safety/limits.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safety/artifact.js";
 import { assertH3cFilamentPath, detectProfilesRoot, flattenByName, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
+import { compileCustomFilamentProfile, mergeCustomFilamentColours, CUSTOM_FILAMENT_SPEC_SCHEMA, discoverFilamentPresets, FILAMENT_PRESETS_OUTPUT_SCHEMA, filamentOpacity, normalizeFilamentColour, } from "./slicer/filament-presets.js";
 import { materializeOrcaProfilesRoot } from "./slicer/orca-profile-cache.js";
 import { buildAmsSlotRequest, filamentProfileFields } from "./ams-slot.js";
 import { isConfiguredDefaultHost, resolveBambuHostCredentials } from "./host-credentials.js";
@@ -159,7 +160,7 @@ const BAMBU_WRITE_TOOLS = new Set([
 const OUTPUT_SCHEMA_TOOLS = new Set([
     "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_examples",
     "counterpart_printer_info", "counterpart_self_check", "counterpart_diagnostics", "counterpart_print_progress", "counterpart_make_3mf", "counterpart_part_meshes",
-    "counterpart_discover_printers", "counterpart_setup_fields", "counterpart_propose_filaments", "counterpart_design_context",
+    "counterpart_discover_printers", "counterpart_setup_fields", "counterpart_propose_filaments", "counterpart_filament_presets", "counterpart_design_context",
     "fusion_mcp_status", "fusion_mcp_new_design", "fusion_mcp_export",
     "camera_stream_start", "camera_frame", "camera_stream_stop",
 ]);
@@ -2257,6 +2258,57 @@ class BambuPrinterMCPServer {
         }
         return freshSpools ? { ...inventory, observedModel: model } : inventory;
     }
+    async applyCustomFilamentsArg(raw, sliceModel, nozzleDiam, slicerType, slicerPath, rawFilamentNozzles, sliceBambuOptions) {
+        if (!Array.isArray(raw) || raw.length === 0 || raw.length > 64) {
+            throw new Error("custom_filaments must be a non-empty array of up to 64 filament specs or nulls.");
+        }
+        let existingPaths = sliceBambuOptions.loadFilaments
+            ? sliceBambuOptions.loadFilaments.split(";").map(p => p.trim()).filter(Boolean)
+            : [];
+        if (existingPaths.length === 1 && raw.length > 1) {
+            existingPaths = Array(raw.length).fill(existingPaths[0]);
+        }
+        else if (existingPaths.length > 0 && existingPaths.length !== raw.length) {
+            throw new Error(`custom_filaments length (${raw.length}) must match load_filaments length (${existingPaths.length}).`);
+        }
+        const remote = slicerType === "orca-slicer-api";
+        const profileSlicerType = remote ? "orcaslicer" : slicerType;
+        const selectedRoot = detectProfilesRoot(remote ? undefined : slicerPath, profileSlicerType);
+        const profilesRoot = profileSlicerType === "orcaslicer"
+            ? await materializeOrcaProfilesRoot(selectedRoot, TEMP_DIR)
+            : selectedRoot;
+        const filamentNozzles = rawFilamentNozzles !== undefined ? readFilamentNozzles(rawFilamentNozzles) : undefined;
+        const customDir = path.join(TEMP_DIR, "custom-filaments");
+        const resolvedPaths = [];
+        const compiledColours = [];
+        for (let i = 0; i < raw.length; i++) {
+            const entry = raw[i];
+            if (entry === null) {
+                const fallback = existingPaths[i];
+                if (!fallback) {
+                    throw new Error(`custom_filaments[${i}] is null without a corresponding load_filaments entry.`);
+                }
+                resolvedPaths.push(fallback);
+                compiledColours.push(undefined);
+                continue;
+            }
+            const compiled = await compileCustomFilamentProfile(entry, {
+                profilesRoot,
+                slicerType: profileSlicerType,
+                model: sliceModel,
+                nozzleDiameter: nozzleDiam,
+                nozzle: filamentNozzles?.[i],
+                tempDir: customDir,
+            });
+            resolvedPaths.push(compiled.filePath);
+            compiledColours.push(compiled.colour);
+        }
+        sliceBambuOptions.loadFilaments = resolvedPaths.join(";");
+        const mergedColours = mergeCustomFilamentColours(sliceBambuOptions.filamentColours, compiledColours, resolvedPaths.length);
+        if (mergedColours) {
+            sliceBambuOptions.filamentColours = mergedColours;
+        }
+    }
     /**
      * `sliceArgs`: the slice_stl arguments a client would send with this file (slicer_profile, template_name,
      * template_3mf_path, layer_height, wall_loops, sparse_infill_density, quality, strength). `requestedTemplatePath`:
@@ -2803,6 +2855,12 @@ class BambuPrinterMCPServer {
                                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
                                 bambu_token: { type: "string", description: "Access token (default: value from env)" },
                                 load_filaments: { type: "string", description: "Override filament profiles. Semicolon-separated paths to filament JSON configs." },
+                                custom_filaments: {
+                                    type: "array",
+                                    maxItems: 64,
+                                    description: "Positional custom filament profile specifications compiled against installed slicer presets. Each entry is either null (keep load_filaments[i]) or a CustomFilamentSpec with editable temps, flow, volumetric speed, cooling, retraction and colour/opacity.",
+                                    items: { anyOf: [{ type: "null" }, CUSTOM_FILAMENT_SPEC_SCHEMA] },
+                                },
                                 load_filament_ids: { type: "string", description: "Optional filament-to-object mapping string." },
                                 filament_colours: { type: "string", description: "Optional slot colours, one #RRGGBB per filament slot in order, separated by ';' (e.g. '#161616;#FFFFFF'). Defaults to the input 3MF's project colours, else the BambuStudio default." },
                                 ensure_on_bed: { type: "boolean", description: "Lift floating models onto the bed." },
@@ -2871,6 +2929,12 @@ class BambuPrinterMCPServer {
                                 skip_objects: { type: "string", description: "Skip these object copies when slicing, by identify_id, comma-separated (e.g. '78,92'). The ids are the instances list_3mf_plates gives for each plate; they are not positions. Useful for multi-object 3MFs where you only want to print some parts." },
                                 load_filaments: { type: "string", description: "Override filament profiles. Semicolon-separated paths to filament JSON configs, e.g. 'pla_basic.json;petg_cf.json'." },
                                 filament_profile: { type: "string", description: "Compatibility alias for load_filaments. Semicolon-separated Orca/Bambu filament profile JSON paths." },
+                                custom_filaments: {
+                                    type: "array",
+                                    maxItems: 64,
+                                    description: "Positional custom filament profile specifications compiled against installed slicer presets. Each entry is either null (keep load_filaments[i]) or a CustomFilamentSpec with editable temps, flow, volumetric speed, cooling, retraction and colour/opacity.",
+                                    items: { anyOf: [{ type: "null" }, CUSTOM_FILAMENT_SPEC_SCHEMA] },
+                                },
                                 load_filament_ids: { type: "string", description: "Map filaments to objects/parts. Comma-separated IDs matching load_filaments order, e.g. '1,2,3,1' assigns filament 1 to objects 0 and 3." },
                                 filament_colours: { type: "string", description: "Optional slot colours, one #RRGGBB per filament slot in order, separated by ';' (e.g. '#161616;#FFFFFF'). Defaults to the input 3MF's project colours, else the BambuStudio default." },
                                 enable_timelapse: { type: "boolean", description: "Insert timelapse parking moves into gcode. The toolhead parks at a fixed position each layer for camera capture. Adds ~10% print time." },
@@ -3657,6 +3721,21 @@ class BambuPrinterMCPServer {
                         description: "Compact design facts for this printer. Includes build volume, installed nozzle diameters, feed capacity and reported spool material and colour when available. For design only. Never confirms print readiness.",
                         inputSchema: { type: "object", properties: { configured_only: { type: "boolean", description: "Return configured machine limits without contacting the printer." } }, additionalProperties: false },
                         outputSchema: DESIGN_CONTEXT_OUTPUT_SCHEMA
+                    },
+                    {
+                        name: "counterpart_filament_presets",
+                        description: "Counterpart contract (counterpart/1): read installed slicer system and user filament presets with their flattened, editable temperature, flow, volumetric speed, cooling, retraction, drying and opacity defaults. Read-only; sends nothing to a printer.",
+                        inputSchema: {
+                            type: "object",
+                            properties: {
+                                bambu_model: { type: "string", description: "Printer model; defaults to BAMBU_MODEL." },
+                                nozzle_diameter: { type: "string", description: "Nozzle diameter in mm (default NOZZLE_DIAMETER or 0.4)." },
+                                material: { type: "string", maxLength: 48, description: "Filter by material family (e.g. PLA, PETG, TPU)." },
+                                query: { type: "string", maxLength: 120, description: "Filter presets by name, vendor, material or opacity." }
+                            },
+                            additionalProperties: false
+                        },
+                        outputSchema: FILAMENT_PRESETS_OUTPUT_SCHEMA
                     },
                     {
                         name: "counterpart_propose_filaments",
@@ -4592,6 +4671,9 @@ class BambuPrinterMCPServer {
                             sliceBambuOptions.skipModifiedGcodes = Boolean(args.skip_modified_gcodes);
                         if (args?.slice_plate !== undefined)
                             sliceBambuOptions.slicePlate = Number(args.slice_plate);
+                        if (args?.custom_filaments !== undefined) {
+                            await this.applyCustomFilamentsArg(args.custom_filaments, sliceModel, nozzleDiam, slicerType, slicerPath, args?.filament_nozzles, sliceBambuOptions);
+                        }
                         configureFilamentNozzles(args, sliceModel, slicerType, sliceBambuOptions);
                         {
                             const pauses = parsePauseLayers(args?.pause_at_layers);
@@ -4688,6 +4770,9 @@ class BambuPrinterMCPServer {
                             sliceBambuOptions.skipModifiedGcodes = Boolean(args.skip_modified_gcodes);
                         if (args?.slice_plate !== undefined)
                             sliceBambuOptions.slicePlate = Number(args.slice_plate);
+                        if (args?.custom_filaments !== undefined) {
+                            await this.applyCustomFilamentsArg(args.custom_filaments, sliceModel, nozzleDiam, slicerType, slicerPath, args?.filament_nozzles, sliceBambuOptions);
+                        }
                         configureFilamentNozzles(args, sliceModel, slicerType, sliceBambuOptions);
                         {
                             const pauses = parsePauseLayers(args?.pause_at_layers);
@@ -5101,6 +5186,25 @@ class BambuPrinterMCPServer {
                         }
                         break;
                     }
+                    case "counterpart_filament_presets": {
+                        const { slicerType, slicerPath } = this.resolveSlicerConfigFromArgs(undefined, "counterpart_filament_presets");
+                        const remote = slicerType === "orca-slicer-api";
+                        const profileSlicerType = remote ? "orcaslicer" : slicerType;
+                        const selectedRoot = detectProfilesRoot(remote ? undefined : slicerPath, profileSlicerType);
+                        const profilesRoot = !remote && profileSlicerType === "orcaslicer"
+                            ? await materializeOrcaProfilesRoot(selectedRoot, TEMP_DIR)
+                            : selectedRoot;
+                        const presetModel = optionalBambuModelHint(args?.bambu_model, bambuSerial, configuredModel);
+                        result = discoverFilamentPresets({
+                            profilesRoot,
+                            slicerType: profileSlicerType,
+                            model: presetModel,
+                            nozzleDiameter: typeof args?.nozzle_diameter === "string" ? args.nozzle_diameter : DEFAULT_NOZZLE_DIAMETER,
+                            ...(typeof args?.material === "string" ? { material: args.material } : {}),
+                            ...(typeof args?.query === "string" ? { query: args.query } : {}),
+                        });
+                        break;
+                    }
                     case "counterpart_propose_filaments": {
                         if (args?.single !== undefined)
                             readSingleSpoolRequest(args);
@@ -5116,7 +5220,8 @@ class BambuPrinterMCPServer {
                         const printerModel = inventory.observedModel ?? normalizedModel;
                         const feedOf = (slot) => slot >= 254 || (printerModel === "h3c" && isH3cExternal(slot)) ? "external" : "ams";
                         const trays = inventory.trays.flatMap(tray => {
-                            const colour = normalizeRgbColor(tray.tray_color);
+                            const colour = normalizeFilamentColour(tray.tray_color);
+                            const opacity = filamentOpacity(tray.tray_color, tray.spool_name ?? tray.tray_sub_brands ?? tray.tray_type);
                             if (tray.slot === null || !tray.label)
                                 return [];
                             const slot = tray.slot;
@@ -5129,12 +5234,13 @@ class BambuPrinterMCPServer {
                                 // An unset slot reports a fully transparent placeholder (set_ams_slot's own clear sends FFFFFF00), not a paint.
                                 const placeholder = !tray.tray_type && /^#?[0-9a-f]{6}00$/i.test(tray.tray_color ?? "");
                                 incomplete.push({ slot, label: tray.label, feed: feedOf(slot), ...(name ? { name } : {}),
-                                    ...(colour && !placeholder ? { colour: `#${colour.toUpperCase()}` } : {}), ...(tray.tray_type ? { material: tray.tray_type } : {}),
+                                    ...(colour && !placeholder ? { colour, ...(opacity !== "opaque" ? { opacity } : {}) } : {}), ...(tray.tray_type ? { material: tray.tray_type } : {}),
                                     ...(tray.tray_info_idx ? { filamentId: tray.tray_info_idx } : {}), ...(tray.hardwareIssue ? { nozzleIssue: tray.hardwareIssue } : {}) });
                                 return [];
                             }
                             const nozzleIssue = tray.hardwareIssue ?? (args?.sliced === true ? undefined : tray.nozzleIssue);
-                            return [{ slot, label: tray.label, name: tray.spool_name ?? tray.tray_type, colour: `#${colour.toUpperCase()}`,
+                            return [{ slot, label: tray.label, name: tray.spool_name ?? tray.tray_type, colour,
+                                    ...(opacity !== "opaque" ? { opacity } : {}),
                                     material: tray.tray_type, filamentId: tray.tray_info_idx ?? "", feed: feedOf(slot),
                                     sliceable: !nozzleIssue && Boolean(tray.resolved_profile_path), ...(nozzleIssue ? { nozzleIssue } : {}),
                                     ...(tray.nozzle ? { nozzle: tray.nozzle } : {}), ...(tray.manualFeedNote ? { manualFeedNote: tray.manualFeedNote } : {}),

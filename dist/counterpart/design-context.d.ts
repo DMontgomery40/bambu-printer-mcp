@@ -32,12 +32,14 @@ export declare function designContext(model: string | undefined, observation?: {
     } | undefined;
     slicing?: {
         sameFlowRequired?: boolean | undefined;
+        mixedAmsAndExternal?: boolean | undefined;
         mixedNozzleDiameters: boolean;
     } | undefined;
     model?: string | undefined;
     contract: string;
 } | {
     loaded: {
+        opacity?: "clear" | "translucent" | undefined;
         colour?: string | undefined;
         name?: string | undefined;
         material?: string | undefined;
@@ -58,6 +60,7 @@ export declare function designContext(model: string | undefined, observation?: {
     } | undefined;
     slicing?: {
         sameFlowRequired?: boolean | undefined;
+        mixedAmsAndExternal?: boolean | undefined;
         mixedNozzleDiameters: boolean;
     } | undefined;
     model?: string | undefined;
@@ -112,6 +115,9 @@ export declare const DESIGN_CONTEXT_OUTPUT_SCHEMA: {
                     readonly type: "boolean";
                 };
                 readonly sameFlowRequired: {
+                    readonly type: "boolean";
+                };
+                readonly mixedAmsAndExternal: {
                     readonly type: "boolean";
                 };
             };
@@ -177,6 +183,10 @@ export declare const DESIGN_CONTEXT_OUTPUT_SCHEMA: {
                     };
                     readonly colour: {
                         type: string;
+                    };
+                    readonly opacity: {
+                        readonly type: "string";
+                        readonly enum: readonly ["opaque", "translucent", "clear"];
                     };
                 };
                 readonly required: readonly ["slot", "feed"];

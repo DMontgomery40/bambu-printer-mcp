@@ -8,13 +8,14 @@ type LoadedSpool = {
     label: string;
     name: string;
     colour: string;
+    opacity?: "opaque" | "translucent" | "clear";
     material: string;
     filamentId: string;
     feed: string;
     nozzleIssue?: string;
 };
 /** What the printer reported about a loaded spool. A field it left out stays out: never a guess or an empty string. */
-type ReportedSpool = Pick<LoadedSpool, "slot" | "label" | "feed"> & Partial<Pick<LoadedSpool, "name" | "colour" | "material" | "filamentId">>;
+type ReportedSpool = Pick<LoadedSpool, "slot" | "label" | "feed"> & Partial<Pick<LoadedSpool, "name" | "colour" | "opacity" | "material" | "filamentId">>;
 /** A loaded spool missing its material, colour or filament ID. It can only be listed, never matched or chosen. */
 export type IncompleteSpool = ReportedSpool & {
     nozzleIssue?: string;
@@ -40,6 +41,10 @@ export declare const UNAVAILABLE_SPOOLS_OUTPUT: {
             };
             readonly colour: {
                 readonly type: "string";
+            };
+            readonly opacity: {
+                readonly type: "string";
+                readonly enum: readonly ["opaque", "translucent", "clear"];
             };
             readonly material: {
                 readonly type: "string";

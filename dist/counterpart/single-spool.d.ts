@@ -21,6 +21,7 @@ export type SingleDecision = {
     };
     profile?: string;
     colour?: string;
+    opacity?: "opaque" | "translucent" | "clear";
 };
 export declare const SINGLE_INPUT: {
     readonly type: "object";
@@ -72,6 +73,10 @@ export declare const SINGLE_OUTPUT: {
         };
         readonly colour: {
             readonly type: "string";
+        };
+        readonly opacity: {
+            readonly type: "string";
+            readonly enum: readonly ["opaque", "translucent", "clear"];
         };
         readonly selection: {
             readonly type: "object";

@@ -473,7 +473,8 @@ test("design inventory preserves all nine dock identities, sizes and products in
   assert.equal(inventory.tools[2].diameterMm,0.6);
   assert.equal(inventory.tools[2].flow,"tpuhighflow");
   assert.equal(inventory.tools[7].flow,"tpu285");
-  assert.deepEqual(inventory.slicing,{mixedNozzleDiameters:false,sameFlowRequired:true});
+  assert.deepEqual(inventory.slicing,{mixedNozzleDiameters:false,sameFlowRequired:true,mixedAmsAndExternal:true});
+  assert.equal(inventory.externalHolders,1,"H3C reports its installed TPU285 dock external holder instead of hiding it");
   assert.equal(inventory.loaded.length,9);
   assert.equal(inventory.loaded.at(-1).slot,36);
   assert.equal(inventory.loaded.at(-1).colour,"#3F231C");
@@ -489,7 +490,16 @@ test("design inventory preserves all nine dock identities, sizes and products in
       status:{...status, raw:{...raw, vir_slot}}, tool:"counterpart_design_context", args:{}})).inventory;
     assert.deepEqual(seen.loaded.filter(spool => spool.feed === "external"), external);
     assert.equal(seen.loaded.length, 9 + external.length);
+    assert.equal(seen.externalHolders, 1);
+    assert.equal(seen.slicing.mixedAmsAndExternal, true);
   }
+  // Without a TPU285 hotend or external spool, H3C reports zero external holders while keeping mixedAmsAndExternal.
+  const noTpuRaw = structuredClone(raw);
+  noTpuRaw.device.nozzle.info[1].type = "HS01";
+  const withoutTpu = (await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", missing:true, bambuModel:"h3c",
+    status:{...status, raw:noTpuRaw}, tool:"counterpart_design_context", args:{}})).inventory;
+  assert.equal(withoutTpu.externalHolders, 0);
+  assert.equal(withoutTpu.slicing.mixedAmsAndExternal, true);
   // info is reversed: entries 0–5 are docks 9–4. Only bits 1–2 (abnormal, unknown) make a tool unknown.
   for (const [n, stat] of [161, 1, 162, 163, 164, 165].entries()) raw.device.nozzle.info[n].stat = stat;
   const checked = (await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", missing:true, bambuModel:"h3c",
@@ -1008,14 +1018,14 @@ test("nine loaded H3C docks with five unknown hotends all reach the client, and 
   });
   await t.test("the published schema lets only an unavailable row leave out what the printer didn't report", async () => {
     const {trays, unavailable} = published.properties;
-    assert.deepEqual(Object.keys(unavailable.items.properties), ["slot", "label", "name", "colour", "material", "filamentId", "feed", "reason"]);
+    assert.deepEqual(Object.keys(unavailable.items.properties), ["slot", "label", "name", "colour", "opacity", "material", "filamentId", "feed", "reason"]);
     assert.deepEqual(unavailable.items.required, ["slot", "label", "feed", "reason"]);
     assert.ok(!published.required.includes("unavailable"));
     const answer = await propose({});
     const without = (row, field) => Object.fromEntries(Object.entries(row).filter(([key]) => key !== field));
     for (const field of Object.keys(unavailable.items.properties)) {
       assert.equal(valid({...answer, unavailable: [without(answer.unavailable[0], field)]}).valid, !unavailable.items.required.includes(field), field);
-      if (field !== "reason") assert.equal(valid({...answer, trays: [without(answer.trays[0], field)]}).valid, false, `a selectable spool needs its ${field}`);
+      if (field !== "reason" && field !== "opacity") assert.equal(valid({...answer, trays: [without(answer.trays[0], field)]}).valid, false, `a selectable spool needs its ${field}`);
     }
     assert.ok(trays.items.required.includes("colour") && trays.items.required.includes("material"));
   });

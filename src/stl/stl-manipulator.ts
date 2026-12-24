@@ -1,4 +1,4 @@
-import { normalize3mfMetadata } from "../slicer/3mf-xml.js";
+import { normalize3mfMetadata, sanitizePartialStudio3mf } from "../slicer/3mf-xml.js";
 import { h3cNozzleArgs, type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
 import { inspectPrintFile } from "../safety/print-file.js";
 import { customGcodesWithPauses, layerTops, machinePauseGcode, pausedLayers, readPlateGcode, readProjectCustomGcodes } from "../slicer/layer-pauses.js";
@@ -15,7 +15,7 @@ import * as crypto from 'crypto';
 import { spawn, type ChildProcess } from 'child_process';
 import { keepSlice, restoreSlice, sliceCacheKey } from '../slicer/slice-cache.js';
 import { listModelPlates } from '../counterpart/model-plates.js';
-import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile } from '../slicer/profile-flatten.js';
+import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, resolveFilamentColoursForBundle, stripMismatchedFlushVolumes } from '../slicer/profile-flatten.js';
 import { plainSlicerError, UNKNOWN_SLICER_ERROR } from '../slicer/slicer-messages.js';
 import { bambuCliExitCode } from '../slicer/cli-exit-codes.js';
 import { applyProcessOverrides, type ProcessOverrides } from '../slicer/process-overrides.js';
@@ -185,7 +185,7 @@ export interface BambuSliceOptions {
   skipObjects?: string;        // --skip-objects "3,5,10": skip specific objects
   loadFilaments?: string;      // --load-filaments "f1.json;f2.json": filament profiles
   loadFilamentIds?: string;    // --load-filament-ids "1,2,3,1": filament-to-object mapping
-  filamentColours?: string[];  // positional #RRGGBB per loaded filament slot
+  filamentColours?: (string | undefined)[];  // positional #RRGGBB per loaded filament slot (undefined inherits project/default)
   bedType?: string;            // Bambu bed type, e.g. textured_plate or cool_plate
   nozzleType?: string;         // installed hotend material written into the machine preset
   nozzleVolumeType?: StudioFlow; // installed nozzle flow, the machine preset's nozzle_volume_type
@@ -209,6 +209,8 @@ interface BambuSettingsBundle {
   filamentPaths: string[];
   /** Positional slot colours declared by the input 3MF project. */
   filamentColours?: string[];
+  /** True when a single profile was expanded to cover every slot of a multi-slot 3MF. */
+  expandedFromSingle?: boolean;
   /** Saved per-plate tower coordinates must survive default process loading. */
   projectTowerPosition?: { wipe_tower_x?: unknown; wipe_tower_y?: unknown };
   /** Identity provenance before the process is merged into a generated file. */
@@ -323,7 +325,9 @@ function describeSlicerFailure(
     ? `crashed with ${error.signal}`
     : typeof error.code === "number" ? `exited with code ${error.code}` : "failed";
   const reason = cli ? bambuCliFailureReason(error.code, cli) : undefined;
-  const output = stderr.trim() ? "" : stdout.trim().split("\n").slice(-20).join("\n");
+  const trimmedStderr = stderr.trim();
+  const opaqueStderr = !trimmedStderr || /^errors?$/i.test(trimmedStderr);
+  const output = opaqueStderr ? stdout.trim().split("\n").slice(-20).join("\n") : "";
   return `Slicer failed: the slicer ${status}${reason ? ` (${reason})` : ""}. ${error.message.trim()}${output ? `\nSlicer output: ${output}` : ""}`;
 }
 
@@ -732,7 +736,7 @@ export class STLManipulator extends EventEmitter {
       bedType: this.resolveBambuStudioBedType(bambuOptions?.bedType),
       nozzleVolumeType: bambuOptions?.nozzleVolumeType,
       filamentNozzles: bambuOptions?.filamentNozzles,
-      filamentColours: bambuOptions?.filamentColours ?? bundle.filamentColours,
+      filamentColours: resolveFilamentColoursForBundle(bambuOptions?.filamentColours, bundle.filamentColours, filaments.length, bundle.expandedFromSingle),
       projectTowerPosition: bundle.projectTowerPosition,
       sourceProfiles: {
         machine: isBundledFile(machinePath) ? undefined : machine,
@@ -775,13 +779,16 @@ export class STLManipulator extends EventEmitter {
     const isolate = (filePath: string, label: string): string => {
       const profile = this.readJsonFile(filePath);
       const foreign = machineKeys.filter(key => Object.prototype.hasOwnProperty.call(profile, key));
-      if (foreign.length === 0) return filePath;
       const isolated = { ...profile };
       for (const key of foreign) delete isolated[key];
-      console.error(
-        `Ignoring ${foreign.length} machine setting(s) in ${label} profile ${filePath} ` +
-        `(the selected machine preset owns them): ${foreign.slice(0, 8).join(', ')}${foreign.length > 8 ? ', ...' : ''}`
-      );
+      const flushStripped = label === 'process' && stripMismatchedFlushVolumes(isolated, bundle.filamentPaths.length);
+      if (foreign.length === 0 && !flushStripped) return filePath;
+      if (foreign.length > 0) {
+        console.error(
+          `Ignoring ${foreign.length} machine setting(s) in ${label} profile ${filePath} ` +
+          `(the selected machine preset owns them): ${foreign.slice(0, 8).join(', ')}${foreign.length > 8 ? ', ...' : ''}`
+        );
+      }
       return this.writeTempJson(path.basename(filePath, '.json'), `${label}_without_machine`, isolated);
     };
     return {
@@ -818,7 +825,7 @@ export class STLManipulator extends EventEmitter {
     const projectTowerPosition = Object.fromEntries(['wipe_tower_x', 'wipe_tower_y']
       .filter(key => data[key] !== undefined).map(key => [key, data[key]]));
     if (bundle.filamentPaths.length === 1) {
-      return { ...bundle, filamentPaths: Array(count).fill(bundle.filamentPaths[0]), filamentColours: colours, projectTowerPosition };
+      return { ...bundle, filamentPaths: Array(count).fill(bundle.filamentPaths[0]), filamentColours: colours, expandedFromSingle: count > 1, projectTowerPosition };
     }
     if (bundle.filamentPaths.length !== count) {
       throw new Error(`Project declares ${count} filament slots, but ${bundle.filamentPaths.length} profiles were supplied. Provide one profile for all slots or one per slot.`);
@@ -2034,7 +2041,9 @@ export class STLManipulator extends EventEmitter {
             if (!is3mf && bambuOptions?.repetitions !== undefined && bambuOptions.cloneObjects) {
               throw new Error("Use either repetitions or clone_objects for an STL, not both.");
             }
-            const inputPath = meshTransform ? await this.transformMeshForCli(stlFilePath, bambuOptions!) : stlFilePath;
+            const inputPath = meshTransform
+              ? await this.transformMeshForCli(stlFilePath, bambuOptions!)
+              : is3mf ? await sanitizePartialStudio3mf(stlFilePath, outputDir) : stlFilePath;
             if (inputPath !== stlFilePath) temporaryFiles.push(inputPath);
             cliResult = { resultPath: path.join(outputDir, 'result.json'), startedAt: Date.now() };
             // A result.json left by an earlier run must not explain this one.

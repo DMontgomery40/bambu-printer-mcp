@@ -1,5 +1,6 @@
 import { h3cManualFeedNote } from "../ams-rack.js";
 import { PrinterRefusal } from "../refusal.js";
+import { normalizeFilamentColour } from "../slicer/filament-presets.js";
 
 /**
  * print_3mf's `expected_spools`: the spools a person chose, as counterpart_propose_filaments listed them. A slot number
@@ -35,7 +36,7 @@ export function readExpectedSpools(value: unknown): ExpectedSpool[] | undefined 
     ({ index, slot, colour, material, filamentId, ...(manualFeed === undefined ? {} : { manualFeed }) }));
 }
 
-const rgb = (value: unknown) => typeof value === "string" ? /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(value.trim())?.[1].toUpperCase() : undefined;
+const normColour = (value: unknown) => typeof value === "string" ? normalizeFilamentColour(value) ?? undefined : undefined;
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
 
 /** `position` is the 0-based project filament, `tray` the live entry for the slot it is mapped to. `handFeed`: a person must load it. */
@@ -44,7 +45,7 @@ export function checkExpectedSpool(expected: ExpectedSpool[] | undefined, positi
   if (!spool) return;
   if (spool.slot !== slot)
     throw new Error(`expected_spools has filament ${spool.index} in slot ${spool.slot}, but this print takes it from slot ${slot}. Choose the spools again.`);
-  if (rgb(tray?.tray_color) !== rgb(spool.colour) || text(tray?.tray_type).toUpperCase() !== text(spool.material).toUpperCase()
+  if (normColour(tray?.tray_color) !== normColour(spool.colour) || text(tray?.tray_type).toUpperCase() !== text(spool.material).toUpperCase()
       || text(tray?.tray_info_idx) !== text(spool.filamentId))
     throw new Error(`The spool chosen for filament ${spool.index} changed or could not be verified. Check the loaded spools and choose again.`);
   if (handFeed && spool.manualFeed === false)

@@ -2,6 +2,7 @@ import { amsTraySlot, reportedAt, trayIdNumber } from "./tray-presence.js";
 /** One unsliced model with one material. The full identity of a choice travels back in
  * chosen[0]. A slot by itself is useful for a new request, never proof of a prior spool. */
 import { isDualNozzleModel, normalizeModel } from "../safety/limits.js";
+import { normalizeFilamentColour } from "../slicer/filament-presets.js";
 import { splitSpools } from "./unavailable-spools.js";
 const reasons = ["current", "preferred-material", "first-loaded", "requested-material", "chosen", "external", "configured", "choose"];
 export const SINGLE_INPUT = {
@@ -18,6 +19,7 @@ export const SINGLE_OUTPUT = {
     type: "object", properties: {
         proposedSlot: { type: "integer" }, selectedSlot: { type: "integer" }, reason: { type: "string", enum: reasons },
         note: { type: "string" }, needsChoice: { type: "boolean" }, profile: { type: "string" }, colour: { type: "string" },
+        opacity: { type: "string", enum: ["opaque", "translucent", "clear"] },
         selection: { type: "object", properties: {
                 material: { type: "string" }, useAms: { type: "boolean" }, autoMatchAms: { type: "boolean", const: false },
                 amsSlots: { type: "array", items: { type: "integer" }, minItems: 1, maxItems: 1 },
@@ -52,7 +54,7 @@ export function readSingleSpoolRequest(input) {
     return single;
 }
 const material = (value) => value?.trim().toUpperCase();
-const rgb = (value) => value.slice(0, 7).toUpperCase();
+const normColour = (value) => normalizeFilamentColour(value) ?? value.trim().toUpperCase();
 export function proposeSingleSpool(input, contract) {
     const { preferredMaterial, material: required, slot, feed } = readSingleSpoolRequest(input);
     const { trays, unavailable } = splitSpools(input.fixedFeeds ? [] : input.trays, t => t.sliceable && !!t.profile, input.fixedFeeds ? [] : input.incomplete);
@@ -102,7 +104,7 @@ export function proposeSingleSpool(input, contract) {
     const requested = chosen?.slot ?? slot;
     const selected = requested === undefined ? proposed : input.trays.find(t => t.slot === requested);
     if (requested !== undefined && (!selected || !eligible(selected) || (chosen &&
-        (rgb(chosen.colour) !== rgb(selected.colour) || material(chosen.material) !== material(selected.material) || chosen.filamentId !== selected.filamentId))))
+        (normColour(chosen.colour) !== normColour(selected.colour) || material(chosen.material) !== material(selected.material) || chosen.filamentId !== selected.filamentId))))
         return stop("spool-changed", "The chosen spool changed or is unavailable. Check the loaded spools and choose again.");
     if (!selected && available.length)
         return stop("manual-feed", `${available.map(t => t.manualFeedNote).join(" ")} Load it first, or choose it to print anyway.`);
@@ -141,7 +143,7 @@ export function proposeSingleSpool(input, contract) {
     };
     return { ...base, problems: [], mapping: [{ index: 1, slot: selected.slot }], single: {
             ...(proposed ? { proposedSlot: proposed.slot } : {}), selectedSlot: selected.slot, reason, note: note[reason], needsChoice: false,
-            profile: selected.profile, colour: selected.colour,
+            profile: selected.profile, colour: selected.colour, ...(selected.opacity ? { opacity: selected.opacity } : {}),
             selection: { material: selected.material, useAms: selected.feed === "ams", amsSlots: [selected.slot], autoMatchAms: false },
         } };
 }
