@@ -1,5 +1,6 @@
 import { PrinterRefusal } from "../refusal.js";
 import { studioDownloadedText } from "../studio-hms-text.js";
+import { h3cManualFeedRefusal } from "../ams-rack.js";
 import { h3cFeeds } from "./h3c.js";
 import { checkExpectedSpool } from "./expected-spools.js";
 import { trayIdNumber, trayPresent } from "../counterpart/tray-presence.js";
@@ -571,7 +572,10 @@ export function validatePrinterState(status, requirements) {
             const projectType = rack && requirements.filamentTypes?.[position];
             if (projectType && reportedType && reportedType.toUpperCase() !== projectType.toUpperCase())
                 throw new Error(`Reported material ${reportedType} in slot ${trayIndex} does not match the sliced filament ${projectType}.`);
-            checkExpectedSpool(requirements.expectedSpools, position, trayIndex, tray);
+            const handFeed = rack?.get(trayIndex)?.handFeed === true;
+            checkExpectedSpool(requirements.expectedSpools, position, trayIndex, tray, handFeed);
+            if (handFeed && requirements.autoMatched)
+                throw new PrinterRefusal("printer-not-ready", h3cManualFeedRefusal(trayIndex));
             const nozzleMin = trayRange(tray?.nozzle_temp_min, "minimum");
             const nozzleMax = trayRange(tray?.nozzle_temp_max, "maximum");
             if (nozzleMin !== undefined && nozzleMax !== undefined && nozzleMin > nozzleMax)

@@ -365,7 +365,7 @@ interface BambuPrintOptionsInternal {
   extruderCaliManualMode?: number;
   timelapse?: boolean;
   amsMapping?: number[];
-  /** Spools actually chosen during automatic resolution, before the preflight report arrives. */
+  /** Spools actually chosen during automatic resolution, before the preflight report arrives. None may need loading by hand. */
   matchedRack?: Map<number, { filamentId: string; rgb: string }>;
   /** Spools a person chose, checked against every report up to the print command. */
   expectedSpools?: PrinterStateRequirements["expectedSpools"];
@@ -1021,7 +1021,7 @@ export class BambuImplementation {
   recordCheckedJob(host: string, serial: string, remotePath: string, requirements: PrinterStateRequirements, file: CheckedFile, uploadedHere = true): void {
     if (!/^[a-f0-9]{64}$/.test(file?.sha256 ?? "")) throw new Error("A started job needs the SHA-256 of its inspected bytes.");
     // A person may replace a spool that runs out, so the ones chosen at the start don't hold back a resume.
-    const { expectedSpools: _, ...resumable } = requirements;
+    const { expectedSpools: _spools, autoMatched: _matched, ...resumable } = requirements;
     this.checkedJobs.set(`${host}\n${serial}`, {
       ...structuredClone(file), remotePath, requirements: structuredClone(resumable), seenRunning: false, uploadedHere,
     });
@@ -1472,7 +1472,7 @@ export class BambuImplementation {
       }
     }
     // An H3C plate is always checked against its mapping. use_ams on the wire follows from it.
-    const plate = { ...inspection, expectedSpools: options.expectedSpools };
+    const plate = { ...inspection, expectedSpools: options.expectedSpools, ...(options.matchedRack ? { autoMatched: true } : {}) };
     let requirements: PrinterStateRequirements = { ...plate, amsMapping: baseMapping, useAMS: rack || options.useAMS !== false };
     options.signal?.throwIfAborted();
     const initialStatus = await this.getSafetyStatus(host, serial, token);

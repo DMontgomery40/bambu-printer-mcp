@@ -73,7 +73,7 @@ import { BLENDER_SETUP_OUTPUT_SCHEMA, BlenderAddonSetup, FUSION_ADDIN_REPOSITORY
 import type { RackDryingOptions } from "./ams-3h.js";
 import { activeRackTray } from "./printers/extruders.js";
 import { decodeToolRack } from "./printers/tool-rack.js";
-import { AMS_3H, h3cManualFeedNote, h3cTrayIndex, h3cTrayLabel, isH3cExternal, isH3cFeed, rackBits } from "./ams-rack.js";
+import { AMS_3H, h3cManualFeedNote, h3cManualFeedRefusal, h3cTrayIndex, h3cTrayLabel, isH3cExternal, isH3cFeed, rackBits } from "./ams-rack.js";
 import { checkedH3cDock, externalSpoolIssue, h3cExternalSpool, h3cZoneReady, h3cFeed, h3cDockPrinting, is285Spool } from "./safety/h3c.js";
 import { EXPECTED_SPOOLS_INPUT, readExpectedSpools } from "./safety/expected-spools.js";
 import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, matchDocks, nozzleWords, readFilamentNozzles, studioFlow, supportedNozzle, unloadedDock, type FilamentNozzle, type SlicedNozzle, type StudioFlow } from "./h3c-nozzles.js";
@@ -5541,8 +5541,8 @@ class BambuPrinterMCPServer {
                   })
                   .join(", ")}`;
                 // A dock that can't be used now may hold the missing spool: keep the reason and code the dispatch check gives.
-                const byHand = [...new Set(resolved.missing.flatMap(({ note, slot }) =>
-                  note ? [`${note} Load it first, or choose it yourself: slot ${slot} in ams_slots or ams_mapping.`] : []))];
+                const byHand = [...new Set(resolved.missing.flatMap(({ slot }) =>
+                  slot === undefined ? [] : [h3cManualFeedRefusal(slot)]))];
                 const blocked = hotends ? inventory.trays.flatMap((tray) => {
                   // An external spool with no filament set can't be matched, and may be the one this plate needs.
                   const unset = !tray.loaded && tray.slot !== null && isH3cExternal(tray.slot);

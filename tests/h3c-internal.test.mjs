@@ -15,7 +15,7 @@ const supported = { skip: !isBambuNativePlatform() };
 // Exercise real 3MF inspection, fresh-state checks and native authorization. Only the
 // helper and the printer's network endpoints are stand-ins.
 // `external`: the second filament is 2.85 mm TPU, from the external spool of a TPU285 hotend at that dock.
-async function fixture(t, { storage = {}, options = {}, atDispatch, beforeTransfer, response = "success", mixed = false, unread = false, external } = {}) {
+async function fixture(t, { storage = {}, options = {}, atDispatch, beforeTransfer, response = "success", mixed = false, unread = false, external, loaded = false } = {}) {
   const dir = await trackedMkdtemp(path.join(os.tmpdir(), "bambu-h3c-internal-"));
   const filePath = path.join(dir, "rack.gcode.3mf");
   const zip = new JSZip();
@@ -91,7 +91,7 @@ process.exit(0);
     Object.assign(tray[2], { tray_info_idx: "GFA16", tray_color: "3F231CFF" });
     status.raw.device.nozzle.info[0].fila_id = "GFA16";
     tray[0].tray_color = "161616FF";
-    if (external !== undefined) fitTpu285(status, external, { diameter: "0.6" });
+    if (external !== undefined) fitTpu285(status, external, { diameter: "0.6", loaded });
     if (unread) for (const tool of status.raw.device.nozzle.info) Object.assign(tool, { stat: tool.stat | 1, sn: undefined });
     if ((await events()).length) atDispatch?.(status.raw);
     else {
@@ -181,6 +181,17 @@ test("the native route reports hand feeding from its last report, and checks the
   const other = await fixture(t, { external: 7, options: { expectedSpools: [{ ...expectedSpools[0], filamentId: "GFU97" }] } });
   await assert.rejects(other.print(), /chosen for filament 2 changed/);
   assert.deepEqual(await other.events(), []);
+});
+
+test("the native route stops when a spool that needed no hand feeding has to be loaded before its last report", supported, async t => {
+  const expectedSpools = [{ index: 2, slot: 248, colour: "#84C4E3", material: "TPU", filamentId: "GFU06", manualFeed: false }];
+  const matchedRack = new Map([[36, { filamentId: "GFA16", rgb: "3F231C" }], [248, { filamentId: "GFU06", rgb: "84C4E3" }]]);
+  for (const [options, reason] of [[{ expectedSpools }, /It was ready when you chose it/], [{ matchedRack }, /choose it yourself: slot 248/]]) {
+    const run = await fixture(t, { external: 7, loaded: true, options, atDispatch: raw => { fitTpu285({ raw }, 7, { diameter: "0.6" }); } });
+    await assert.rejects(run.print(), reason);
+    assert.deepEqual((await run.events()).map(event => !!event.authorized), [false]);
+    assert.deepEqual(run.direct, []);
+  }
 });
 
 test("H3C stops before native dispatch when the external spool's filament is cleared", supported, async t => {

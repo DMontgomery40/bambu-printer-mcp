@@ -189,7 +189,7 @@ export declare const PROPOSE_FILAMENTS_INPUT_PROPERTIES: {
     readonly painted: {
         readonly type: "array";
         readonly maxItems: 64;
-        readonly description: "Filament slots no part names (painted regions). Each follows the chosen spools' feed; prints false when the selected plate never uses it.";
+        readonly description: "Filament slots no part names (painted regions). Each follows the chosen spools' feed; prints false when the selected plate never uses it. One that needs a spool only a person can load is a manual-feed problem: list it in filaments instead to choose that spool.";
         readonly items: {
             readonly type: "object";
             readonly properties: {
@@ -474,6 +474,7 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
         };
         problems: {
             type: string;
+            description: string;
             items: {
                 type: string;
                 properties: {

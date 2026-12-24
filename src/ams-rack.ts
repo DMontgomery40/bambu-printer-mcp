@@ -64,3 +64,8 @@ export function h3cTrayLabel(value: number): string {
 export function h3cManualFeedNote(value: number): string {
   return `The external spool ${h3cTrayLabel(value)} isn't in its hotend yet, so the printer may pause until you load it.`;
 }
+
+/** Why auto_match_ams doesn't print from that spool. Studio leaves it to a person too (DevMapping.h:80, allow_manual_feed). */
+export function h3cManualFeedRefusal(value: number): string {
+  return `${h3cManualFeedNote(value)} Load it first, or choose it yourself: slot ${value} in ams_slots or ams_mapping.`;
+}

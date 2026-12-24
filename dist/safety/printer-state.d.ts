@@ -25,6 +25,8 @@ export interface PrinterStateRequirements {
     amsMapping?: number[];
     /** The spools a person chose for this job. Only the ones it maps are checked. */
     expectedSpools?: ExpectedSpool[];
+    /** auto_match_ams chose the spools, so nobody has agreed to load one by hand. */
+    autoMatched?: boolean;
     useAMS?: boolean;
     requireIdle?: boolean;
     /** Raw gcode_file transport cannot load a mapped spool before printing. */

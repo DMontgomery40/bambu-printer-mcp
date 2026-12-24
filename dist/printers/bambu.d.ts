@@ -45,7 +45,7 @@ interface BambuPrintOptionsInternal {
     extruderCaliManualMode?: number;
     timelapse?: boolean;
     amsMapping?: number[];
-    /** Spools actually chosen during automatic resolution, before the preflight report arrives. */
+    /** Spools actually chosen during automatic resolution, before the preflight report arrives. None may need loading by hand. */
     matchedRack?: Map<number, {
         filamentId: string;
         rgb: string;

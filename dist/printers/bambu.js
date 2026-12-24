@@ -883,7 +883,7 @@ export class BambuImplementation {
         if (!/^[a-f0-9]{64}$/.test(file?.sha256 ?? ""))
             throw new Error("A started job needs the SHA-256 of its inspected bytes.");
         // A person may replace a spool that runs out, so the ones chosen at the start don't hold back a resume.
-        const { expectedSpools: _, ...resumable } = requirements;
+        const { expectedSpools: _spools, autoMatched: _matched, ...resumable } = requirements;
         this.checkedJobs.set(`${host}\n${serial}`, {
             ...structuredClone(file), remotePath, requirements: structuredClone(resumable), seenRunning: false, uploadedHere,
         });
@@ -1301,7 +1301,7 @@ export class BambuImplementation {
             }
         }
         // An H3C plate is always checked against its mapping. use_ams on the wire follows from it.
-        const plate = { ...inspection, expectedSpools: options.expectedSpools };
+        const plate = { ...inspection, expectedSpools: options.expectedSpools, ...(options.matchedRack ? { autoMatched: true } : {}) };
         let requirements = { ...plate, amsMapping: baseMapping, useAMS: rack || options.useAMS !== false };
         options.signal?.throwIfAborted();
         const initialStatus = await this.getSafetyStatus(host, serial, token);

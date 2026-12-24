@@ -689,6 +689,43 @@ for (const [name, later, manual] of [
   assert.equal(/8-Ext isn't in its hotend yet/.test(reply.message), !!manual);
 });
 
+for (const [when, reports, events] of [
+  ["before the upload", [{}], []],
+  ["during the upload", [{ loaded: true }, { loaded: true }, {}], ["upload"]],
+]) test(`auto-match never turns into hand feeding: the external spool left its hotend ${when}`, async t => {
+  const run = await server(t, softRack(7, { loaded: true }), { file: soft, afterMatch: reports.map(change => softRack(7, change)) });
+  // Agreeing to load a spool by hand is for one the person chose.
+  const refused = await run.print({ expected_spools: [{ ...expected[1], manualFeed: true }] });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /8-Ext isn't in its hotend yet.*Load it first, or choose it yourself: slot 248 in ams_slots/);
+  assert.deepEqual([refused.structuredContent.printOutcome, refused.structuredContent.code], ["not-sent", "printer-not-ready"]);
+  assert.deepEqual((await run.events()).map(({ action }) => action), events);
+});
+
+test("a chosen external spool is sent for hand feeding unless the person was told it wouldn't need any", async t => {
+  const loaded = { loaded: true };
+  await Promise.all([
+    // Never told: refused in whichever report first shows it.
+    [false, [{}], undefined, []],
+    [false, [loaded, {}], undefined, []],
+    [false, [loaded, loaded, {}], undefined, ["upload"]],
+    [false, [loaded], [], ["upload", "publish"]],
+    // Told, or a client that doesn't say: Studio's warning, and the print is sent.
+    [true, [{}], [248], ["upload", "publish"]],
+    [true, [loaded], [], ["upload", "publish"]],
+    [undefined, [loaded, loaded, {}], [248], ["upload", "publish"]],
+  ].map(async ([manualFeed, reports, manual, events]) => {
+    const [first, ...later] = reports.map(change => softRack(7, change)), label = JSON.stringify([manualFeed, reports]);
+    const run = await server(t, first, { file: soft, afterMatch: later });
+    const result = await run.print({ ...chosen, expected_spools: [{ ...expected[0], manualFeed: false }, { ...expected[1], manualFeed }] });
+    assert.equal(!!result.isError, !manual, label + result.content?.[0]?.text);
+    assert.deepEqual((await run.events()).map(({ action }) => action), events, label);
+    if (manual) return assert.deepEqual(JSON.parse(result.content[0].text).manualFeedSlots ?? [], manual, label);
+    assert.match(result.content[0].text, /8-Ext isn't in its hotend yet.*It was ready when you chose it/);
+    assert.deepEqual([result.structuredContent.printOutcome, result.structuredContent.code], ["not-sent", "printer-not-ready"]);
+  }));
+});
+
 const expected = [{ index: 1, slot: 28, colour: WHITE, material: "PLA", filamentId: "GFA00" }, { index: 2, slot: 248, colour: BLUE, material: "TPU", filamentId: "GFU06" }];
 const chosen = { auto_match_ams: undefined, ams_slots: [28, 248], expected_spools: expected };
 test("print_3mf stops when a chosen spool changed after the last recheck", async t => {
@@ -729,7 +766,7 @@ test("expected_spools covers only what the plate prints, and never contradicts t
   for (const [expected_spools, reason] of [
     [[expected[0], { ...expected[1], slot: 247 }], /has filament 2 in slot 247, but this print takes it from slot 248/],
     ...[null, {}, "248", [null], [unnumbered], [expected[1], expected[1]], [{ ...expected[1], index: 0 }], [{ ...expected[1], slot: "248" }], [{ ...expected[1], colour: "84C4E3" }],
-      [{ ...expected[1], material: " " }], [{ ...expected[1], filamentId: undefined }]].map(value => [value, /Invalid expected_spools/]),
+      [{ ...expected[1], material: " " }], [{ ...expected[1], filamentId: undefined }], [{ ...expected[1], manualFeed: null }], [{ ...expected[1], manualFeed: "false" }]].map(value => [value, /Invalid expected_spools/]),
   ]) {
     const refused = await run.print({ ...chosen, expected_spools });
     assert.equal(refused.isError, true, JSON.stringify(expected_spools));
@@ -786,6 +823,22 @@ test("a loaded external spool is suggested before an equal one that a person mus
     assert.deepEqual([picked.mapping, picked.problems], [[{ index: 1, slot: 28 }, { index: 2, slot: byHand }], []]);
     assert.deepEqual(picked.trays.filter(tray => tray.manualFeedNote).map(tray => tray.slot), [byHand]);
   }));
+});
+
+test("a painted part of a sliced plate gets a spool that a person must load only when they choose it", async t => {
+  const body = { index: 1, colour: WHITE }, paint = { index: 2, colour: BLUE }, both = [{ index: 1, slot: 28 }, { index: 2, slot: 248 }];
+  const run = await server(t, softRack(), { file: soft });
+  for (const extra of [{}, { chosen: [{ index: 1, slot: 28 }] }]) {
+    const answer = await run.propose([body], { painted: [paint], ...extra });
+    assert.deepEqual([answer.mapping, answer.problems.map(({ code, index }) => [code, index])], [undefined, [["manual-feed", 2]]]);
+    assert.match(answer.problems[0].message, /^A painted part of this model needs 8-Ext .*8-Ext isn't in its hotend yet.*Load it first, or choose it for filament 2 to print anyway\.$/);
+  }
+  const picked = await run.propose([body, paint], { chosen: both });
+  assert.deepEqual([picked.mapping, picked.problems], [both, []]);
+  const loaded = await (await server(t, softRack(7, { loaded: true }), { file: soft })).propose([body], { painted: [paint] });
+  assert.deepEqual([loaded.mapping, loaded.problems], [both, []]);
+  const other = await (await server(t, twoSoftDocks(), { file: soft })).propose([body], { painted: [paint] });
+  assert.deepEqual([other.mapping, other.problems], [[both[0], { index: 2, slot: 247 }], []]);
 });
 
 test("a sliced plate's proposal explains an external spool it can't use", async t => {

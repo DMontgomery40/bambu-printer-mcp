@@ -20,3 +20,5 @@ export declare function h3cRackSlot(value: number): {
 export declare function h3cTrayLabel(value: number): string;
 /** Studio's warning for an external spool whose hotend is empty (SelectMachine.cpp CheckWarningSlotNotLoaded): it still sends the print. */
 export declare function h3cManualFeedNote(value: number): string;
+/** Why auto_match_ams doesn't print from that spool. Studio leaves it to a person too (DevMapping.h:80, allow_manual_feed). */
+export declare function h3cManualFeedRefusal(value: number): string;

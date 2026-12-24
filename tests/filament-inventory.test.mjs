@@ -688,8 +688,6 @@ test("an H3C's 2.85 mm external spool is offered with its own hotend and profile
   assert.match(byColour.proposal[1].note, /is loaded on 8-Ext.* in 2\.85 mm TPU\. Closest here/);
   const picked = await propose({...ask, filaments: [BLACK, blue], chosen: [{index: 1, slot: 28}, {index: 2, slot: 248}]});
   assert.deepEqual(picked.mapping, [{index: 1, slot: 28}, {index: 2, slot: 248}]);
-  const nine = Array.from({length: 9}, (_, i) => ({index: i + 1}));
-  assert.equal((await propose({...ask, filaments: nine})).problems[0].code, "nozzle-mismatch", "eight PLA docks can't take nine parts");
   assert.equal((await propose({...ask, single: {}})).single.selectedSlot, 28);
   // Nobody has loaded this one, so it waits for a person to pick it.
   for (const single of [{feed: "external"}, {material: "TPU"}]) {
@@ -716,6 +714,73 @@ test("an H3C's 2.85 mm external spool is offered with its own hotend and profile
     const answer = await propose(args);
     assert.ok(!offered(answer).includes(248));
     assert.match(answer.unavailable.find(row => row.slot === 248).reason, reason);
+  }
+});
+
+/** Eight AMS-3H docks and dock 8's 2.85 mm external spool, each with a profile. */
+async function softNine(t, {soft, ams = {}} = {}) {
+  const {fitTpu285} = await import("./support/h3c.mjs");
+  const profile = (filament_id, flow, diameter) => [filament_id + ".json", {name: filament_id, filament_id, compatible_printers: ["Bambu Lab H3C 0.4 nozzle"],
+    filament_extruder_variant: ["Direct Drive " + flow], filament_diameter: [diameter]}];
+  const {propose} = await nineDockServer(t, {docks: [], extraFiles: Object.fromEntries([profile("GFA00", "Standard", "1.75"), profile("GFU02", "Standard", "1.75"), profile("GFU06", "TPU285", "2.85")]),
+    change: status => {
+      for (const [dock, spool] of Object.entries(ams)) {
+        Object.assign(status.raw.ams.ams[0].tray[dock], spool);
+        status.raw.device.nozzle.info[dock].fila_id = spool.tray_info_idx;
+      }
+      return fitTpu285(status, 7, soft);
+    }});
+  return args => propose({per_filament_nozzles: true, ...args});
+}
+const parts = count => Array.from({length: count}, (_, i) => ({index: i + 1}));
+const NINE = [28, 29, 30, 31, 32, 33, 34, 36, 248];
+
+test("nine parts on eight AMS-3H spools and a 2.85 mm one wait for a person's choice, which then prints", async t => {
+  for (const soft of [{loaded: true}, {}]) {
+    const propose = await softNine(t, {soft});
+    const answer = await propose({filaments: parts(9)});
+    // Nobody asked for soft TPU, so it's not suggested. The other eight are, and only the last part is left to choose.
+    assert.deepEqual([slots(answer.proposal), answer.mapping], [[...NINE.slice(0, 8), undefined], undefined]);
+    assert.deepEqual(answer.problems, [{code: "choices-incomplete", index: 9,
+      message: "Only 2.85 mm TPU on 8-Ext · 0.4 mm TPU285 is left for “Part 9”, and the model doesn’t ask for it there. Choose the spools yourself to print this plate."}]);
+    const picked = await propose({filaments: parts(9), chosen: NINE.map((slot, i) => ({index: i + 1, slot}))});
+    assert.deepEqual([slots(picked.mapping), picked.problems], [NINE, []]);
+    // A part that asks for it completes the plate by itself.
+    const asked = await propose({filaments: parts(9).map(part => part.index === 4 ? {...part, material: "TPU"} : part)});
+    assert.deepEqual([asked.problems, asked.mapping.find(({index}) => index === 4)], [[], {index: 4, slot: 248}]);
+    // The same goes for a painted part. A tenth filament is still one too many.
+    assert.deepEqual((await propose({filaments: parts(8), painted: [{index: 9}, {index: 10}]})).problems.map(({code, index}) => [code, index]), [["choices-incomplete", 9], ["nozzle-mismatch", 10]]);
+    for (const extra of [{filaments: parts(10)}, {filaments: parts(9), painted: [{index: 10}]}])
+      assert.deepEqual((await propose(extra)).problems.map(({code}) => code), ["nozzle-mismatch"]);
+  }
+});
+
+test("a part that can use either TPU takes the external one when the rest need every AMS-3H spool", async t => {
+  const propose = await softNine(t, {soft: {loaded: true}, ams: {5: {tray_type: "TPU", tray_info_idx: "GFU02"}}});
+  const ask = count => propose({filaments: parts(count).map(part => part.index === 1 ? {...part, material: "TPU"} : part)});
+  const full = await ask(9);
+  assert.deepEqual([full.problems, full.mapping[0].slot, slots(full.mapping).sort((a, b) => a - b)], [[], 248, NINE]);
+  // With an AMS-3H spool to spare, nothing changes.
+  assert.equal((await ask(8)).mapping[0].slot, 33);
+});
+
+test("a painted part of an unsliced plate gets a spool that a person must load only when they choose it", async t => {
+  const blue = {index: 2, colour: "#84C4E3", material: "TPU"}, body = [{index: 1, slot: 28}], both = [...body, {index: 2, slot: 248}];
+  const propose = await softNine(t);
+  for (const extra of [{}, {chosen: body}]) {
+    const answer = await propose({filaments: [BLACK], painted: [blue], ...extra});
+    assert.deepEqual([answer.mapping, answer.problems.map(({code, index}) => [code, index])], [undefined, [["manual-feed", 2]]]);
+    assert.match(answer.problems[0].message, /8-Ext isn't in its hotend yet.*choose it for filament 2 to print anyway\.$/);
+  }
+  const picked = await propose({filaments: [BLACK, blue], chosen: both});
+  assert.deepEqual([picked.mapping, picked.problems], [both, []]);
+  // A slot this plate never prints needs no spool loaded for it.
+  const idle = await propose({filaments: [BLACK], painted: [{...blue, prints: false}]});
+  assert.deepEqual([idle.problems, slots(idle.mapping).includes(248)], [[], false]);
+  // Loaded, or with the same material in the AMS-3H, nobody has to be asked.
+  for (const [options, slot] of [[{soft: {loaded: true}}, 248], [{ams: {5: {tray_type: "TPU", tray_info_idx: "GFU02"}}}, 33]]) {
+    const answer = await (await softNine(t, options))({filaments: [BLACK], painted: [blue]});
+    assert.deepEqual([answer.mapping, answer.problems], [[...body, {index: 2, slot}], []]);
   }
 });
 
