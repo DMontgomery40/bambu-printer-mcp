@@ -100,6 +100,12 @@ export declare function discoverFilamentPresets(options: {
     presets: FilamentPresetSummary[];
 };
 /** Validate CustomFilamentSpec bounds against the target printer's hardware ceilings. */
+/**
+ * Merge explicit caller filament_colours with colours compiled from custom_filaments.
+ * Preserves per-slot custom colours even when mixed with null entries, and expands
+ * a single explicit colour if the custom_filaments array covers multiple slots.
+ */
+export declare function mergeCustomFilamentColours(explicitColours: (string | undefined)[] | undefined, compiledColours: (string | undefined)[], targetCount: number): (string | undefined)[] | undefined;
 export declare function validateCustomFilamentSpec(spec: CustomFilamentSpec, model?: string): void;
 /**
  * Resolve a CustomFilamentSpec against the installed BBL profile tree for the target

@@ -187,6 +187,35 @@ function parseEntries(bytes) {
         return fail('unreferenced local ZIP data before the central directory');
     return entries;
 }
+async function inflateVerifiedEntry(entry) {
+    let data;
+    try {
+        data = entry.method === 0 ? entry.data : await inflate(entry.data, { maxOutputLength: Math.max(1, entry.uncompressed) });
+    }
+    catch {
+        return fail(`entry inflation exceeds its declared size or is corrupt: '${entry.name}'`);
+    }
+    if (data.length !== entry.uncompressed)
+        return fail(`uncompressed entry size mismatch for '${entry.name}'`);
+    if (crc32(data) !== entry.crc)
+        return fail(`entry CRC mismatch for '${entry.name}'`);
+    return data;
+}
+/**
+ * Inspect verified ZIP entries without inflating meshes, then inflate only named entries under
+ * archive.ts's fixed bounds (MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, native maxOutputLength, CRC32).
+ */
+export function inspectSafe3mfEntries(bytes) {
+    const entries = parseEntries(bytes);
+    const byName = new Map(entries.map(entry => [entry.name, entry]));
+    return {
+        has: (name) => byName.has(name),
+        read: async (name) => {
+            const entry = byName.get(name);
+            return entry ? inflateVerifiedEntry(entry) : undefined;
+        },
+    };
+}
 /** Bounded native inflation prevents false size fields from making JSZip allocate
  * unbounded output. Populate JSZip only with the verified, uniquely named bytes. */
 export async function loadSafe3mfArchive(bytes) {

@@ -60,7 +60,7 @@ import { assertSupportedTarget, isStatusOnlyModel, statusOnlyPrinterName, status
 import { isDualNozzleModel, normalizeModel } from "./safety/limits.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safety/artifact.js";
 import { assertH3cFilamentPath, detectProfilesRoot, flattenByName, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
-import { compileCustomFilamentProfile, CUSTOM_FILAMENT_SPEC_SCHEMA, discoverFilamentPresets, FILAMENT_PRESETS_OUTPUT_SCHEMA, filamentOpacity, normalizeFilamentColour, } from "./slicer/filament-presets.js";
+import { compileCustomFilamentProfile, mergeCustomFilamentColours, CUSTOM_FILAMENT_SPEC_SCHEMA, discoverFilamentPresets, FILAMENT_PRESETS_OUTPUT_SCHEMA, filamentOpacity, normalizeFilamentColour, } from "./slicer/filament-presets.js";
 import { materializeOrcaProfilesRoot } from "./slicer/orca-profile-cache.js";
 import { buildAmsSlotRequest, filamentProfileFields } from "./ams-slot.js";
 import { isConfiguredDefaultHost, resolveBambuHostCredentials } from "./host-credentials.js";
@@ -2304,8 +2304,9 @@ class BambuPrinterMCPServer {
             compiledColours.push(compiled.colour);
         }
         sliceBambuOptions.loadFilaments = resolvedPaths.join(";");
-        if (!sliceBambuOptions.filamentColours && compiledColours.every((c) => typeof c === "string")) {
-            sliceBambuOptions.filamentColours = compiledColours;
+        const mergedColours = mergeCustomFilamentColours(sliceBambuOptions.filamentColours, compiledColours, resolvedPaths.length);
+        if (mergedColours) {
+            sliceBambuOptions.filamentColours = mergedColours;
         }
     }
     /**

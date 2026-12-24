@@ -563,6 +563,24 @@ function normalizeForCli(flat, kind, leafName) {
  * process template for a different number of filaments (e.g. a 2-colour plate
  * using a 1-colour project template), Bambu Studio rejects the mismatched size.
  */
+/**
+ * Merge caller/custom positional filament colours with a 3MF project's embedded
+ * filament_colour list:
+ * - When a single profile was expanded across a multi-slot project, expand a
+ *   single colour entry alongside it so length matches targetCount.
+ * - For mixed [custom, null] entries (where null slots carry undefined), keep
+ *   each custom colour and fall back per slot to the project's colour.
+ */
+export function resolveFilamentColoursForBundle(optionColours, projectColours, targetCount, expandedFromSingle = false) {
+    if (!optionColours || optionColours.length === 0)
+        return projectColours;
+    const expanded = expandedFromSingle && optionColours.length === 1 && targetCount > 1
+        ? Array(targetCount).fill(optionColours[0])
+        : optionColours;
+    if (expanded.length !== targetCount)
+        return expanded;
+    return expanded.map((colour, index) => colour ?? projectColours?.[index]);
+}
 export function stripMismatchedFlushVolumes(processFlat, filamentCount) {
     if (filamentCount <= 0)
         return false;

@@ -2,9 +2,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import JSZip from "jszip";
 import { SaxesParser } from "saxes";
-import { readBoundedPrintFile, readSafe3mfArchive } from "../safety/archive.js";
+import { inspectSafe3mfEntries, loadSafe3mfArchive, readBoundedPrintFile, readSafe3mfArchive } from "../safety/archive.js";
 /** Encode text for a quoted XML attribute, preserving whitespace through XML parsing. */
 export function xmlAttribute(value) {
     const entities = { "&": "&amp;", '"': "&quot;", "'": "&apos;", "<": "&lt;", ">": "&gt;", "\t": "&#9;", "\n": "&#10;", "\r": "&#13;" };
@@ -79,22 +78,19 @@ export async function sanitizePartialStudio3mf(filePath, workDir) {
     catch {
         return filePath;
     }
-    let central;
+    let inspected;
     try {
-        central = await JSZip.loadAsync(bytes);
+        inspected = inspectSafe3mfEntries(bytes);
     }
     catch {
         return filePath;
     }
-    if (central.file("Metadata/project_settings.config"))
-        return filePath;
-    const centralRoot = central.file("3D/3dmodel.model");
-    if (!centralRoot)
+    if (inspected.has("Metadata/project_settings.config") || !inspected.has("3D/3dmodel.model"))
         return filePath;
     let centralRootSample;
     try {
-        const rawRoot = await centralRoot.async("nodebuffer");
-        if (rawRoot.length > 256 * 1024 * 1024)
+        const rawRoot = await inspected.read("3D/3dmodel.model");
+        if (!rawRoot)
             return filePath;
         // Metadata sits at the top or bottom of <model>; avoid decoding huge inline-mesh bodies unless metadata matches.
         centralRootSample = rawRoot.length > 128 * 1024
@@ -108,7 +104,7 @@ export async function sanitizePartialStudio3mf(filePath, workDir) {
         return filePath;
     let zip;
     try {
-        ({ zip } = await readSafe3mfArchive(filePath));
+        zip = await loadSafe3mfArchive(bytes);
     }
     catch {
         return filePath;

@@ -383,6 +383,23 @@ function assertRange(value, label, min, max, integer = false) {
     }
 }
 /** Validate CustomFilamentSpec bounds against the target printer's hardware ceilings. */
+/**
+ * Merge explicit caller filament_colours with colours compiled from custom_filaments.
+ * Preserves per-slot custom colours even when mixed with null entries, and expands
+ * a single explicit colour if the custom_filaments array covers multiple slots.
+ */
+export function mergeCustomFilamentColours(explicitColours, compiledColours, targetCount) {
+    const hasCompiled = compiledColours.some((c) => typeof c === "string");
+    if (!explicitColours || explicitColours.length === 0) {
+        return hasCompiled ? compiledColours : undefined;
+    }
+    const expandedExplicit = explicitColours.length === 1 && targetCount > 1
+        ? Array(targetCount).fill(explicitColours[0])
+        : explicitColours;
+    if (expandedExplicit.length !== targetCount)
+        return expandedExplicit;
+    return expandedExplicit.map((colour, index) => colour ?? compiledColours[index]);
+}
 export function validateCustomFilamentSpec(spec, model) {
     if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
         throw new Error("Custom filament must be an object.");

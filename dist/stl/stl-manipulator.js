@@ -15,7 +15,7 @@ import * as crypto from 'crypto';
 import { spawn } from 'child_process';
 import { keepSlice, restoreSlice, sliceCacheKey } from '../slicer/slice-cache.js';
 import { listModelPlates } from '../counterpart/model-plates.js';
-import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, stripMismatchedFlushVolumes } from '../slicer/profile-flatten.js';
+import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, resolveFilamentColoursForBundle, stripMismatchedFlushVolumes } from '../slicer/profile-flatten.js';
 import { plainSlicerError, UNKNOWN_SLICER_ERROR } from '../slicer/slicer-messages.js';
 import { bambuCliExitCode } from '../slicer/cli-exit-codes.js';
 import { applyProcessOverrides } from '../slicer/process-overrides.js';
@@ -541,7 +541,7 @@ export class STLManipulator extends EventEmitter {
             bedType: this.resolveBambuStudioBedType(bambuOptions?.bedType),
             nozzleVolumeType: bambuOptions?.nozzleVolumeType,
             filamentNozzles: bambuOptions?.filamentNozzles,
-            filamentColours: bambuOptions?.filamentColours ?? bundle.filamentColours,
+            filamentColours: resolveFilamentColoursForBundle(bambuOptions?.filamentColours, bundle.filamentColours, filaments.length, bundle.expandedFromSingle),
             projectTowerPosition: bundle.projectTowerPosition,
             sourceProfiles: {
                 machine: isBundledFile(machinePath) ? undefined : machine,
@@ -629,7 +629,7 @@ export class STLManipulator extends EventEmitter {
         const projectTowerPosition = Object.fromEntries(['wipe_tower_x', 'wipe_tower_y']
             .filter(key => data[key] !== undefined).map(key => [key, data[key]]));
         if (bundle.filamentPaths.length === 1) {
-            return { ...bundle, filamentPaths: Array(count).fill(bundle.filamentPaths[0]), filamentColours: colours, projectTowerPosition };
+            return { ...bundle, filamentPaths: Array(count).fill(bundle.filamentPaths[0]), filamentColours: colours, expandedFromSingle: count > 1, projectTowerPosition };
         }
         if (bundle.filamentPaths.length !== count) {
             throw new Error(`Project declares ${count} filament slots, but ${bundle.filamentPaths.length} profiles were supplied. Provide one profile for all slots or one per slot.`);

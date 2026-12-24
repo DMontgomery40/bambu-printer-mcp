@@ -94,6 +94,7 @@ import { withPrinterOperation, withPrintSnapshot, uniquePrintName } from "./safe
 import { assertH3cFilamentPath, detectProfilesRoot, flattenByName, resolveBblFilamentProfile } from "./slicer/profile-flatten.js";
 import {
   compileCustomFilamentProfile,
+  mergeCustomFilamentColours,
   CUSTOM_FILAMENT_SPEC_SCHEMA,
   discoverFilamentPresets,
   FILAMENT_PRESETS_OUTPUT_SCHEMA,
@@ -2746,8 +2747,9 @@ class BambuPrinterMCPServer {
     }
 
     sliceBambuOptions.loadFilaments = resolvedPaths.join(";");
-    if (!sliceBambuOptions.filamentColours && compiledColours.every((c): c is string => typeof c === "string")) {
-      sliceBambuOptions.filamentColours = compiledColours;
+    const mergedColours = mergeCustomFilamentColours(sliceBambuOptions.filamentColours, compiledColours, resolvedPaths.length);
+    if (mergedColours) {
+      sliceBambuOptions.filamentColours = mergedColours;
     }
   }
 

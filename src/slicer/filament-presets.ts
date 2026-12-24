@@ -474,6 +474,27 @@ function assertRange(value: number | undefined | null, label: string, min: numbe
 }
 
 /** Validate CustomFilamentSpec bounds against the target printer's hardware ceilings. */
+/**
+ * Merge explicit caller filament_colours with colours compiled from custom_filaments.
+ * Preserves per-slot custom colours even when mixed with null entries, and expands
+ * a single explicit colour if the custom_filaments array covers multiple slots.
+ */
+export function mergeCustomFilamentColours(
+  explicitColours: (string | undefined)[] | undefined,
+  compiledColours: (string | undefined)[],
+  targetCount: number
+): (string | undefined)[] | undefined {
+  const hasCompiled = compiledColours.some((c): c is string => typeof c === "string");
+  if (!explicitColours || explicitColours.length === 0) {
+    return hasCompiled ? compiledColours : undefined;
+  }
+  const expandedExplicit = explicitColours.length === 1 && targetCount > 1
+    ? Array(targetCount).fill(explicitColours[0])
+    : explicitColours;
+  if (expandedExplicit.length !== targetCount) return expandedExplicit;
+  return expandedExplicit.map((colour, index) => colour ?? compiledColours[index]);
+}
+
 export function validateCustomFilamentSpec(spec: CustomFilamentSpec, model?: string): void {
   if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
     throw new Error("Custom filament must be an object.");

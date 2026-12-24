@@ -40,7 +40,7 @@ export interface BambuSliceOptions {
     skipObjects?: string;
     loadFilaments?: string;
     loadFilamentIds?: string;
-    filamentColours?: string[];
+    filamentColours?: (string | undefined)[];
     bedType?: string;
     nozzleType?: string;
     nozzleVolumeType?: StudioFlow;

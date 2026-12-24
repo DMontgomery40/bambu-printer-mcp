@@ -124,6 +124,15 @@ export declare const DEFAULT_FILAMENT_COLOUR = "#00AE42";
  * process template for a different number of filaments (e.g. a 2-colour plate
  * using a 1-colour project template), Bambu Studio rejects the mismatched size.
  */
+/**
+ * Merge caller/custom positional filament colours with a 3MF project's embedded
+ * filament_colour list:
+ * - When a single profile was expanded across a multi-slot project, expand a
+ *   single colour entry alongside it so length matches targetCount.
+ * - For mixed [custom, null] entries (where null slots carry undefined), keep
+ *   each custom colour and fall back per slot to the project's colour.
+ */
+export declare function resolveFilamentColoursForBundle(optionColours: (string | undefined)[] | undefined, projectColours: string[] | undefined, targetCount: number, expandedFromSingle?: boolean): (string | undefined)[] | undefined;
 export declare function stripMismatchedFlushVolumes(processFlat: Record<string, unknown>, filamentCount: number): boolean;
 /**
  * Flatten the leaf profiles, post-process for CLI, and write to temp files.
