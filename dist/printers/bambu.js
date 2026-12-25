@@ -35,6 +35,7 @@ import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRem
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
 import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount } from "../studio-print-options.js";
 import { Client as FTPClient } from "basic-ftp";
+import { acceptUnspecifiedPasvHost } from "./ftp-passive.js";
 import { pinProxiedFtps } from "./ftp-proxy.js";
 import { uploadBytes } from "./ftp-upload.js";
 import { mergeBambuReport } from "./report-merge.js";
@@ -2207,7 +2208,7 @@ export class BambuImplementation {
     }
     async getFiles(host, serial, token, model) {
         assertBambuToken(token);
-        const client = new FTPClient(15000);
+        const client = acceptUnspecifiedPasvHost(new FTPClient(15000));
         const directories = ["cache", "timelapse", "logs"];
         const filesByDirectory = {};
         const missingDirectories = [];
@@ -2502,7 +2503,7 @@ export class BambuImplementation {
     }
     async ftpDownload(host, token, remotePath, localPath) {
         assertBambuToken(token);
-        const client = new FTPClient(15000);
+        const client = acceptUnspecifiedPasvHost(new FTPClient(15000));
         try {
             await client.access({ host, port: 990, user: "bblp", password: token, secure: "implicit", secureOptions: ftpsSecureOptions(host) });
             pinProxiedFtps(client, host);
@@ -2826,7 +2827,7 @@ export class BambuImplementation {
      */
     async ftpDelete(host, token, remotePath) {
         assertBambuToken(token);
-        const client = new FTPClient(15000);
+        const client = acceptUnspecifiedPasvHost(new FTPClient(15000));
         try {
             await client.access({
                 host,
@@ -2853,7 +2854,7 @@ export class BambuImplementation {
      */
     async ftpUpload(host, token, localPath, remotePath, onProgress) {
         assertBambuToken(token);
-        const client = new FTPClient(15000);
+        const client = acceptUnspecifiedPasvHost(new FTPClient(15000));
         try {
             await client.access({
                 host,

@@ -35,6 +35,7 @@ import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRem
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
 import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "../studio-print-options.js";
 import { Client as FTPClient, type FileInfo } from "basic-ftp";
+import { acceptUnspecifiedPasvHost } from "./ftp-passive.js";
 import { pinProxiedFtps } from "./ftp-proxy.js";
 import { uploadBytes } from "./ftp-upload.js";
 import { mergeBambuReport } from "./report-merge.js";
@@ -2400,7 +2401,7 @@ export class BambuImplementation {
 
   async getFiles(host: string, serial: string, token: string, model?: string) {
     assertBambuToken(token);
-    const client = new FTPClient(15_000);
+    const client = acceptUnspecifiedPasvHost(new FTPClient(15_000));
     const directories = ["cache", "timelapse", "logs"];
     const filesByDirectory: Record<string, string[]> = {};
     const missingDirectories: string[] = [];
@@ -2663,7 +2664,7 @@ export class BambuImplementation {
 
   private async ftpDownload(host: string, token: string, remotePath: string, localPath: string): Promise<void> {
     assertBambuToken(token);
-    const client = new FTPClient(15_000);
+    const client = acceptUnspecifiedPasvHost(new FTPClient(15_000));
     try {
       await client.access({ host, port: 990, user: "bblp", password: token, secure: "implicit", secureOptions: ftpsSecureOptions(host) });
       pinProxiedFtps(client, host);
@@ -3065,7 +3066,7 @@ export class BambuImplementation {
    */
   private async ftpDelete(host: string, token: string, remotePath: string): Promise<void> {
     assertBambuToken(token);
-    const client = new FTPClient(15_000);
+    const client = acceptUnspecifiedPasvHost(new FTPClient(15_000));
     try {
       await client.access({
         host,
@@ -3098,7 +3099,7 @@ export class BambuImplementation {
     onProgress?: (sent: number, total: number) => void
   ): Promise<void> {
     assertBambuToken(token);
-    const client = new FTPClient(15_000);
+    const client = acceptUnspecifiedPasvHost(new FTPClient(15_000));
     try {
       await client.access({
         host,
