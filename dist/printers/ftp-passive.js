@@ -24,7 +24,9 @@ export function acceptUnspecifiedPasvHost(client) {
             client.prepareTransfer = enterPassiveModeIPv6;
             return response;
         }
-        catch {
+        catch (err) {
+            if (ftp.closed)
+                throw err;
             const response = await passiveIPv4ControlHost(ftp);
             client.prepareTransfer = passiveIPv4ControlHost;
             return response;

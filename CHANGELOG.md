@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## [1.1.136] – 2026-12-25
 
-- Fix FTPS transfers on printers that refuse `EPSV` and answer `PASV` with `0.0.0.0` (seen on the A1 mini), where `basic-ftp` 6 rejected every data connection with "PASV returned another host (0.0.0.0)", breaking `list_printer_files`, `print_3mf`, uploads, downloads and deletes:
-  - Add `acceptUnspecifiedPasvHost` (`src/printers/ftp-passive.ts`) and apply it to every `basic-ftp` client in `src/printers/bambu.ts`. It tries `EPSV` first, treats a `PASV` host of `0.0.0.0` as the control host, and keeps refusing any other mismatched host, so it doesn't use `allowSeparateTransferHost` or weaken `basic-ftp`'s bounce protection. `pinProxiedFtps` still overrides it for loopback relays.
-- Validation ran `tests/ftp-passive.test.mjs` (fake FTP server: `PASV 0.0.0.0` lists, `PASV 10.9.9.9` is refused without a data connection, `EPSV` is still preferred), `tests/behavior.test.mjs`, full `npm test` (five installed-Bambu-Studio slicing tests fail identically on unmodified `main` on the test machine), and a live read-only `list_printer_files` on an A1 mini with unpatched `basic-ftp` 6.2.6 that fails on 1.1.135 and succeeds with this change; no print was started.
+- Fix FTPS transfers on printers that refuse `EPSV` and answer `PASV` with `0.0.0.0` (reported and fixed by Doug Alcorn / `dougalcorn` in `#240` for Bambu Lab A1 mini), where `basic-ftp` 6 rejected every data connection with `PASV returned another host (0.0.0.0)`, breaking `list_printer_files`, `print_3mf`, uploads, and downloads (and wrapping the delete client for consistency):
+  - Add `acceptUnspecifiedPasvHost` (`src/printers/ftp-passive.ts`) and apply it to every `basic-ftp` client in `src/printers/bambu.ts`. It tries `EPSV` first, treats a `PASV` host of `0.0.0.0` as the already-connected control host, and keeps refusing any other mismatched host without enabling `allowSeparateTransferHost`.
+  - Allow `0.0.0.0` alongside the pinned printer host in `pinProxiedFtps` (`src/printers/ftp-proxy.ts`) while continuing to connect strictly to the pinned printer IP and reject mismatched hosts, invalid octets, and privileged ports.
+- Validation ran `tests/ftp-passive.test.mjs`, `tests/ftp-proxy.test.mjs`, `tests/behavior.test.mjs`, `npm test`, `npm run package:mcpb`, and `npm --prefix site run build`, alongside the contributor's live read-only `list_printer_files` check on an A1 mini with unpatched `basic-ftp` 6.2.6; no maintainer physical print was started.
 
 ## [1.1.135] – 2026-12-24
 

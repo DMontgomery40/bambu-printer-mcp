@@ -85,3 +85,58 @@ test("EPSV is still tried first and used when the server supports it", async t =
   assert.ok(server.commands.includes("EPSV"));
   assert.ok(!server.commands.includes("PASV"));
 });
+
+test("IPv4-mapped control hosts, disconnected sockets, and closed EPSV disconnects behave safely", async () => {
+  const client = acceptUnspecifiedPasvHost(new Client(5_000));
+  // IPv4-mapped IPv6 control peer: 0.0.0.0 and matching IPv4 dial the normalized control host; mismatched host is refused.
+  for (const [pasv, shouldAllow] of [["0,0,0,0,150,18", true], ["192,0,2,10,150,18", true], ["10,9,9,9,150,18", false]]) {
+    const fresh = acceptUnspecifiedPasvHost(new Client(5_000));
+    let connected = null;
+    const ftp = {
+      closed: false,
+      timeout: 5_000,
+      ipFamily: undefined,
+      socket: {remoteAddress: "::ffff:192.0.2.10"},
+      _newSocket: () => ({
+        setTimeout() {},
+        on() {},
+        removeListener() {},
+        connect(options, cb) { connected = options; cb(); },
+      }),
+      request: async cmd => {
+        if (cmd === "EPSV") throw new Error("502 EPSV not implemented");
+        return {code: 227, message: `227 Entering Passive Mode (${pasv})`};
+      },
+    };
+    if (shouldAllow) {
+      await fresh.prepareTransfer(ftp);
+      assert.deepEqual({host: connected.host, port: connected.port}, {host: "192.0.2.10", port: 150 * 256 + 18});
+    } else {
+      await assert.rejects(fresh.prepareTransfer(ftp), /different host \(10\.9\.9\.9\) than the printer \(192\.0\.2\.10\)/);
+      assert.equal(connected, null);
+    }
+  }
+  // Disconnected control socket refuses PASV before opening a data connection.
+  await assert.rejects(client.prepareTransfer({
+    closed: false,
+    socket: {remoteAddress: undefined},
+    request: async cmd => {
+      if (cmd === "EPSV") throw new Error("502 EPSV not implemented");
+      return {code: 227, message: "227 Entering Passive Mode (0,0,0,0,150,18)"};
+    },
+  }), /Control socket is disconnected/);
+  // If the control connection closes during EPSV, rethrow that error without attempting PASV.
+  const commands = [];
+  const closedClient = acceptUnspecifiedPasvHost(new Client(5_000));
+  const ftpClosed = {
+    closed: false,
+    socket: {remoteAddress: "192.0.2.10"},
+    request: async cmd => {
+      commands.push(cmd);
+      ftpClosed.closed = true;
+      throw new Error("control socket reset");
+    },
+  };
+  await assert.rejects(closedClient.prepareTransfer(ftpClosed), /control socket reset/);
+  assert.deepEqual(commands, ["EPSV"]);
+});
