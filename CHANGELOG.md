@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fix FTPS transfers on printers that refuse `EPSV` and answer `PASV` with `0.0.0.0` (seen on the A1 mini), where `basic-ftp` 6 rejected every data connection with "PASV returned another host (0.0.0.0)", breaking `list_printer_files`, `print_3mf`, uploads, downloads and deletes:
+  - Add `acceptUnspecifiedPasvHost` (`src/printers/ftp-passive.ts`) and apply it to every `basic-ftp` client in `src/printers/bambu.ts`. It tries `EPSV` first, treats a `PASV` host of `0.0.0.0` as the control host, and keeps refusing any other mismatched host, so it doesn't use `allowSeparateTransferHost` or weaken `basic-ftp`'s bounce protection. `pinProxiedFtps` still overrides it for loopback relays.
+- Validation ran `tests/ftp-passive.test.mjs` (fake FTP server: `PASV 0.0.0.0` lists, `PASV 10.9.9.9` is refused without a data connection, `EPSV` is still preferred), `tests/behavior.test.mjs`, full `npm test` (five installed-Bambu-Studio slicing tests fail identically on unmodified `main` on the test machine), and a live read-only `list_printer_files` on an A1 mini with unpatched `basic-ftp` 6.2.6 that fails on 1.1.135 and succeeds with this change; no print was started.
+
 ## [1.1.135] – 2026-12-24
 
 - Enable Bambu Cloud and authenticated Local network (`bambu_network`) printing and route switching for Bambu Lab H3C:
