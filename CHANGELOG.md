@@ -1,8 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.137] – 2026-12-26
 
-- Accept Studio 2.9.2's exact single-nozzle prime-tower reheat marker `M104 T<heater> S<target> N0 W` in file inspection, while preserving independent hardware/material temperature limits, `T` nozzle checks, exact `N0` syntax, and rejection of single-nozzle `C` and other `W` forms. Bambu Studio 02.09.02.65 emits this line for P2S multi-filament slices ("Wipe tower reheat before wipe"), which previously failed as a missing numeric `W` target.
+- Accept Bambu Studio 2.9.2's exact single-nozzle prime-tower reheat marker `M104 T<heater> S<target> N0 W` in file inspection (reported and fixed by Alex Romanov / `netflash` in `#243` / `#244` for P2S multi-filament slices), while preserving independent hardware/material temperature limits, `T` nozzle checks, exact `N0` syntax, H3C's `I<filament>`-only preparation path, and rejection of single-nozzle `C` and malformed `W` forms.
+- Validation ran `tests/safety/print-file.test.mjs`, `tests/safety/h3c-print-file.test.mjs`, `tests/behavior.test.mjs`, `npm test`, `npm run package:mcpb`, and `npm --prefix site run build`, alongside the contributor's offline inspection of a real Studio `02.09.02.65` P2S 3-PLA `.gcode.3mf` slice; no physical print was started.
 
 ## [1.1.136] – 2026-12-25
 

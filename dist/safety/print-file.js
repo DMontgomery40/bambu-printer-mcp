@@ -877,7 +877,7 @@ export async function inspectPrintFile(filePath, options) {
                     if (position === undefined || target === undefined)
                         fail('missing H3C preheat filament or target');
                     if (args.has('W') || args.has('C')) {
-                        if (args.size !== 4 || !args.has('I') || args.get('N') !== 0 || !Number.isNaN(args.get('W') ?? args.get('C')))
+                        if (args.size !== 4 || !args.has('I') || args.get('N') !== 0 || !/N0(?=$|\s|[A-Z])/i.test(argumentsText) || !Number.isNaN(args.get('W') ?? args.get('C')))
                             fail('unsupported H3C hotend pre-heating or pre-cooling parameters');
                     }
                     else {
@@ -903,11 +903,12 @@ export async function inspectPrintFile(filePath, options) {
                 // `M104 T<heater> S<target> N0 W|C`. Studio 2.9.2 also emits the exact W
                 // form for single-nozzle prime-tower reheats ("Wipe tower reheat before
                 // wipe"). The marker is never a heat target. Accept only that exact form;
-                // T, N and the S target still pass through the independent thermal checks
-                // below, and single-nozzle models never accept the C form.
-                const markers = code === 'M104' ? (dualNozzle ? ['C', 'W'] : ['W']).filter(key => args.has(key)) : [];
+                // T and the S target still pass through the independent thermal checks
+                // below, single-nozzle models never accept the C form, and H3C keeps only
+                // its `I<filament>` preparation syntax above.
+                const markers = code === 'M104' && model !== 'h3c' ? (dualNozzle ? ['C', 'W'] : ['W']).filter(key => args.has(key)) : [];
                 if (markers.length) {
-                    if (markers.length !== 1 || !Number.isNaN(args.get(markers[0])) || args.size !== 4 || args.get('N') !== 0 || !args.has('T') || !args.has('S') || !args.has('N'))
+                    if (markers.length !== 1 || !Number.isNaN(args.get(markers[0])) || args.size !== 4 || args.get('N') !== 0 || !/N0(?=$|\s|[A-Z])/i.test(argumentsText) || !args.has('T') || !args.has('S') || !args.has('N'))
                         fail('unsupported M104 pre-heating or pre-cooling parameters');
                     args.delete(markers[0]);
                     args.delete('N');
