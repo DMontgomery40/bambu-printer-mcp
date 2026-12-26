@@ -296,6 +296,35 @@ test("download_printer_file refuses to overwrite a destination created while dow
   assert.deepEqual(calls.at(-1), ["close"]);
 });
 
+test("download_printer_file preserves atomic no-overwrite via exclusive copy when hard links are unavailable", async t => {
+  const dir = await trackedMkdtemp(path.join(tmpdir(), "download-file-"));
+  const saveOk = path.join(dir, "exfat-ok.avi");
+  const saveRaced = path.join(dir, "exfat-raced.avi");
+  const payload = Buffer.from("exfat-payload-bytes");
+  t.mock.method(fs.promises, "link", async () => {
+    throw Object.assign(new Error("hard links unsupported"), { code: "EISDIR" });
+  });
+  ftp(t, {
+    files: { "/timelapse/ok.avi": payload, "/timelapse/raced.avi": payload },
+    onDownloadStart: remote => {
+      if (remote === "/timelapse/raced.avi") fs.writeFileSync(saveRaced, "winner");
+    },
+  });
+
+  const printer = new BambuImplementation();
+  const ok = await printer.downloadFile(...credentials, "timelapse/ok.avi", saveOk, false);
+  assert.equal(ok.bytes, payload.length);
+  assert.equal(ok.sha256, sha256(payload));
+  assert.deepEqual(fs.readFileSync(saveOk), payload);
+
+  await assert.rejects(
+    printer.downloadFile(...credentials, "timelapse/raced.avi", saveRaced, false),
+    /already exists\. Pass overwrite:true to replace it\. Nothing was saved\./
+  );
+  assert.equal(fs.readFileSync(saveRaced, "utf8"), "winner");
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["exfat-ok.avi", "exfat-raced.avi"]);
+});
+
 test("download_printer_file handles dangling, directory, and file symlinks safely", async t => {
   const dir = await trackedMkdtemp(path.join(tmpdir(), "download-file-"));
   const calls = ftp(t, { files: { "/timelapse/a.avi": Buffer.from("fresh") } });

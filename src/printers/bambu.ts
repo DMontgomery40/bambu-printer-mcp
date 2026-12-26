@@ -3163,12 +3163,42 @@ export class BambuImplementation {
             code === "EISDIR" ||
             code === "EINVAL"
           ) {
-            if (await fs.lstat(destination).catch(missing)) {
-              throw new Error(
-                `download_printer_file: ${destination} already exists. Pass overwrite:true to replace it. Nothing was saved.`
-              );
+            let destHandle: fs.FileHandle;
+            try {
+              destHandle = await fs.open(destination, "wx");
+            } catch (openError) {
+              if ((openError as NodeJS.ErrnoException)?.code === "EEXIST") {
+                throw new Error(
+                  `download_printer_file: ${destination} already exists. Pass overwrite:true to replace it. Nothing was saved.`
+                );
+              }
+              throw openError;
             }
-            await fs.rename(partial, destination);
+            let closePending = true;
+            try {
+              const srcHandle = await fs.open(partial, "r");
+              try {
+                const buffer = Buffer.allocUnsafe(64 * 1024);
+                for (;;) {
+                  const { bytesRead } = await srcHandle.read(buffer, 0, buffer.length, null);
+                  if (bytesRead === 0) break;
+                  for (let offset = 0; offset < bytesRead; ) {
+                    const { bytesWritten } = await destHandle.write(buffer, offset, bytesRead - offset);
+                    if (bytesWritten <= 0) throw new Error("download_printer_file: short local write.");
+                    offset += bytesWritten;
+                  }
+                }
+              } finally {
+                await srcHandle.close().catch(() => {});
+              }
+              closePending = false;
+              await destHandle.close();
+            } catch (copyError) {
+              if (closePending) await destHandle.close().catch(() => {});
+              await fs.rm(destination, { force: true }).catch(() => {});
+              throw copyError;
+            }
+            await fs.rm(partial, { force: true }).catch(() => {});
           } else {
             throw error;
           }
