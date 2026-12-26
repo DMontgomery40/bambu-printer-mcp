@@ -12,6 +12,7 @@
 [![Tested with Node.js 24](https://img.shields.io/badge/tested%20with-Node.js%2024-green.svg)](https://nodejs.org/en/download/)
 [![GitHub stars](https://img.shields.io/github/stars/DMontgomery40/bambu-printer-mcp.svg?style=social&label=Star)](https://github.com/DMontgomery40/bambu-printer-mcp)
 [![Downloads](https://img.shields.io/npm/dm/bambu-printer-mcp.svg)](https://www.npmjs.com/package/bambu-printer-mcp)
+[![Ouroboros Sentinel Verified](https://sentinel.ouroboros-sentinel.workers.dev/badge/DMontgomery40/bambu-printer-mcp.svg)](https://sentinel.ouroboros-sentinel.workers.dev/trust/DMontgomery40/bambu-printer-mcp)
 
 A Bambu Lab-focused MCP server for controlling Bambu printers, manipulating STL files, and managing end-to-end 3MF print workflows from Claude Desktop, Claude Code, or any MCP-compatible client.
 
