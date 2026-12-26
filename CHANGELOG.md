@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Accept Studio 2.9.2's exact single-nozzle prime-tower reheat marker `M104 T<heater> S<target> N0 W` in file inspection, while preserving independent hardware/material temperature limits, `T` nozzle checks, exact `N0` syntax, and rejection of single-nozzle `C` and other `W` forms. Bambu Studio 02.09.02.65 emits this line for P2S multi-filament slices ("Wipe tower reheat before wipe"), which previously failed as a missing numeric `W` target.
+
 ## [1.1.136] – 2026-12-25
 
 - Fix FTPS transfers on printers that refuse `EPSV` and answer `PASV` with `0.0.0.0` (reported and fixed by Doug Alcorn / `dougalcorn` in `#240` for Bambu Lab A1 mini), where `basic-ftp` 6 rejected every data connection with `PASV returned another host (0.0.0.0)`, breaking `list_printer_files`, `print_3mf`, uploads, and downloads (and wrapping the delete client for consistency):
