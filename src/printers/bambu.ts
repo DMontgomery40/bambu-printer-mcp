@@ -9,6 +9,7 @@ import {assertBambuToken} from "../host-credentials.js";
 import {cameraNumber} from "./camera-tools.js";
 import {cameraFrameParser, cameraAuth} from "./camera-wire.js";
 import { createHash, randomBytes } from "node:crypto";
+import { Writable } from "node:stream";
 import { tableText } from "../counterpart/progress.js";
 import { PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
 import { controlReply, refusedControlMessage, type ControlReply } from "../control-reply.js";
@@ -354,12 +355,19 @@ const MAX_PRINTER_FILE_DOWNLOAD_BYTES = 512 * 1024 * 1024;
  * path must stay under cache/, timelapse/ or logs/ with no ".." segments.
  */
 function allowedRemoteFilePath(tool: "delete_printer_file" | "download_printer_file", action: "delete" | "download", filename: string, model: unknown, serial: string): string {
+  if (/[\x00-\x1f\x7f\\]/.test(filename)) {
+    throw new Error(`${tool}: invalid characters in filename (got "${filename}").`);
+  }
   const normalizedFileName = filename.replace(/^\/+/, "");
-  if (normalizedFileName.length === 0) {
+  if (normalizedFileName.trim().length === 0) {
     throw new Error(`${tool}: filename is required.`);
   }
-  if (normalizedFileName.split("/").some((seg) => seg === "..")) {
+  const segments = normalizedFileName.split("/");
+  if (segments.some((seg) => seg === "..")) {
     throw new Error(`${tool}: path traversal segments are not allowed (got "${filename}").`);
+  }
+  if (segments.some((seg) => seg === "" || seg === ".")) {
+    throw new Error(`${tool}: filename contains empty or "." path segments (got "${filename}").`);
   }
   const atRoot = /^\/[^/]+$/.test(filename) && usesRootFileAddressing(model, serial);
   const remotePath = atRoot || normalizedFileName.includes("/")
@@ -3096,11 +3104,18 @@ export class BambuImplementation {
       if (error?.code === "ENOENT") return undefined;
       throw error;
     };
-    const existing = await fs.stat(destination).catch(missing);
-    if (existing?.isDirectory()) {
+    const missingOrLoop = (error: NodeJS.ErrnoException) => {
+      if (error?.code === "ENOENT" || error?.code === "ELOOP") return undefined;
+      throw error;
+    };
+    const existingLink = await fs.lstat(destination).catch(missing);
+    const existingTarget = existingLink?.isSymbolicLink()
+      ? await fs.stat(destination).catch(missingOrLoop)
+      : existingLink;
+    if (existingLink?.isDirectory() || existingTarget?.isDirectory()) {
       throw new Error(`download_printer_file: save_path ${destination} is a directory; pass a file path.`);
     }
-    if (existing && overwrite !== true) {
+    if (existingLink && overwrite !== true) {
       throw new Error(
         `download_printer_file: ${destination} already exists. Pass overwrite:true to replace it. Nothing was downloaded.`
       );
@@ -3113,46 +3128,83 @@ export class BambuImplementation {
 
     const partial = path.join(
       parent,
-      `.${path.basename(destination)}.${randomBytes(6).toString("hex")}.part`
+      `.download-${randomBytes(8).toString("hex")}.part`
     );
     let bytes: number;
+    let sha256: string;
     try {
-      bytes = await this.ftpDownloadFile(host, token, remotePath, partial);
+      const transfer = await this.ftpDownloadFile(host, token, remotePath, partial);
+      bytes = transfer.size;
+      sha256 = transfer.sha256;
       const received = (await fs.stat(partial)).size;
-      if (received !== bytes) {
+      if (transfer.received !== bytes || received !== bytes) {
         throw new Error(
           `download_printer_file: received ${received} of ${bytes} bytes for ${remotePath}; nothing was saved.`
         );
       }
-      await fs.rename(partial, destination);
+      if (overwrite === true) {
+        await fs.rename(partial, destination);
+      } else {
+        try {
+          await fs.link(partial, destination);
+          await fs.rm(partial, { force: true }).catch(() => {});
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException)?.code;
+          if (code === "EEXIST") {
+            throw new Error(
+              `download_printer_file: ${destination} already exists. Pass overwrite:true to replace it. Nothing was saved.`
+            );
+          }
+          if (
+            code === "EPERM" ||
+            code === "ENOTSUP" ||
+            code === "EOPNOTSUPP" ||
+            code === "ENOSYS" ||
+            code === "EISDIR" ||
+            code === "EINVAL"
+          ) {
+            if (await fs.lstat(destination).catch(missing)) {
+              throw new Error(
+                `download_printer_file: ${destination} already exists. Pass overwrite:true to replace it. Nothing was saved.`
+              );
+            }
+            await fs.rename(partial, destination);
+          } else {
+            throw error;
+          }
+        }
+      }
     } catch (error) {
       await fs.rm(partial, { force: true }).catch(() => {});
       throw error;
     }
 
-    const sha256 = createHash("sha256");
-    for await (const chunk of createReadStream(destination)) sha256.update(chunk);
     return {
       status: "success",
       remotePath,
       savedTo: destination,
       bytes,
-      sha256: sha256.digest("hex"),
+      sha256,
     };
   }
 
   /**
-   * Download one SD-card file over FTPS, returning the size the printer
-   * reported before the transfer so the caller can check the bytes received.
+   * Download one SD-card file over FTPS into an exclusively created partial
+   * file, hashing on the fly and aborting immediately if the transfer exceeds
+   * the printer's reported size (which is capped at 512 MiB).
    */
   private async ftpDownloadFile(
     host: string,
     token: string,
     remotePath: string,
     localPath: string
-  ): Promise<number> {
+  ): Promise<{ size: number; received: number; sha256: string }> {
     assertBambuToken(token);
     const client = acceptUnspecifiedPasvHost(new FTPClient(15_000));
+    let handle: fs.FileHandle | undefined;
+    let sink: Writable | undefined;
+    let closing = false;
+    let pendingWrite = Promise.resolve();
     try {
       await client.access({
         host,
@@ -3166,14 +3218,58 @@ export class BambuImplementation {
       await this.waitForTlsSession(client);
       const absoluteRemote = remotePath.startsWith("/") ? remotePath : `/${remotePath}`;
       const size = await client.size(absoluteRemote);
-      if (!Number.isFinite(size) || size <= 0 || size > MAX_PRINTER_FILE_DOWNLOAD_BYTES) {
+      if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_PRINTER_FILE_DOWNLOAD_BYTES) {
         throw new Error(
           `download_printer_file: ${remotePath} is empty, has no readable size, or exceeds the 512 MiB download limit.`
         );
       }
-      await client.downloadTo(localPath, absoluteRemote);
-      return size;
+      handle = await fs.open(localPath, "wx");
+      const fileHandle = handle;
+      const hash = createHash("sha256");
+      let received = 0;
+      sink = new Writable({
+        write(chunk, _encoding, callback) {
+          if (closing) {
+            callback(new Error(`download_printer_file: transfer aborted for ${remotePath}; nothing was saved.`));
+            return;
+          }
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          received += buf.length;
+          if (received > size) {
+            callback(
+              new Error(
+                `download_printer_file: transfer exceeded reported size ${size} bytes for ${remotePath}; nothing was saved.`
+              )
+            );
+            return;
+          }
+          hash.update(buf);
+          const task = (async () => {
+            for (let offset = 0; offset < buf.length; ) {
+              if (closing) throw new Error(`download_printer_file: transfer aborted for ${remotePath}; nothing was saved.`);
+              const { bytesWritten } = await fileHandle.write(buf, offset, buf.length - offset);
+              if (bytesWritten <= 0) throw new Error("download_printer_file: short local write.");
+              offset += bytesWritten;
+            }
+          })();
+          pendingWrite = task.catch(() => {});
+          task.then(() => callback(), callback);
+        },
+      });
+      await client.downloadTo(sink, absoluteRemote);
+      await pendingWrite;
+      const completedHandle = handle;
+      handle = undefined;
+      await completedHandle.close();
+      return { size, received, sha256: hash.digest("hex") };
     } finally {
+      closing = true;
+      if (sink) {
+        sink.on("error", () => {});
+        sink.destroy();
+      }
+      await pendingWrite;
+      await handle?.close().catch(() => {});
       client.close();
     }
   }

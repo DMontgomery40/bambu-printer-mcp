@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client as FTPClient } from "basic-ftp";
@@ -14,7 +16,7 @@ import { BambuImplementation } from "../dist/printers/bambu.js";
 const credentials = ["192.168.1.50", "039TEST", "ACCESS_TOKEN"];
 const sha256 = buffer => createHash("sha256").update(buffer).digest("hex");
 
-function ftp(t, { files = {}, sizeError = {}, failDownload = {}, shortWrite = 0 } = {}) {
+function ftp(t, { files = {}, chunks = {}, reportedSizes = {}, sizeError = {}, failDownload = {}, shortWrite = 0, onDownloadStart } = {}) {
   const calls = [];
   t.mock.method(FTPClient.prototype, "access", async options => {
     calls.push(["access", options]);
@@ -22,20 +24,38 @@ function ftp(t, { files = {}, sizeError = {}, failDownload = {}, shortWrite = 0 
   t.mock.method(FTPClient.prototype, "size", async remote => {
     calls.push(["size", remote]);
     if (sizeError[remote]) throw sizeError[remote];
+    if (remote in reportedSizes) return reportedSizes[remote];
     const data = files[remote];
     if (data === undefined) return -1;
     return typeof data === "number" ? data : data.length;
   });
-  t.mock.method(FTPClient.prototype, "downloadTo", async (localPath, remote) => {
-    calls.push(["downloadTo", localPath, remote]);
+  t.mock.method(FTPClient.prototype, "downloadTo", async (destination, remote) => {
+    calls.push(["downloadTo", destination, remote]);
+    await onDownloadStart?.(remote);
     if (failDownload[remote]) {
       const buffer = Buffer.from(String(files[remote] ?? ""));
-      fs.writeFileSync(localPath, buffer.subarray(0, Math.ceil(buffer.length / 2)));
+      const partial = buffer.subarray(0, Math.ceil(buffer.length / 2));
+      if (typeof destination === "string") {
+        fs.writeFileSync(destination, partial);
+      } else {
+        // Queue multiple writes without waiting for drain so teardown exercises buffered chunks.
+        destination.write(partial);
+        destination.write(partial);
+      }
       throw failDownload[remote];
+    }
+    if (chunks[remote]) {
+      await pipeline(Readable.from(chunks[remote]), destination);
+      return;
     }
     const data = files[remote];
     const buffer = Buffer.isBuffer(data) ? data : Buffer.from(String(data ?? ""));
-    fs.writeFileSync(localPath, shortWrite ? buffer.subarray(0, Math.max(0, buffer.length - shortWrite)) : buffer);
+    const payload = shortWrite ? buffer.subarray(0, Math.max(0, buffer.length - shortWrite)) : buffer;
+    if (typeof destination === "string") {
+      fs.writeFileSync(destination, payload);
+    } else {
+      await pipeline(Readable.from([payload]), destination);
+    }
   });
   t.mock.method(FTPClient.prototype, "close", () => calls.push(["close"]));
   t.mock.method(FTPClient.prototype, "ensureDir", async () => {
@@ -72,8 +92,7 @@ test("download_printer_file writes the remote bytes to save_path and returns a S
   assert.deepEqual(calls.slice(1).map(call => call[0]), ["size", "downloadTo", "close"]);
   assert.deepEqual(calls[1], ["size", "/timelapse/video_2026-12-26.avi"]);
   assert.equal(calls[2][2], "/timelapse/video_2026-12-26.avi");
-  assert.match(path.basename(calls[2][1]), /^\.video\.avi\.[0-9a-f]{12}\.part$/);
-  assert.equal(path.dirname(calls[2][1]), path.resolve(dir));
+  assert.equal(typeof calls[2][1].write, "function", "downloadTo should receive a bounded writable stream");
 });
 
 test("download_printer_file resolves bare names to cache/ and other relative paths inside the allowed directories", async t => {
@@ -106,14 +125,18 @@ test("download_printer_file reads /<name> at the FTP root only on H2-series, A1-
   // A configured model fills in an unknown serial prefix, as getFiles and deleteFile use it.
   const configured = await printer.downloadFile("h", "ZZZTEST", "t", "/checked-1-job.gcode.3mf", path.join(dir, "mini.3mf"), false, "a1mini");
   assert.equal(configured.remotePath, "checked-1-job.gcode.3mf");
-  // P1S keeps root-style and bare lookups in cache/.
-  const legacy = await printer.downloadFile("h", "01PTEST", "t", "/checked-1-job.gcode.3mf", path.join(dir, "p1s.3mf"));
+  // P1S and X2D keep root-style lookups in cache/, and a stale configured model never overrides a known serial prefix.
+  const legacy = await printer.downloadFile("h", "01PTEST", "t", "/checked-1-job.gcode.3mf", path.join(dir, "p1s.3mf"), false, "h2c");
   assert.equal(legacy.remotePath, "cache/checked-1-job.gcode.3mf");
   assert.equal(fs.readFileSync(path.join(dir, "p1s.3mf"), "utf8"), "cached");
+  const x2dBySerial = await printer.downloadFile("h", "20PTEST", "t", "/checked-1-job.gcode.3mf", path.join(dir, "x2d-serial.3mf"));
+  assert.equal(x2dBySerial.remotePath, "cache/checked-1-job.gcode.3mf");
+  const x2dByModel = await printer.downloadFile("h", "ZZZTEST", "t", "/checked-1-job.gcode.3mf", path.join(dir, "x2d-model.3mf"), false, "x2d");
+  assert.equal(x2dByModel.remotePath, "cache/checked-1-job.gcode.3mf");
 
   await assert.rejects(printer.downloadFile("h", "039TEST", "t", "/userdata/secrets.bin", path.join(dir, "x")), /refusing to download outside cache\/, timelapse\/, logs\//i);
   await assert.rejects(printer.downloadFile("h", "31BTEST", "t", "/userdata/secrets.bin", path.join(dir, "y")), /refusing to download outside/i);
-  assert.equal(calls.filter(call => call[0] === "downloadTo").length, 6);
+  assert.equal(calls.filter(call => call[0] === "downloadTo").length, 8);
 });
 
 test("download_printer_file rejects path traversal and disallowed directories before contacting the printer", async t => {
@@ -127,7 +150,17 @@ test("download_printer_file rejects path traversal and disallowed directories be
   await assert.rejects(printer.downloadFile(...credentials, "userdata/secrets.bin", path.join(dir, "b")), /refusing to download outside cache\/, timelapse\/, logs\//i);
   await assert.rejects(printer.downloadFile(...credentials, "//userdata/secrets.bin", path.join(dir, "c")), /refusing to download outside/i);
   await assert.rejects(printer.downloadFile(...credentials, "", path.join(dir, "d")), /filename is required/i);
+  await assert.rejects(printer.downloadFile(...credentials, "   ", path.join(dir, "d2")), /filename is required/i);
+  await assert.rejects(printer.deleteFile(...credentials, "   ", true), /filename is required/i);
   await assert.rejects(printer.downloadFile(...credentials, "timelapse/a.avi", "   "), /save_path is required/i);
+  for (const bad of ["cache/a.3mf\r\nDELE /cache/b.3mf", "cache/a\0b.3mf", "timelapse\\..\\secret"]) {
+    await assert.rejects(printer.downloadFile(...credentials, bad, path.join(dir, "e")), /invalid characters in filename/i, JSON.stringify(bad));
+    await assert.rejects(printer.deleteFile(...credentials, bad, true), /invalid characters in filename/i, JSON.stringify(bad));
+  }
+  for (const malformed of ["cache/", "cache//a.3mf", "cache/.", "/."]) {
+    await assert.rejects(printer.downloadFile(...credentials, malformed, path.join(dir, "f")), /empty or "\." path segments/i, malformed);
+    await assert.rejects(printer.deleteFile(...credentials, malformed, true), /empty or "\." path segments/i, malformed);
+  }
   assert.deepEqual(calls, [], "no FTP request may be made for a rejected path");
   assert.deepEqual(fs.readdirSync(dir), []);
 });
@@ -226,18 +259,99 @@ test("download_printer_file cleans up the partial file when the transfer itself 
   assert.deepEqual(calls.at(-1), ["close"]);
 });
 
+test("download_printer_file aborts mid-stream when bytes exceed the reported SIZE and cleans up", async t => {
+  const dir = await trackedMkdtemp(path.join(tmpdir(), "download-file-"));
+  const calls = ftp(t, {
+    chunks: { "/timelapse/oversized.avi": [Buffer.alloc(12, 0x41), Buffer.alloc(12, 0x42)] },
+    reportedSizes: { "/timelapse/oversized.avi": 16 },
+  });
+  const save = path.join(dir, "oversized.avi");
+  fs.writeFileSync(save, "keep-me");
+
+  await assert.rejects(
+    new BambuImplementation().downloadFile(...credentials, "timelapse/oversized.avi", save, true),
+    /transfer exceeded reported size 16 bytes for timelapse\/oversized\.avi; nothing was saved/
+  );
+  assert.deepEqual(fs.readdirSync(dir), ["oversized.avi"]);
+  assert.equal(fs.readFileSync(save, "utf8"), "keep-me");
+  assert.deepEqual(calls.at(-1), ["close"]);
+});
+
+test("download_printer_file refuses to overwrite a destination created while downloading when overwrite is false", async t => {
+  const dir = await trackedMkdtemp(path.join(tmpdir(), "download-file-"));
+  const save = path.join(dir, "raced.avi");
+  const calls = ftp(t, {
+    files: { "/timelapse/raced.avi": Buffer.from("downloaded-bytes") },
+    onDownloadStart: () => {
+      fs.writeFileSync(save, "raced-in-place");
+    },
+  });
+
+  await assert.rejects(
+    new BambuImplementation().downloadFile(...credentials, "timelapse/raced.avi", save, false),
+    /already exists\. Pass overwrite:true to replace it\. Nothing was saved\./
+  );
+  assert.deepEqual(fs.readdirSync(dir), ["raced.avi"]);
+  assert.equal(fs.readFileSync(save, "utf8"), "raced-in-place");
+  assert.deepEqual(calls.at(-1), ["close"]);
+});
+
+test("download_printer_file handles dangling, directory, and file symlinks safely", async t => {
+  const dir = await trackedMkdtemp(path.join(tmpdir(), "download-file-"));
+  const calls = ftp(t, { files: { "/timelapse/a.avi": Buffer.from("fresh") } });
+  const printer = new BambuImplementation();
+
+  const dangling = path.join(dir, "dangling.avi");
+  fs.symlinkSync(path.join(dir, "does-not-exist"), dangling);
+  await assert.rejects(
+    printer.downloadFile(...credentials, "timelapse/a.avi", dangling, false),
+    /already exists\. Pass overwrite:true to replace it\. Nothing was downloaded\./
+  );
+
+  const loopA = path.join(dir, "loop-a.avi");
+  const loopB = path.join(dir, "loop-b.avi");
+  fs.symlinkSync(loopB, loopA);
+  fs.symlinkSync(loopA, loopB);
+  await assert.rejects(
+    printer.downloadFile(...credentials, "timelapse/a.avi", loopA, false),
+    /already exists\. Pass overwrite:true to replace it\. Nothing was downloaded\./
+  );
+
+  const subdir = path.join(dir, "subdir");
+  fs.mkdirSync(subdir);
+  const dirLink = path.join(dir, "dir-link");
+  fs.symlinkSync(subdir, dirLink);
+  await assert.rejects(
+    printer.downloadFile(...credentials, "timelapse/a.avi", dirLink, true),
+    /is a directory/
+  );
+  assert.deepEqual(calls, [], "refused symlink destinations must not contact the printer");
+
+  const target = path.join(dir, "original.avi");
+  fs.writeFileSync(target, "untouched-target");
+  const fileLink = path.join(dir, "file-link.avi");
+  fs.symlinkSync(target, fileLink);
+  await printer.downloadFile(...credentials, "timelapse/a.avi", fileLink, true);
+  assert.equal(fs.lstatSync(fileLink).isSymbolicLink(), false, "overwrite replaces the symlink itself");
+  assert.equal(fs.readFileSync(fileLink, "utf8"), "fresh");
+  assert.equal(fs.readFileSync(target, "utf8"), "untouched-target", "overwrite must not follow the symlink target");
+});
+
 test("MCP download_printer_file tool is listed, validates save_path, and writes the remote file with a JSON receipt", async () => {
   const dir = await trackedMkdtemp(path.join(tmpdir(), "download-file-mcp-"));
   const payload = Buffer.from("timelapse-bytes-for-mcp\n");
   const preload = `
-    import fs from "node:fs";
+    import { Readable } from "node:stream";
+    import { pipeline } from "node:stream/promises";
     import { Client } from ${JSON.stringify(import.meta.resolve("basic-ftp"))};
     Client.prototype.access = async () => {};
     Client.prototype.size = async remote => {
       if (remote !== "/timelapse/video_1.avi") throw Object.assign(new Error("550 " + remote), { code: 550 });
       return ${payload.length};
     };
-    Client.prototype.downloadTo = async (localPath, remote) => { fs.writeFileSync(localPath, Buffer.from(${JSON.stringify(payload.toString("utf8"))})); };
+    Client.prototype.downloadTo = async (destination, remote) => {
+      await pipeline(Readable.from([Buffer.from(${JSON.stringify(payload.toString("utf8"))})]), destination);
+    };
     Client.prototype.close = () => {};
     Client.prototype.ensureDir = async () => { throw new Error("download_printer_file must not create printer directories"); };
   `;
@@ -245,6 +359,7 @@ test("MCP download_printer_file tool is listed, validates save_path, and writes 
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["--import", `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`, fileURLToPath(new URL("../dist/index.js", import.meta.url))],
+    cwd: dir,
     env: { PATH: process.env.PATH || "", HOME: dir, MCP_TRANSPORT: "stdio", PRINTER_HOST: "127.0.0.1", BAMBU_SERIAL: "039TESTFILES", BAMBU_TOKEN: "DUMMY", BAMBU_MODEL: "a1" },
     stderr: "pipe",
   });
@@ -269,9 +384,33 @@ test("MCP download_printer_file tool is listed, validates save_path, and writes 
     });
     assert.deepEqual(fs.readFileSync(save), payload);
 
+    const refusedOverwrite = await client.callTool({ name: "download_printer_file", arguments: { filename: "timelapse/video_1.avi", save_path: save, overwrite: false } });
+    assert.equal(refusedOverwrite.isError, true);
+    assert.match(refusedOverwrite.content[0].text, /already exists/);
+
+    const allowedOverwrite = await client.callTool({ name: "download_printer_file", arguments: { filename: "timelapse/video_1.avi", save_path: save, overwrite: true } });
+    assert.notEqual(allowedOverwrite.isError, true);
+    assert.equal(JSON.parse(allowedOverwrite.content[0].text).sha256, sha256(payload));
+
+    const missingFilename = await client.callTool({ name: "download_printer_file", arguments: { save_path: path.join(dir, "no-name.avi") } });
+    assert.equal(missingFilename.isError, true);
+    assert.match(missingFilename.content[0].text, /filename/);
+
+    const nonStringFilename = await client.callTool({ name: "download_printer_file", arguments: { filename: 42, save_path: path.join(dir, "num-name.avi") } });
+    assert.equal(nonStringFilename.isError, true);
+    assert.match(nonStringFilename.content[0].text, /filename/);
+
     const missingSavePath = await client.callTool({ name: "download_printer_file", arguments: { filename: "timelapse/video_1.avi" } });
     assert.equal(missingSavePath.isError, true);
     assert.match(missingSavePath.content[0].text, /save_path/);
+
+    const nonStringSavePath = await client.callTool({ name: "download_printer_file", arguments: { filename: "timelapse/video_1.avi", save_path: true } });
+    assert.equal(nonStringSavePath.isError, true);
+    assert.match(nonStringSavePath.content[0].text, /save_path/);
+
+    const overrideHostNoToken = await client.callTool({ name: "download_printer_file", arguments: { filename: "timelapse/video_1.avi", save_path: path.join(dir, "other.avi"), host: "192.168.1.99" } });
+    assert.equal(overrideHostNoToken.isError, true);
+    assert.match(overrideHostNoToken.content[0].text, /bambu_token|token|credentials/i);
 
     const missingFile = await client.callTool({ name: "download_printer_file", arguments: { filename: "timelapse/absent.avi", save_path: path.join(dir, "absent.avi") } });
     assert.equal(missingFile.isError, true);

@@ -1,12 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.138] – 2026-12-26
 
-- Add `download_printer_file` to download a single file from the printer's SD card over FTPS to a local `save_path` (`src/printers/bambu.ts`, `src/index.ts`, `src/tool-annotations.ts`, `src/counterpart/remote.ts`):
-  - Uses the same path rules as `delete_printer_file` (shared `allowedRemoteFilePath`): bare names mean `cache/<name>`, files under `cache/`, `timelapse/`, and `logs/`, top-level `/<name>` on H2-series (not X2D), A1, and A1 mini, and no `..` segments.
-  - Refuses to replace an existing local file unless `overwrite: true`, requires an existing parent folder, caps remote files at 512 MiB, streams to a sibling `.part` file, verifies the received size against the printer-reported size, renames into place, and returns `{ status, remotePath, savedTo, bytes, sha256 }`; a failed or short transfer keeps any previous destination and removes the partial file.
+- Add `download_printer_file` to download a single file from the printer's SD card over FTPS to a local `save_path` (contributed by liuweiqing / `14790897` in `#246`; `src/printers/bambu.ts`, `src/index.ts`, `src/tool-annotations.ts`, `src/counterpart/remote.ts`):
+  - Shares `allowedRemoteFilePath()` with `delete_printer_file`: bare names mean `cache/<name>`, files under `cache/`, `timelapse/`, and `logs/` are allowed, top-level `/<name>` works on H2-series (not X2D), H3C, A1, and A1 mini, and `..`, `.`, empty segments, backslashes, and control characters are rejected.
+  - Refuses to replace an existing local file or symlink unless `overwrite: true`, requires an existing parent folder, caps remote files at 512 MiB, streams into an exclusively created sibling `.part` file while hashing in one pass and aborting immediately if received bytes exceed the reported `SIZE`, commits atomically without clobbering on `overwrite: false`, and returns `{ status, remotePath, savedTo, bytes, sha256 }`; failed, oversized, or short transfers remove the partial file and leave any previous destination untouched.
   - Declares `download_printer_file` with `readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true` and remote scope `read` with `save_path` as an `output` argument, alongside the existing local-write exceptions in `tests/tool-annotations.test.mjs`.
-- Validation ran `tests/download-file.test.mjs` (unit + stdio MCP end-to-end with a mocked FTPS client), `tests/tool-annotations.test.mjs`, `tests/file-list.test.mjs`, full `npm test` on Linux Node 24 (`2,092` passed, `202` skipped; 6 native-compiler tests failed because that host has no C++ toolchain, and one socket-timeout test flaked under load and passed on rerun), `npm --prefix site run build`, and a live read-only download of a 6,647,976-byte timelapse AVI from an A1 with a matching SHA-256; no physical print or SD-card change was made.
+- Validation ran `tests/download-file.test.mjs` (unit + stdio MCP end-to-end with mocked FTPS), `tests/tool-annotations.test.mjs`, `tests/file-list.test.mjs`, `tests/behavior.test.mjs`, full `npm test`, `npm run package:mcpb`, and `npm --prefix site run build`, alongside the contributor's live read-only 6,647,976-byte timelapse AVI download on an A1 with a matching SHA-256; no physical print or SD-card change was made.
 
 ## [1.1.137] – 2026-12-26
 

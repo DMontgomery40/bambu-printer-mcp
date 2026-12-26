@@ -451,8 +451,9 @@ export declare class BambuImplementation {
         sha256: string;
     }>;
     /**
-     * Download one SD-card file over FTPS, returning the size the printer
-     * reported before the transfer so the caller can check the bytes received.
+     * Download one SD-card file over FTPS into an exclusively created partial
+     * file, hashing on the fly and aborting immediately if the transfer exceeds
+     * the printer's reported size (which is capped at 512 MiB).
      */
     private ftpDownloadFile;
     /**

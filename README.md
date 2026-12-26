@@ -748,9 +748,9 @@ Stop requests close the shared connection immediately, affecting every viewer of
 
 Download a single file from the printer's SD card via FTPS to a local path — for example a timelapse video from `timelapse/`, a log from `logs/`, or a stored print file. Read-only on the printer.
 
-The remote path follows the same rules as `delete_printer_file`: a bare name means `cache/<name>`, files under `cache/`, `timelapse/`, and `logs/` can be downloaded, and top-level files on H2-series (not X2D), A1, and A1 mini printers are named `/<name>` as `list_printer_files` reports them. Path traversal segments (`..`) are rejected.
+The remote path follows the same rules as `delete_printer_file`: a bare name means `cache/<name>`, files under `cache/`, `timelapse/`, and `logs/` can be downloaded, and top-level files on H2-series (not X2D), H3C, A1, and A1 mini printers are named `/<name>` as `list_printer_files` reports them. Path traversal segments (`..`), empty or `.` segments, backslashes, and control characters are rejected.
 
-`save_path` is the local destination file. Its parent folder must already exist. An existing file at `save_path` is refused before contacting the printer unless `overwrite` is literally `true`. The download streams to a temporary `.part` file next to the destination, checks the received size against the size the printer reports (files over 512 MiB, or with no readable size, are refused), then renames it into place; a failed or short transfer leaves any previous file at `save_path` untouched and removes the partial file.
+`save_path` is the local destination file. Its parent folder must already exist. An existing file or symlink at `save_path` is refused before contacting the printer unless `overwrite` is literally `true`. The download streams into an exclusively created `.part` file next to the destination, aborts immediately if the transfer exceeds the printer's reported size (files over 512 MiB, or with no readable size, are refused), checks the received size against the reported size, and commits into place (atomically refusing late overwrites when `overwrite` is not `true`); a failed, oversized, or short transfer leaves any previous file at `save_path` untouched and removes the partial file.
 
 ```json
 {
