@@ -8,7 +8,7 @@ import {openTcpCameraSource, openRtspCameraSource} from "./camera-sources.js";
 import {assertBambuToken} from "../host-credentials.js";
 import {cameraNumber} from "./camera-tools.js";
 import {cameraFrameParser, cameraAuth} from "./camera-wire.js";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { tableText } from "../counterpart/progress.js";
 import { PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
 import { controlReply, refusedControlMessage, type ControlReply } from "../control-reply.js";
@@ -342,6 +342,35 @@ function usesRootFileAddressing(model: unknown, serial: string): boolean {
 function printerFilePath(filename: string, model: unknown, serial: string): string {
   const normalized = normalizedRemotePath(filename);
   return /^\/[^/]+$/.test(filename) && usesRootFileAddressing(model, serial) ? filename.slice(1) : normalized;
+}
+
+/** Largest file download_printer_file pulls from the SD card. */
+const MAX_PRINTER_FILE_DOWNLOAD_BYTES = 512 * 1024 * 1024;
+
+/**
+ * Resolve the SD-card path for delete_printer_file and download_printer_file.
+ * Bare names mean cache/<name>; "/<name>" names a root file on printers that
+ * store files there (as list_printer_files reports it); every other relative
+ * path must stay under cache/, timelapse/ or logs/ with no ".." segments.
+ */
+function allowedRemoteFilePath(tool: "delete_printer_file" | "download_printer_file", action: "delete" | "download", filename: string, model: unknown, serial: string): string {
+  const normalizedFileName = filename.replace(/^\/+/, "");
+  if (normalizedFileName.length === 0) {
+    throw new Error(`${tool}: filename is required.`);
+  }
+  if (normalizedFileName.split("/").some((seg) => seg === "..")) {
+    throw new Error(`${tool}: path traversal segments are not allowed (got "${filename}").`);
+  }
+  const atRoot = /^\/[^/]+$/.test(filename) && usesRootFileAddressing(model, serial);
+  const remotePath = atRoot || normalizedFileName.includes("/")
+    ? normalizedFileName
+    : `cache/${normalizedFileName}`;
+  const topDir = remotePath.split("/")[0];
+  const ALLOWED_DIRS = new Set(["cache", "timelapse", "logs"]);
+  if (!atRoot && !ALLOWED_DIRS.has(topDir)) {
+    throw new Error(`${tool}: refusing to ${action} outside cache/, timelapse/, logs/. Got "${remotePath}".`);
+  }
+  return remotePath;
 }
 
 interface BambuPrintOptionsInternal {
@@ -3025,29 +3054,7 @@ export class BambuImplementation {
       };
     }
 
-    const normalizedFileName = filename.replace(/^\/+/, "");
-    if (normalizedFileName.length === 0) {
-      throw new Error("delete_printer_file: filename is required.");
-    }
-    if (
-      normalizedFileName.split("/").some((seg) => seg === "..")
-    ) {
-      throw new Error(
-        `delete_printer_file: path traversal segments are not allowed (got "${filename}").`
-      );
-    }
-
-    const atRoot = /^\/[^/]+$/.test(filename) && usesRootFileAddressing(model, serial);
-    const remotePath = atRoot || normalizedFileName.includes("/")
-      ? normalizedFileName
-      : `cache/${normalizedFileName}`;
-    const topDir = remotePath.split("/")[0];
-    const ALLOWED_DIRS = new Set(["cache", "timelapse", "logs"]);
-    if (!atRoot && !ALLOWED_DIRS.has(topDir)) {
-      throw new Error(
-        `delete_printer_file: refusing to delete outside cache/, timelapse/, logs/. Got "${remotePath}".`
-      );
-    }
+    const remotePath = allowedRemoteFilePath("delete_printer_file", "delete", filename, model, serial);
 
     assertSupportedTarget(serial, model);
     await this.verifyControlTarget(host, serial, token);
@@ -3058,6 +3065,117 @@ export class BambuImplementation {
       deleted: true,
       remotePath,
     };
+  }
+
+  /**
+   * Download a single file from the printer's SD card via FTPS.
+   *
+   * Read-only toward the printer: nothing on the SD card is deleted, replaced
+   * or moved, and no MQTT connection is opened. Path addressing and allowed
+   * directories match deleteFile(). The bytes land in a temporary sibling of
+   * save_path and are renamed into place only after the received size matches
+   * the printer's SIZE reply, so a failed or short transfer leaves no partial
+   * file behind and an existing local file is replaced only with
+   * overwrite:true.
+   */
+  async downloadFile(
+    host: string,
+    serial: string,
+    token: string,
+    filename: string,
+    savePath: string,
+    overwrite: unknown,
+    model?: string
+  ): Promise<{ status: string; remotePath: string; savedTo: string; bytes: number; sha256: string }> {
+    if (typeof savePath !== "string" || savePath.trim().length === 0) {
+      throw new Error("download_printer_file: save_path is required.");
+    }
+    const remotePath = allowedRemoteFilePath("download_printer_file", "download", filename, model, serial);
+    const destination = path.resolve(savePath);
+    const missing = (error: NodeJS.ErrnoException) => {
+      if (error?.code === "ENOENT") return undefined;
+      throw error;
+    };
+    const existing = await fs.stat(destination).catch(missing);
+    if (existing?.isDirectory()) {
+      throw new Error(`download_printer_file: save_path ${destination} is a directory; pass a file path.`);
+    }
+    if (existing && overwrite !== true) {
+      throw new Error(
+        `download_printer_file: ${destination} already exists. Pass overwrite:true to replace it. Nothing was downloaded.`
+      );
+    }
+    const parent = path.dirname(destination);
+    const parentInfo = await fs.stat(parent).catch(missing);
+    if (!parentInfo?.isDirectory()) {
+      throw new Error(`download_printer_file: parent folder ${parent} does not exist.`);
+    }
+
+    const partial = path.join(
+      parent,
+      `.${path.basename(destination)}.${randomBytes(6).toString("hex")}.part`
+    );
+    let bytes: number;
+    try {
+      bytes = await this.ftpDownloadFile(host, token, remotePath, partial);
+      const received = (await fs.stat(partial)).size;
+      if (received !== bytes) {
+        throw new Error(
+          `download_printer_file: received ${received} of ${bytes} bytes for ${remotePath}; nothing was saved.`
+        );
+      }
+      await fs.rename(partial, destination);
+    } catch (error) {
+      await fs.rm(partial, { force: true }).catch(() => {});
+      throw error;
+    }
+
+    const sha256 = createHash("sha256");
+    for await (const chunk of createReadStream(destination)) sha256.update(chunk);
+    return {
+      status: "success",
+      remotePath,
+      savedTo: destination,
+      bytes,
+      sha256: sha256.digest("hex"),
+    };
+  }
+
+  /**
+   * Download one SD-card file over FTPS, returning the size the printer
+   * reported before the transfer so the caller can check the bytes received.
+   */
+  private async ftpDownloadFile(
+    host: string,
+    token: string,
+    remotePath: string,
+    localPath: string
+  ): Promise<number> {
+    assertBambuToken(token);
+    const client = acceptUnspecifiedPasvHost(new FTPClient(15_000));
+    try {
+      await client.access({
+        host,
+        port: 990,
+        user: "bblp",
+        password: token,
+        secure: "implicit",
+        secureOptions: ftpsSecureOptions(host),
+      });
+      pinProxiedFtps(client, host);
+      await this.waitForTlsSession(client);
+      const absoluteRemote = remotePath.startsWith("/") ? remotePath : `/${remotePath}`;
+      const size = await client.size(absoluteRemote);
+      if (!Number.isFinite(size) || size <= 0 || size > MAX_PRINTER_FILE_DOWNLOAD_BYTES) {
+        throw new Error(
+          `download_printer_file: ${remotePath} is empty, has no readable size, or exceeds the 512 MiB download limit.`
+        );
+      }
+      await client.downloadTo(localPath, absoluteRemote);
+      return size;
+    } finally {
+      client.close();
+    }
   }
 
   /**

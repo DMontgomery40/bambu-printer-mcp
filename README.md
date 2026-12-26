@@ -215,7 +215,7 @@ The optional FULU **BambuNetwork bridge** exposes `bambu_network_bridge_status`,
 
 - Get detailed printer status: temperatures (nozzle, bed, chamber), print progress, current layer, time remaining, and live AMS slot data
 - Query live AMS inventory with resolved Bambu/Orca filament profile paths via `get_printer_filaments`. Profile suggestions use the selected slicer installation on Windows, macOS and Linux, including an explicit `BAMBU_PROFILES_ROOT`; unavailable profiles leave live inventory readable. Includes per-tray display names, match confidence (`high`/`medium`/`low`/`none`), resolution tier (`exact-model-nozzle`/`model`/`generic`/`unresolved`), and a summary with recommended auto-slice filament. Retries automatically when AMS data hasn't arrived yet (common on first MQTT push from idle printers).
-- List, upload, and delete files on the printer's SD card via FTPS
+- List, download, upload, and delete files on the printer's SD card via FTPS
 - Capture a JPEG snapshot from the chamber camera. Supports A1, A1 mini, P1S, P1P (TCP-on-6000), and X1, X1C, X1E, P2S, H2, H2S, H2D, H2C, H2D Pro, H3C, X2D (RTSP via ffmpeg). Requires ffmpeg in PATH for the RTSP path.
 - Upload and print pre-sliced `.3mf` projects with checked plate selection and calibration flags. Legacy `.gcode.3mf` routes require a single external-spool-only plate; see the [slicing guide](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md).
 - Slice through BambuStudio CLI with automatic BBL inheritance/include resolution, per-slot filament colours, and fallback prime-tower placement for multi-nozzle printers. Missing dependencies stop the slice; custom settings and saved project tower positions are preserved. Multi-colour slicing is verified by the contributor on BambuStudio 02.08.02.60 for Windows; older CLI versions have separate limitations. See [slicing guide](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md).
@@ -743,6 +743,37 @@ Development capability; discover these tools before using them with an installed
 Pass the usual optional `host`, `bambu_serial`, and `bambu_token` overrides to each tool. `camera_stream_start` returns `{status: "started" | "running", transport, fps, startedAt}`. Then call `camera_frame` with, for example, `{ "since_seq": 0, "wait_ms": 10000, "max_width": 300, "max_bytes": 20000 }`. A changed frame returns JPEG `base64`, `seq`, dimensions and capture time. Keep the last delivered `seq` on `unchanged`; those replies carry no image. `max_width` preserves aspect ratio; optional `max_bytes` caps JPEG bytes by downscaling further (base64 adds about one third), and `changed_only` defaults to true with a 0.02 normalized thumbnail threshold.
 
 Stop requests close the shared connection immediately, affecting every viewer of that printer; normally let idle expiry close it. Other printers keep their own connections. These tools send no motion, heating or print commands. See [the camera stream contract](docs/CAMERA-STREAM.md) for limits, cancellation, availability and lifecycle details.
+
+#### download_printer_file
+
+Download a single file from the printer's SD card via FTPS to a local path — for example a timelapse video from `timelapse/`, a log from `logs/`, or a stored print file. Read-only on the printer.
+
+The remote path follows the same rules as `delete_printer_file`: a bare name means `cache/<name>`, files under `cache/`, `timelapse/`, and `logs/` can be downloaded, and top-level files on H2-series (not X2D), A1, and A1 mini printers are named `/<name>` as `list_printer_files` reports them. Path traversal segments (`..`) are rejected.
+
+`save_path` is the local destination file. Its parent folder must already exist. An existing file at `save_path` is refused before contacting the printer unless `overwrite` is literally `true`. The download streams to a temporary `.part` file next to the destination, checks the received size against the size the printer reports (files over 512 MiB, or with no readable size, are refused), then renames it into place; a failed or short transfer leaves any previous file at `save_path` untouched and removes the partial file.
+
+```json
+{
+  "filename": "timelapse/video_2026-04-26_12-00-00.avi",
+  "save_path": "/Users/yourname/Downloads/video_2026-04-26_12-00-00.avi",
+  "overwrite": false,
+  "host": "192.168.1.100",
+  "bambu_serial": "01P00A123456789",
+  "bambu_token": "your_access_token"
+}
+```
+
+Returns a receipt with the local path, byte count, and SHA-256 of the saved file:
+
+```json
+{
+  "status": "success",
+  "remotePath": "timelapse/video_2026-04-26_12-00-00.avi",
+  "savedTo": "/Users/yourname/Downloads/video_2026-04-26_12-00-00.avi",
+  "bytes": 6647976,
+  "sha256": "…"
+}
+```
 
 #### delete_printer_file
 

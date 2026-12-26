@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+- Add `download_printer_file` to download a single file from the printer's SD card over FTPS to a local `save_path` (`src/printers/bambu.ts`, `src/index.ts`, `src/tool-annotations.ts`, `src/counterpart/remote.ts`):
+  - Uses the same path rules as `delete_printer_file` (shared `allowedRemoteFilePath`): bare names mean `cache/<name>`, files under `cache/`, `timelapse/`, and `logs/`, top-level `/<name>` on H2-series (not X2D), A1, and A1 mini, and no `..` segments.
+  - Refuses to replace an existing local file unless `overwrite: true`, requires an existing parent folder, caps remote files at 512 MiB, streams to a sibling `.part` file, verifies the received size against the printer-reported size, renames into place, and returns `{ status, remotePath, savedTo, bytes, sha256 }`; a failed or short transfer keeps any previous destination and removes the partial file.
+  - Declares `download_printer_file` with `readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true` and remote scope `read` with `save_path` as an `output` argument, alongside the existing local-write exceptions in `tests/tool-annotations.test.mjs`.
+- Validation ran `tests/download-file.test.mjs` (unit + stdio MCP end-to-end with a mocked FTPS client), `tests/tool-annotations.test.mjs`, `tests/file-list.test.mjs`, full `npm test` on Linux Node 24 (`2,092` passed, `202` skipped; 6 native-compiler tests failed because that host has no C++ toolchain, and one socket-timeout test flaked under load and passed on rerun), `npm --prefix site run build`, and a live read-only download of a 6,647,976-byte timelapse AVI from an A1 with a matching SHA-256; no physical print or SD-card change was made.
+
 ## [1.1.137] – 2026-12-26
 
 - Accept Bambu Studio 2.9.2's exact single-nozzle prime-tower reheat marker `M104 T<heater> S<target> N0 W` in file inspection (reported and fixed by Alex Romanov / `netflash` in `#243` / `#244` for P2S multi-filament slices), while preserving independent hardware/material temperature limits, `T` nozzle checks, exact `N0` syntax, H3C's `I<filament>`-only preparation path, and rejection of single-nozzle `C` and malformed `W` forms.

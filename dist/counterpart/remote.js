@@ -14,6 +14,7 @@ export const REMOTE_SCOPES = {
     get_stl_info: "read",
     list_templates: "read",
     list_printer_files: "read",
+    download_printer_file: "read", // writes only the caller's local save_path, like camera_snapshot; never changes the printer
     camera_frame: "read",
     camera_snapshot: "read",
     inspect_print_file: "read",
