@@ -690,7 +690,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         continue;
       }
       if(['M104','M109','M140','M190','M141','M191'].includes(code)) {
-        const args=parameters(argumentsText,code==='M104'?(dualNozzle || model==='h3c'?'AMCW':'AM'):'A');
+        const args=parameters(argumentsText,code==='M104'?(dualNozzle || model==='h3c'?'AMCW':'AMW'):'A');
         if(model==='h3c' && code==='M104' && (args.has('I') || args.has('L'))) {
           // Studio addresses the logical filament with I. The N0 W/C flags
           // mark preparation of that filament, not a change of active filament.
@@ -698,7 +698,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
           const target=args.get('S');
           if(position===undefined || target===undefined) fail('missing H3C preheat filament or target');
           if(args.has('W') || args.has('C')) {
-            if(args.size!==4 || !args.has('I') || args.get('N')!==0 || !Number.isNaN(args.get('W') ?? args.get('C')))
+            if(args.size!==4 || !args.has('I') || args.get('N')!==0 || !/N0(?=$|\s|[A-Z])/i.test(argumentsText) || !Number.isNaN(args.get('W') ?? args.get('C')))
               fail('unsupported H3C hotend pre-heating or pre-cooling parameters');
           } else {
             const all=args.size===3 && Number.isNaN(args.get('A')) && args.get('L')===2;
@@ -718,13 +718,17 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         }
         // Studio 2.9.1's GCodeProcessor ends each multi-extruder pre-heating and
         // pre-cooling line with a bare W (heating) or C (cooling) marker:
-        // `M104 T<heater> S<target> N0 W|C`. The marker is never a heat target.
-        // Accept only that exact form on dual-nozzle models; T, N and the S target
-        // still pass through the independent thermal checks below; N0 marks slicer output.
-        const markers=code==='M104' && dualNozzle ? ['C','W'].filter(key=>args.has(key)) : [];
+        // `M104 T<heater> S<target> N0 W|C`. Studio 2.9.2 also emits the exact W
+        // form for single-nozzle prime-tower reheats ("Wipe tower reheat before
+        // wipe"). The marker is never a heat target. Accept only that exact form;
+        // T and the S target still pass through the independent thermal checks
+        // below, single-nozzle models never accept the C form, and H3C keeps only
+        // its `I<filament>` preparation syntax above.
+        const markers=code==='M104' && model!=='h3c' ? (dualNozzle ? ['C','W'] : ['W']).filter(key=>args.has(key)) : [];
         if(markers.length) {
-          if(markers.length!==1 || !Number.isNaN(args.get(markers[0])!) || args.size!==4 || args.get('N')!==0 || !args.has('T') || !args.has('S') || !args.has('N')) fail('unsupported M104 multi-extruder pre-heating or pre-cooling parameters');
+          if(markers.length!==1 || !Number.isNaN(args.get(markers[0])!) || args.size!==4 || args.get('N')!==0 || !/N0(?=$|\s|[A-Z])/i.test(argumentsText) || !args.has('T') || !args.has('S') || !args.has('N')) fail('unsupported M104 pre-heating or pre-cooling parameters');
           args.delete(markers[0]);
+          args.delete('N');
         }
         // Official A1 and A1 mini start G-code waits with M109 S<target> H<limit>
         // (S25 H140, S100 H170, S220 H300). H is not a heater target: S stays the
