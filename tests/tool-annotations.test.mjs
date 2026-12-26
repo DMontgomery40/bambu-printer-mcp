@@ -53,6 +53,8 @@ test('annotations match what the tools do to the printer and files', async t => 
     assert.equal(byName[name].readOnlyHint, false, name);
     assert.equal(byName[name].openWorldHint, true, name);
   }
+  // A download writes only the caller's local save_path from the SD card (replacing it only with overwrite:true); the printer is unchanged.
+  assert.deepEqual(byName.download_printer_file, { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true });
   // Irreversible or replacing: ending a job, skipping objects, deleting files, clearing errors, bridge agent setup, editor calls.
   for (const name of ['cancel_print', 'skip_objects', 'delete_printer_file', 'clear_hms_errors', 'bambu_network_call',
     'blender_mcp_call', 'fusion_mcp_call', 'save_template', 'camera_snapshot', 'bambu_network_bridge_status', 'counterpart_print_route']) assert.equal(byName[name].destructiveHint, true, name);
@@ -106,7 +108,7 @@ test('every listed tool declares its remote scope, and the arguments its configu
     else if (/^(?:set_|clear_|pause_|resume_|cancel_|skip_|reread_)/.test(tool.name)) at('control');
     // A tool that writes anything is never read.
     if (!tool.annotations.readOnlyHint && declared.scope === 'read')
-      assert.ok(['camera_snapshot', 'blender_mcp_status', 'fusion_mcp_status', 'blender_mcp_setup', 'fusion_mcp_setup', 'cad_setup'].includes(tool.name), `${tool.name} changes something but is read`);
+      assert.ok(['camera_snapshot', 'download_printer_file', 'blender_mcp_status', 'fusion_mcp_status', 'blender_mcp_setup', 'fusion_mcp_setup', 'cad_setup'].includes(tool.name), `${tool.name} changes something but is read`);
     byName[tool.name] = declared;
   }
   assert.deepEqual(Object.keys(REMOTE_SCOPES).sort(), tools.map(tool => tool.name).sort(), 'the scope table names exactly the listed tools');
@@ -125,5 +127,9 @@ test('every listed tool declares its remote scope, and the arguments its configu
   assert.deepEqual(byName.cad_setup.raisedBy, { install: 'raw' });
   assert.equal(byName.slice_stl.arguments.stl_path, 'path');
   assert.equal(byName.camera_snapshot.arguments.save_path, 'output');
+  // A download only writes the local save_path it is given; the remote filename is a plain value, not a host path.
+  assert.equal(byName.download_printer_file.scope, 'read');
+  assert.equal(byName.download_printer_file.arguments.save_path, 'output');
+  assert.equal(byName.download_printer_file.arguments.filename, undefined);
   assert.equal(byName.counterpart_print_route.arguments?.route, undefined, 'the route tool takes route from the caller');
 });

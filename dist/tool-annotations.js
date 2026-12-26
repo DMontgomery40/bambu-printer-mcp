@@ -93,6 +93,8 @@ export const TOOL_ANNOTATIONS = {
     x2d_native_control: hints(false, true, true, true),
     clear_hms_errors: hints(false, true, true, true), // clears the printer's error record
     delete_printer_file: hints(false, true, true, true),
+    // Writes the caller's local save_path from the printer's SD card, replacing it only with overwrite:true; never changes the printer.
+    download_printer_file: hints(false, true, true, true),
     // Only handshake and sign-in reads are allowed, but with_agent (the default) starts the bridge agent like the status probe.
     bambu_network_call: hints(false, true, true, true),
     // Opens the file in the Bambu Connect app; does not print.

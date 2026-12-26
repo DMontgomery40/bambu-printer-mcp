@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.138] – 2026-12-26
+
+- Add `download_printer_file` to download a single file from the printer's SD card over FTPS to a local `save_path` (contributed by liuweiqing / `14790897` in `#246`; `src/printers/bambu.ts`, `src/index.ts`, `src/tool-annotations.ts`, `src/counterpart/remote.ts`):
+  - Shares `allowedRemoteFilePath()` with `delete_printer_file`: bare names mean `cache/<name>`, files under `cache/`, `timelapse/`, and `logs/` are allowed, top-level `/<name>` works on H2-series (not X2D), H3C, A1, and A1 mini, and `..`, `.`, empty segments, backslashes, and control characters are rejected.
+  - Refuses to replace an existing local file or symlink unless `overwrite: true`, requires an existing parent folder, caps remote files at 512 MiB, streams into an exclusively created sibling `.part` file while hashing in one pass and aborting immediately if received bytes exceed the reported `SIZE`, commits atomically without clobbering on `overwrite: false`, and returns `{ status, remotePath, savedTo, bytes, sha256 }`; failed, oversized, or short transfers remove the partial file and leave any previous destination untouched.
+  - Declares `download_printer_file` with `readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true` and remote scope `read` with `save_path` as an `output` argument, alongside the existing local-write exceptions in `tests/tool-annotations.test.mjs`.
+- Validation ran `tests/download-file.test.mjs` (unit + stdio MCP end-to-end with mocked FTPS), `tests/tool-annotations.test.mjs`, `tests/file-list.test.mjs`, `tests/behavior.test.mjs`, full `npm test`, `npm run package:mcpb`, and `npm --prefix site run build`, alongside the contributor's live read-only 6,647,976-byte timelapse AVI download on an A1 with a matching SHA-256; no physical print or SD-card change was made.
+
 ## [1.1.137] – 2026-12-26
 
 - Accept Bambu Studio 2.9.2's exact single-nozzle prime-tower reheat marker `M104 T<heater> S<target> N0 W` in file inspection (reported and fixed by Alex Romanov / `netflash` in `#243` / `#244` for P2S multi-filament slices), while preserving independent hardware/material temperature limits, `T` nozzle checks, exact `N0` syntax, H3C's `I<filament>`-only preparation path, and rejection of single-nozzle `C` and malformed `W` forms.

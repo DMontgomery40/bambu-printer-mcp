@@ -433,6 +433,30 @@ export declare class BambuImplementation {
         message?: string;
     }>;
     /**
+     * Download a single file from the printer's SD card via FTPS.
+     *
+     * Read-only toward the printer: nothing on the SD card is deleted, replaced
+     * or moved, and no MQTT connection is opened. Path addressing and allowed
+     * directories match deleteFile(). The bytes land in a temporary sibling of
+     * save_path and are renamed into place only after the received size matches
+     * the printer's SIZE reply, so a failed or short transfer leaves no partial
+     * file behind and an existing local file is replaced only with
+     * overwrite:true.
+     */
+    downloadFile(host: string, serial: string, token: string, filename: string, savePath: string, overwrite: unknown, model?: string): Promise<{
+        status: string;
+        remotePath: string;
+        savedTo: string;
+        bytes: number;
+        sha256: string;
+    }>;
+    /**
+     * Download one SD-card file over FTPS into an exclusively created partial
+     * file, hashing on the fly and aborting immediately if the transfer exceeds
+     * the printer's reported size (which is capped at 512 MiB).
+     */
+    private ftpDownloadFile;
+    /**
      * Delete a single remote file via FTPS, using basic-ftp directly so we
      * get the same TLS-session-ticket handshake as ftpUpload().
      */

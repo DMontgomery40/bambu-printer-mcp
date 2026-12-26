@@ -3863,6 +3863,31 @@ class BambuPrinterMCPServer {
             }
           },
           {
+            name: "download_printer_file",
+            description: "Download a file from the printer's SD card over FTPS to a local path, such as a timelapse video from timelapse/, a log from logs/, or a stored print file. Read-only on the printer. Bare names default to cache/<name>; pass a relative path like timelapse/video.avi for cache/, timelapse/ or logs/, or /<name> as list_printer_files reports it for a top-level file on H2 (not X2D), H3C, A1 or A1 mini. Path traversal segments (..), empty or . segments, backslashes, and control characters are rejected, files are limited to 512 MiB, the parent folder of save_path must exist, and an existing local file is replaced only with overwrite:true.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                filename: {
+                  type: "string",
+                  description: "File to download. Bare names default to cache/<name>; pass a relative path like timelapse/video.avi to target other allowed directories, or /<name> as list_printer_files reports it for a top-level file on H2 (not X2D), H3C, A1 or A1 mini."
+                },
+                save_path: {
+                  type: "string",
+                  description: "Local destination file path. Its parent folder must already exist. An existing file is only replaced when overwrite is true."
+                },
+                overwrite: {
+                  type: "boolean",
+                  description: "Must be true to replace an existing file at save_path. When false or omitted an existing file is refused before contacting the printer."
+                },
+                host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
+                bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
+                bambu_token: { type: "string", description: "Access token (default: value from env)" }
+              },
+              required: ["filename", "save_path"]
+            }
+          },
+          {
             name: "bambu_connect_import_file",
             description: "Open an existing G-code or sliced 3MF file in the signed-in Bambu Connect app through its official URL scheme. This is a cloud-mode handoff and does not start printing by itself.",
             inputSchema: {
@@ -5076,6 +5101,24 @@ class BambuPrinterMCPServer {
 
           case "list_printer_files":
             result = await this.bambu.getFiles(host, bambuSerial, bambuToken, configuredModel);
+            break;
+
+          case "download_printer_file":
+            if (typeof args?.filename !== "string" || args.filename.trim().length === 0) {
+              throw new Error("Missing required parameter: filename");
+            }
+            if (typeof args?.save_path !== "string" || args.save_path.trim().length === 0) {
+              throw new Error("Missing required parameter: save_path");
+            }
+            result = await this.bambu.downloadFile(
+              host,
+              bambuSerial,
+              bambuToken,
+              args.filename,
+              args.save_path,
+              args.overwrite,
+              configuredModel
+            );
             break;
 
           case "bambu_connect_import_file":
