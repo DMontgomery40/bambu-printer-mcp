@@ -737,6 +737,17 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
           heat('nozzle',target!,position,args.has('A'));
           continue;
         }
+        if(model==='h3c' && code==='M109' && args.has('I')) {
+          // Studio 2.9.2's WipeTower.cpp waits for the prime-tower interface
+          // temperature with `M109 I<filament> S<target> N0` when neighbouring
+          // layers differ in material. I is the filament already being printed,
+          // never a heater, so it must be the selected one.
+          const position=requirePosition(args.get('I')!);
+          if(args.size!==3 || !args.has('S') || args.get('N')!==0 || !/N0(?=$|\s|[A-Z])/i.test(argumentsText) || position!==active)
+            fail('unsupported H3C prime-tower wait parameters');
+          heat('nozzle',args.get('S')!,position);
+          continue;
+        }
         // Studio 2.9's GCodeWriter marks layer-temperature changes with bare M.
         // Accept only its exact S-target / optional T form; targets and tool
         // selectors still pass through the independent thermal checks below.
