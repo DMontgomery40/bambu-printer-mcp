@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-- Accept Bambu Studio 02.09.02.65's prime tower interface wait on the H3C, `M109 I<filament> S<target> N0`, which it writes where neighbouring prime tower layers differ in material (PETG with TPU, for example). File inspection refused every such plate with `unsupported M109 temperature parameter I`. Only that exact form passes, only for the filament that is printing, and its target keeps the material and hardware ceilings.
-- Accept an H3C's canceled-job report while the printer still shows "The task was canceled." (`gcode_state: FAILED`, `print_error` and `fail_reason` both `0300400C`, a named job), as on the P2S. Until the notice was dismissed on the printer, the next print was refused with `Printer state FAILED is not safely idle`. Other errors, active HMS entries and reports without a job name stay blocked, and no error-reset command is sent.
 - The design engine is in by default. The first `cad_run` sets it up by itself, once, and then runs the design; the install's time is added to that call's own deadline. Nobody has to call `cad_setup` first, and installing the server still downloads nothing until a design is asked for. On a clean Linux computer the first finished design took 21 seconds, install included, and on a Mac without `uv` 35 seconds.
   - It brings its own `uv` when the computer has none: a pinned release, checked against its SHA-256 before it is unpacked, and deleted afterwards. Linux still needs `bubblewrap`; setup says so, and checks for free space, before it downloads anything. A failed install answers with its reason in a sentence, and a disk that filled up gets its space back.
   - It takes about 500 MB on macOS and 850 MB on Linux, instead of up to 1.5 GB: setup deletes the download cache and files the engine never reads, and 13 packages that nothing loaded are gone from the pins. An existing setup is brought up to date by the next `cad_run`.
@@ -11,6 +9,12 @@
   - A remote client with the "design" scope can now cause that first pinned install through `cad_run`. `cad_setup` with `install` or `remove` still needs the "raw" scope.
 - Add `cad_view`, a small viewer made for agents. It returns a picture and the measurements of an STL, OBJ, PLY, GLB, 3MF or STEP file, scans included: up to six sides, a close-up, a cutaway with the cut faces in red, or a second model laid over the first with the distance between them in colour and millimetres. It reads files only, runs in the engine's sandbox and takes one to four seconds.
 - The design prompt, tool descriptions and documentation no longer send anyone to Blender or Fusion. The `blender_mcp_*` and Fusion bridges are unchanged for people who already use them.
+
+## [1.1.142] – 2026-12-28
+
+- Accept Bambu Studio 02.09.02.65's prime tower interface wait on the H3C, `M109 I<filament> S<target> N0`, which it writes where neighbouring prime tower layers differ in material (PETG with TPU, for example). File inspection refused every such plate with `unsupported M109 temperature parameter I`. Only that exact form passes, only for the filament that is printing, and its target keeps the material and hardware ceilings.
+- Accept an H3C's canceled-job report while the printer still shows "The task was canceled." (`gcode_state: FAILED`, `print_error` and `fail_reason` both `0300400C`, a named job), as on the P2S. Until the notice was dismissed on the printer, the next print was refused with `Printer state FAILED is not safely idle`. Other errors, active HMS entries and reports without a job name stay blocked, and no error-reset command is sent.
+- Verified against two complete Bambu Studio 02.09.02.65 slices of a PETG + TPU plate and a live H3C still showing the canceled-job notice, plus full `npm test`.
 
 ## [1.1.141] – 2026-12-28
 
