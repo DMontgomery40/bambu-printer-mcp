@@ -277,7 +277,9 @@ export class CadEngine {
             let installMs = 0;
             try {
                 await this.exclusive(async () => {
-                    if ((await this.status()).ready)
+                    // Read again now that this call holds the engine: it may have been installed, or taken out, meanwhile.
+                    const now = await this.status();
+                    if (now.ready || now.removed)
                         return;
                     const started = performance.now();
                     await this.install(signal);
