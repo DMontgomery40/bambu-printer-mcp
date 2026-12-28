@@ -13,10 +13,14 @@ import { CadRefusal, cadFailure } from "./cad/refusal.js";
 import { writeCadProject3mf } from "./counterpart/make-3mf.js";
 import { listModelPlates } from "./counterpart/model-plates.js";
 import { withCadLock } from "./cad/serial.js";
-import { measureEnvironment, snapshotInputs, storageInfo, } from "./cad/storage.js";
+import { measureEnvironment, snapshotInputs, CAD_SIZE_ESTIMATE, storageInfo, } from "./cad/storage.js";
 import { cadSandbox, defaultCadSystem } from "./cad/process.js";
+import { trimPackages } from "./cad/trim.js";
+import { fetchUv, installFailure, noRoom } from "./cad/uv.js";
 const ASSETS = fileURLToPath(new URL("../src/cad/", import.meta.url));
 const BUILD123D = "0.13.0";
+/** Written when the person takes the engine out; only cad_setup with install: true clears it. */
+const REMOVED = "removed.json";
 const PACKAGE_NAME = createRequire(import.meta.url)("../package.json")
     .name;
 export class CadEngine {
@@ -38,6 +42,7 @@ export class CadEngine {
     async status() {
         const python = path.join(this.dataDir, "runtime", "bin", "python");
         const configured = await fs.stat(python).then((s) => s.isFile(), () => false);
+        const removed = await fs.stat(path.join(this.dataDir, REMOVED)).then(() => true, () => false);
         let ready = false;
         let sizeMarker;
         try {
@@ -61,9 +66,12 @@ export class CadEngine {
             platform: this.system.platform,
             storage: storageInfo(sizeMarker, configured ||
                 (await Promise.all(["runtime", "python", "cache"].map((name) => fs.stat(path.join(this.dataDir, name)).then(() => true, () => false)))).some(Boolean)),
+            ...(removed ? { removed: true } : {}),
             ...(!ready
                 ? {
-                    error: "Run cad_setup with install: true to install and verify the confined CAD runtime.",
+                    error: removed
+                        ? "The design engine was taken out of this computer. Run cad_setup with install: true to put it back."
+                        : "The design engine is not installed yet. The first cad_run installs it; cad_setup with install: true does it now.",
                 }
                 : {}),
         };
@@ -137,9 +145,14 @@ export class CadEngine {
         });
     }
     async setup(args, signal) {
-        only(args, ["install"]);
-        if (args.install !== undefined && typeof args.install !== "boolean")
-            throw new Error("install must be a boolean.");
+        only(args, ["install", "remove"]);
+        for (const key of ["install", "remove"])
+            if (args[key] !== undefined && typeof args[key] !== "boolean")
+                throw new Error(`${key} must be a boolean.`);
+        if (args.install === true && args.remove === true)
+            throw new Error("Use install or remove, not both.");
+        if (args.remove === true)
+            return this.exclusive(() => this.remove(), "setup", signal);
         if (args.install !== true)
             return {
                 supported: ["darwin", "linux"].includes(this.system.platform),
@@ -147,49 +160,145 @@ export class CadEngine {
             };
         if (!["darwin", "linux"].includes(this.system.platform))
             throw new CadRefusal("cad-confinement-unavailable", `CAD confinement is unavailable on ${this.system.platform}.`);
-        return this.exclusive(async () => {
-            signal?.throwIfAborted();
-            const env = this.environment(this.dataDir);
-            await this.requireSupportedStorage(env, signal);
-            await fs.mkdir(env.TMPDIR, { recursive: true });
-            await fs.unlink(path.join(this.dataDir, "ready.json")).catch(() => { });
-            const python = path.join(this.dataDir, "runtime", "bin", "python");
-            const opts = { env, cwd: this.dataDir, signal, timeoutMs: 600000 };
+        return this.exclusive(() => this.install(signal), "setup", signal);
+    }
+    /** Installs the pinned packages and proves them. The caller holds the engine. */
+    async install(signal) {
+        signal?.throwIfAborted();
+        const env = this.environment(this.dataDir);
+        await this.requireSupportedStorage(env, signal);
+        await fs.mkdir(env.TMPDIR, { recursive: true });
+        const fresh = !(await fs.stat(path.join(this.dataDir, "runtime", "bin", "python")).then((s) => s.isFile(), () => false));
+        const bytes = CAD_SIZE_ESTIMATE.expected_installed_bytes;
+        if (fresh) {
+            const free = this.options.freeBytes ?? (async (folder) => { const disk = await fs.statfs(folder); return disk.bavail * disk.bsize; });
+            const problem = noRoom(await free(this.dataDir).catch(() => undefined), bytes);
+            if (problem)
+                throw new Error(problem);
+        }
+        for (const marker of ["ready.json", REMOVED])
+            await fs.unlink(path.join(this.dataDir, marker)).catch(() => { });
+        const runtime = path.join(this.dataDir, "runtime"), python = path.join(runtime, "bin", "python");
+        const opts = { env, cwd: this.dataDir, signal, timeoutMs: 600000 };
+        await this.requireConfinement(opts);
+        let program = "uv";
+        const uv = async (args) => {
             try {
-                if (!(await fs.stat(python).then((s) => s.isFile(), () => false)))
-                    await this.system.run("uv", [
-                        "venv",
-                        "--managed-python",
-                        "--python",
-                        "3.12",
-                        "--no-config",
-                        path.join(this.dataDir, "runtime"),
-                    ], opts);
-                await this.system.run("uv", [
-                    "pip",
-                    "sync",
-                    "--python",
-                    python,
-                    "--only-binary",
-                    ":all:",
-                    "--no-config",
-                    path.join(ASSETS, "requirements.lock"),
-                ], opts);
+                await this.system.run(program, args, opts).catch(async (e) => {
+                    if (e.code !== "ENOENT" || program !== "uv")
+                        throw e;
+                    program = await this.fetchUv(opts);
+                    await this.system.run(program, args, opts);
+                });
             }
             catch (e) {
-                if (e.code === "ENOENT")
-                    throw new CadRefusal("cad-uv-missing", "uv is not available on the MCP's PATH. Install uv, then run cad_setup again; no model was run.");
-                throw e;
+                const failed = signal?.aborted || e instanceof CadRefusal ? undefined : installFailure(e, bytes);
+                if (!failed)
+                    throw e;
+                // A disk that filled up gets its space back; any other failure keeps what it has for the next try.
+                if (failed.full)
+                    for (const name of ["cache", ...(fresh ? ["runtime", "python"] : [])])
+                        await fs.rm(path.join(this.dataDir, name), { recursive: true, force: true });
+                throw new Error(failed.message);
             }
-            this.reverifyFailure = undefined;
-            await this.verify(opts, signal);
-            return {
-                supported: true,
-                ...(await this.status()),
-                installed: true,
-                message: "CAD is ready; confined import, build, STL and STEP round trip passed. No native files were re-signed.",
-            };
-        }, "setup", signal);
+        };
+        if (fresh)
+            await uv(["venv", "--managed-python", "--python", "3.12", "--no-config", runtime]);
+        await uv([
+            "pip",
+            "sync",
+            "--python",
+            python,
+            "--only-binary",
+            ":all:",
+            "--no-config",
+            path.join(ASSETS, "requirements.lock"),
+        ]);
+        // The downloads are only needed once: keeping them would double what the engine takes on disk.
+        await fs.rm(env.UV_CACHE_DIR, { recursive: true, force: true });
+        await trimPackages(runtime);
+        this.reverifyFailure = undefined;
+        await this.verify(opts, signal);
+        return {
+            supported: true,
+            ...(await this.status()),
+            installed: true,
+            message: "The design engine is ready. It built and checked a test part.",
+        };
+    }
+    /** Linux may lack bubblewrap, or block it: say so before downloading an engine that could not run. */
+    async requireConfinement(opts) {
+        if (this.system.platform !== "linux")
+            return;
+        try {
+            await this.system.run("bwrap", ["--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "true"], { ...opts, timeoutMs: 15000 });
+        }
+        catch (e) {
+            opts.signal?.throwIfAborted();
+            throw new CadRefusal("cad-confinement-unavailable", e.code === "ENOENT"
+                ? "The design engine needs bubblewrap (bwrap) to run confined on Linux. Install it with your distribution's package manager, then try again. Nothing was downloaded."
+                : `This computer blocks bubblewrap (bwrap), which the design engine needs to run confined: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)} Nothing was downloaded.`);
+        }
+    }
+    /** uv for a computer without it: the pinned release, beside the package cache and removed with it. */
+    async fetchUv(opts) {
+        try {
+            return await fetchUv(path.join(opts.env.UV_CACHE_DIR, "uv-download"), (archive, folder) => this.system.run("tar", ["-xzf", archive, "-C", folder], opts), { signal: opts.signal, fetch: this.options.fetch, platform: this.system.platform });
+        }
+        catch (e) {
+            opts.signal?.throwIfAborted();
+            throw new CadRefusal("cad-uv-missing", `The design engine needs uv to install itself, and it could not be downloaded (${(e instanceof Error ? e.message : String(e)).slice(0, 200)}). Check this computer's internet connection, or install uv, then try again. No model was run.`);
+        }
+    }
+    /** Takes the engine out: its Python, packages and downloads go, saved designs stay. The caller holds the engine. */
+    async remove() {
+        await fs.writeFile(path.join(this.dataDir, REMOVED), JSON.stringify({ removedAt: new Date().toISOString() }), { mode: 0o600 });
+        for (const name of ["ready.json", "runtime", "python", "cache", "tmp", "input-index"])
+            await fs.rm(path.join(this.dataDir, name), { recursive: true, force: true });
+        return {
+            supported: ["darwin", "linux"].includes(this.system.platform),
+            ...(await this.status()),
+            message: "The design engine was taken out and its disk space freed. Saved designs were not touched. cad_setup with install: true puts it back.",
+        };
+    }
+    /**
+     * The engine is in by default: the first cad_run on a computer without it installs it, once, however many calls
+     * wait for it. Returns why it isn't ready otherwise (taken out, unsupported, or a failed re-check).
+     */
+    async prepare(signal, deadline) {
+        const status = await this.ensureReady(signal, deadline);
+        if (status.ready || status.removed || this.reverifyFailure || !["darwin", "linux"].includes(this.system.platform))
+            return { status, installMs: 0 };
+        // Only a runtime that is missing or no longer matches the pins is installed; one that is being re-checked is not.
+        if (status.configured && (await this.canReverify(await this.fingerprint())))
+            return { status, installMs: 0 };
+        for (;;) {
+            signal?.throwIfAborted();
+            let installMs = 0;
+            try {
+                await this.exclusive(async () => {
+                    if ((await this.status()).ready)
+                        return;
+                    const started = performance.now();
+                    await this.install(signal);
+                    installMs = performance.now() - started;
+                }, "setup", signal);
+                return { status: await this.status(), installMs };
+            }
+            catch (e) {
+                // Another call holds the engine, usually to install it: this one waits for that like any queued run, inside
+                // its own timeout.
+                if (!(e instanceof CadRefusal && e.code === "cad-setup-busy"))
+                    throw e;
+                const now = await this.status();
+                if (now.ready || now.removed)
+                    return { status: now, installMs: 0 };
+                const left = (deadline ?? Infinity) - performance.now();
+                if (left <= 0)
+                    throw new CadRefusal("cad-queue-timeout", "The CAD run's timeout expired while waiting for another operation. It was not dispatched.");
+                await delay(Math.min(250, left), undefined, { signal });
+            }
+        }
     }
     /**
      * The proof setup ends with: the runtime's imports, then the confined build, STL and STEP round trip, then the ready
@@ -399,10 +508,11 @@ export class CadEngine {
             "serial.ts",
             "refusal.ts",
             "contracts.ts",
+            "trim.ts",
         ].map(file => path.join(ASSETS, file));
         const urlFiles = [
             new URL("../src/cad-engine.ts", import.meta.url),
-            ...["process.js", "storage.js", "serial.js", "refusal.js", "contracts.js"].map(file => new URL(`./cad/${file}`, import.meta.url)),
+            ...["process.js", "storage.js", "serial.js", "refusal.js", "contracts.js", "trim.js"].map(file => new URL(`./cad/${file}`, import.meta.url)),
             new URL("./cad-engine.js", import.meta.url),
         ];
         const allTargets = [...assetFiles, ...urlFiles];
@@ -472,7 +582,8 @@ export class CadEngine {
         ]);
         const root = await this.allowedDirectory(args.output_dir);
         const name = plainName(args.name);
-        const timeout = milliseconds(args.timeout_ms), deadline = started + timeout;
+        const timeout = milliseconds(args.timeout_ms);
+        let deadline = started + timeout;
         if (args.final !== undefined && typeof args.final !== "boolean")
             throw new Error("final must be a boolean.");
         // What the run is for, on every receipt: the design itself, or a check part or reference export that must
@@ -547,8 +658,9 @@ export class CadEngine {
             }
         }
         // Re-check before queueing, inside this run's deadline; a not-ready refusal still comes from inside the queue,
-        // after any queue timeout.
-        const before = await this.ensureReady(signal, deadline);
+        // after any queue timeout. A first installation is not the design's time: the deadline moves by what it took.
+        const { status: before, installMs } = await this.prepare(signal, deadline);
+        deadline += installMs;
         return this.exclusive(async (queueWaitMs) => {
             const status = await this.status();
             if (!status.ready)
@@ -909,6 +1021,87 @@ export class CadEngine {
             }
         }, "fit", signal, deadline);
     }
+    /**
+     * The engine's viewer: pictures of any model file for an agent to look at. Whole or up close, from any side, cut
+     * open, or against another model with the distance between them. Returns one JPEG sheet and what was measured.
+     */
+    async view(args, signal) {
+        only(args, ["model", "compare", "views", "focus", "section", "color", "output_dir", "timeout_ms"]);
+        const source = await this.viewable(args.model, "model");
+        const other = args.compare === undefined ? undefined : await this.viewable(args.compare, "compare");
+        const views = viewList(args.views);
+        const focus = args.focus === undefined ? undefined : focusOf(args.focus);
+        const section = args.section === undefined ? undefined : sectionOf(args.section);
+        const color = args.color;
+        if (color !== undefined && color !== "own" && (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color)))
+            throw new Error('color must be "own" (the file\'s own colours) or a #RRGGBB value.');
+        const save = args.output_dir === undefined ? undefined : await this.allowedDirectory(args.output_dir);
+        const deadline = performance.now() + milliseconds(args.timeout_ms);
+        const before = await this.ensureReady(signal, deadline);
+        return this.exclusive(async () => {
+            const status = await this.status();
+            if (!status.ready)
+                throw new CadRefusal("cad-not-ready", before.error ?? status.error);
+            const job = await fs.mkdtemp(path.join(this.dataDir, "view-"));
+            try {
+                const model = path.join(job, `model${path.extname(source).toLowerCase()}`), compare = other && path.join(job, `compare${path.extname(other).toLowerCase()}`), request = path.join(job, "request.json");
+                await fs.copyFile(source, model);
+                if (other && compare)
+                    await fs.copyFile(other, compare);
+                await fs.writeFile(request, JSON.stringify({
+                    output: job, model, model_name: path.basename(source),
+                    ...(other ? { compare, compare_name: path.basename(other) } : {}),
+                    ...(views ? { views } : {}), ...(focus ? { focus } : {}), ...(section ? { section } : {}), ...(color ? { color } : {}),
+                }), { mode: 0o600 });
+                const left = Math.floor(deadline - performance.now());
+                if (left <= 0)
+                    throw new Error("CAD view timed out.");
+                const answer = JSON.parse((await this.confined("view", request, job, [request, model, ...(compare ? [compare] : [])], left, signal)).stdout);
+                const jpeg = await fs.readFile(path.join(job, "view.jpg"));
+                let saved;
+                if (save) {
+                    const folder = await fs.mkdtemp(path.join(save, "view-"));
+                    saved = path.join(folder, "view.png");
+                    await fs.copyFile(path.join(job, "view.png"), saved, fsConstants.COPYFILE_EXCL);
+                }
+                return { receipt: { ...answer, ...(saved ? { image: saved } : {}) }, jpeg: jpeg.toString("base64") };
+            }
+            finally {
+                await fs.rm(job, { recursive: true, force: true });
+            }
+        }, "fit", signal, deadline);
+    }
+    async viewable(value, key) {
+        const extension = typeof value === "string" ? path.extname(value).toLowerCase() : "";
+        if (!VIEWABLE.includes(extension))
+            throw new Error(`${key} must be an allowed ${VIEWABLE.join(", ")} file.`);
+        return this.inputFile(value, extension);
+    }
+}
+const VIEWABLE = [".stl", ".obj", ".ply", ".glb", ".3mf", ".step", ".stp"];
+const NAMED_VIEWS = ["perspective", "front", "back", "left", "right", "top", "bottom"];
+const finite = (value) => typeof value === "number" && Number.isFinite(value);
+const point = (value) => Array.isArray(value) && value.length === 3 && value.every(finite);
+const fields = (value, allowed) => !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => allowed.includes(key));
+function viewList(value) {
+    if (value === undefined)
+        return undefined;
+    const valid = (view) => (typeof view === "string" && NAMED_VIEWS.includes(view)) ||
+        (fields(view, ["azimuth", "elevation"]) && finite(view.azimuth) && finite(view.elevation) && Math.abs(view.elevation) <= 90);
+    if (!Array.isArray(value) || !value.length || value.length > 6 || !value.every(valid))
+        throw new Error(`views must be 1 to 6 of ${NAMED_VIEWS.join(", ")} or {azimuth, elevation} in degrees.`);
+    return value;
+}
+function focusOf(value) {
+    if (!fields(value, ["center_mm", "radius_mm"]) || !point(value.center_mm) || !finite(value.radius_mm) || value.radius_mm <= 0)
+        throw new Error("focus must be {center_mm: [x, y, z], radius_mm}, with a radius above 0.");
+    return value;
+}
+function sectionOf(value) {
+    if (!fields(value, ["axis", "at_mm", "keep"]) || !["x", "y", "z"].includes(value.axis) ||
+        (value.at_mm !== undefined && !finite(value.at_mm)) || (value.keep !== undefined && value.keep !== "below" && value.keep !== "above"))
+        throw new Error('section must be {axis: "x", "y" or "z", at_mm, keep: "below" or "above"}; at_mm defaults to the middle.');
+    return value;
 }
 function only(args, keys) {
     if (Object.keys(args).some((k) => !keys.includes(k)))

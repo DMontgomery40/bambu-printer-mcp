@@ -13,7 +13,7 @@
 [![GitHub stars](https://img.shields.io/github/stars/DMontgomery40/bambu-printer-mcp.svg?style=social&label=Star)](https://github.com/DMontgomery40/bambu-printer-mcp)
 [![Downloads](https://img.shields.io/npm/dm/bambu-printer-mcp.svg)](https://www.npmjs.com/package/bambu-printer-mcp)
 
-A Bambu Lab-focused MCP server for controlling Bambu printers, manipulating STL files, and managing end-to-end 3MF print workflows from Claude Desktop, Claude Code, or any MCP-compatible client.
+A Bambu Lab-focused MCP server for controlling Bambu printers, designing, checking and looking at parts with its own [design engine](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/CAD.md), manipulating STL files, and managing end-to-end 3MF print workflows from Claude Desktop, Claude Code, or any MCP-compatible client.
 
 **[Browse the documentation site](https://dmontgomery40.github.io/bambu-printer-mcp/)** for searchable setup guides, slicing and AMS guidance, and the full tool reference. It is generated from this README and the docs folder.
 
@@ -21,7 +21,7 @@ A Bambu Lab-focused MCP server for controlling Bambu printers, manipulating STL 
   <a href="https://counterpart.dtmont.com/"><img src="https://raw.githubusercontent.com/DMontgomery40/bambu-printer-mcp/main/docs/images/counterpart/counterpart-strip.webp" class="cp-strip" alt="Counterpart on iPhone and Mac. Left: a scanned DAD desk sign rebuilt as a two-colour copy, ready to print, on iPhone. Centre: the Mac print sheet for a Bambu Lab P1S, showing the sliced plate from the top and from the bed side before it prints. Right: an iPhone Lock Screen Live Activity following a print at layer 106 of 212." /></a>
 </p>
 
-**Meet [Counterpart](https://counterpart.dtmont.com/), the open-source app for this server.** Scan an object with an iPhone Pro or iPad Pro, snap a photo with a ruler, or just describe the part. Counterpart builds it with the [build123d](https://github.com/gumyr/build123d) code-CAD engine on your own Mac or Linux computer (no Blender or Fusion required), shows you the top and bed side of the exact sliced file, and prints and monitors it through `bambu-printer-mcp`. For iPhone, iPad, Mac, Android, and Linux, with no tracking and no telemetry.\
+**Meet [Counterpart](https://counterpart.dtmont.com/), the open-source app for this server.** Scan an object with an iPhone Pro or iPad Pro, snap a photo with a ruler, or just describe the part. Counterpart builds it with the [build123d](https://github.com/gumyr/build123d) code-CAD engine on your own Mac or Linux computer, shows you the top and bed side of the exact sliced file, and prints and monitors it through `bambu-printer-mcp`. For iPhone, iPad, Mac, Android, and Linux, with no tracking and no telemetry.\
 [How it works](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/COUNTERPART.md) · [iPhone & iPad beta on TestFlight](https://testflight.apple.com/join/S4tExVzp) · [Mac, Android & Linux downloads](https://github.com/DMontgomery40/scan-to-make/releases)
 
 Built with help from our [contributors](./CONTRIBUTORS.md). Huge thanks to everyone sharing fixes, careful bug reports, and real printer testing!
@@ -62,6 +62,10 @@ A slicer is not needed here to print a pre-sliced file. Configure the optional F
 BambuNetwork bridge only if I choose it, and explain its runtime/auth needs.
 X2D supports status and slicing. For native printing, use the bundled helper on macOS or install the [Linux helper](#x2d-native-transport-linux) on x86-64.
 
+Designing parts, repairing and measuring meshes, and looking at models need
+nothing extra: the server's own engine sets itself up the first time you use
+it (on Linux it needs bubblewrap).
+
 If this harness does not already provide code mode or an equivalent, suggest
 a compatible code-mode integration as an optional addition. It is not required;
 finish ordinary MCP setup without it unless I choose to add it.
@@ -77,12 +81,12 @@ worked and whether I need to restart or reload the harness.
 
 Ask for the result you want, not the steps. Current models plan across tools: they search the web, read photos, look up exact dimensions, edit models, slice, and print. Expect a question or two when a choice matters, such as which filament to use or whether to start the print.
 
-This server provides the printer, slicing, AMS, and mesh tools. Web search, photos, and Blender edits come from your agent and its other connections, such as a [Blender MCP server](#blender-mcp). Printing a model your agent edited uses CLI slicing with your installed slicer presets; see the [slicing guide](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md).
+This server provides the printer, slicing, AMS, mesh and [design](#code-cad) tools. Web search and photos come from your agent and its other connections. Printing a model your agent edited uses CLI slicing with your installed slicer presets; see the [slicing guide](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md).
 
 ### Start from anything
 
 - **"Here's a phone stand on MakerWorld. Make it fit the new iPhone and print it in black."**\
-  Your agent looks up Apple's published dimensions, adjusts the stand in Blender, slices it for your printer, and finds the AMS tray with black filament.
+  Your agent looks up Apple's published dimensions, adjusts the stand with the built-in design engine, slices it for your printer, and finds the AMS tray with black filament.
 - **"I want one of these."** *(with a photo of a planter you saw at a café)*\
   It works out the shape and size from the photo, finds or models a matching design, and asks about anything the photo can't show.
 - **"Can you print a replacement?"** *(with a photo of a snapped dishwasher rack clip)*\
@@ -114,10 +118,10 @@ If your agent is always on, such as OpenClaw or Hermes Agent running on a comput
 
 Want a native app on top of `bambu-printer-mcp`? **[Counterpart](https://counterpart.dtmont.com/)** ([scan-to-make](https://github.com/DMontgomery40/scan-to-make), GPL-3.0) is the open-source iPhone, iPad, Mac, Android, and Linux app built on this server's `counterpart/1` and `cad/1` contracts. Scan an object with iPhone/iPad Pro LiDAR, snap a photo with a ruler, describe a part, or paste a MakerWorld/Printables/Thingiverse link — Counterpart runs locally on your Mac or Linux machine, previews the exact sliced file top and bottom, and prints/monitors through `bambu-printer-mcp` with zero tracking, zero telemetry, and no vendor cloud required.
 
-It uses the same **standalone headless code-CAD engine** shipped in this MCP — powered by [build123d](https://github.com/gumyr/build123d) (OpenCascade) inside a macOS Seatbelt / Linux `bubblewrap` sandbox, with a 19-example cookbook, multi-colour `project_3mf()` editing, per-pair clearance checks, and a `PURPOSE` / `use()` physics verifier for 3M VHB tape loads, tipping, and sliding — no Blender or Fusion required.
+It uses the same **standalone headless code-CAD engine** shipped in this MCP — powered by [build123d](https://github.com/gumyr/build123d) (OpenCascade) inside a macOS Seatbelt / Linux `bubblewrap` sandbox, with a 19-example cookbook, multi-colour `project_3mf()` editing, per-pair clearance checks, and a `PURPOSE` / `use()` physics verifier for 3M VHB tape loads, tipping, and sliding, and its own viewer (`cad_view`).
 
 - **[Counterpart & code-CAD deep dive](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/COUNTERPART.md)** — architecture, complete network/privacy accounting, build123d, prompts, physics math, and documented real prints vs software checks
-- **[Optional code-CAD reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/CAD.md)** — setup, confinement, script contract, `project_3mf()`, and removal (`CAD_ENABLED=0`)
+- **[Design engine reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/CAD.md)** — first use, confinement, script contract, `project_3mf()`, the viewer, and taking it out
 - **[Try Counterpart](https://counterpart.dtmont.com/)** · [iPhone/iPad TestFlight beta](https://testflight.apple.com/join/S4tExVzp) · [Mac, Android & Linux releases](https://github.com/DMontgomery40/scan-to-make/releases)
 
 <details>
@@ -134,7 +138,6 @@ It uses the same **standalone headless code-CAD engine** shipped in this MCP —
 | Prepare a printable file or troubleshoot slicing | [Slicing guide and model routing](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md) |
 | Choose filament trays or inspect a printer | [AMS setup](#ams-automatic-material-system-setup) and [printer tools](#printer-control-tools) |
 | Use the Counterpart app or standalone build123d code-CAD engine | [Counterpart & code-CAD deep dive](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/COUNTERPART.md) and [code-CAD reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/CAD.md) |
-| Edit an STL through Blender | [Blender MCP setup](#blender-mcp) |
 | See release changes or contributor credit | [Changelog](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/CHANGELOG.md), [releases](https://github.com/DMontgomery40/bambu-printer-mcp/releases), and [contributors](./CONTRIBUTORS.md) |
 
 </details>
@@ -241,7 +244,8 @@ The optional FULU **BambuNetwork bridge** exposes `bambu_network_bridge_status`,
 - Slice directly from a named template via `slice_with_template`
 - For simple single-material slices, auto-select the printer's current or first loaded AMS filament when no explicit slicer profile or `load_filaments` override is provided
 - Template-driven slicing can reuse a saved 3MF's process settings while still pulling the live printer filament choice over MQTT
-- Optional Blender MCP bridge for advanced mesh operations
+- A design engine that sets itself up on first use: build123d parts from editable Python, mesh repair and scan touch-up, fit, load, motion and printability checks, multi-colour 3MF projects, and a viewer for any model file
+- Bridge for people who already run a Blender MCP server
 - Dual transport: stdio (default, for Claude Desktop / Claude Code) and Streamable HTTP
 
 </details>
@@ -1453,23 +1457,23 @@ These defaults reduce stale-profile problems; inspect downloaded models and thei
 </details>
 
 <details>
-<summary><strong>Optional code-CAD engine</strong></summary>
+<summary><strong>Design engine (code-CAD)</strong></summary>
 
 ### Code-CAD
 
-This MCP includes an optional headless design engine built on **build123d**, with trimesh and Manifold for mesh checks. It supports dimensioned parts and script-based captured-mesh work, saving editable Python, named dimensions, STL, and STEP for solid designs without starting Blender or Fusion. Nothing is downloaded until you explicitly call `cad_setup` with `install: true`. Allow about **1.5 GiB** for its isolated Python, packages and download cache; the exact size varies by platform. It needs `uv`, plus macOS Seatbelt or Linux `bubblewrap`; it refuses to run without confinement.
+This MCP includes its own headless design engine, built on **build123d**, with trimesh and Manifold for meshes. It makes dimensioned parts, repairs and edits meshes and scans, checks fit, loads, motion and printability, and shows you any model. Designs are saved as editable Python with named dimensions, STL, and STEP for solids. It is in by default: the first `cad_run` sets it up by itself, once, and later calls only use it. Installing the MCP downloads nothing until then. It takes about **500 MB** on macOS and **850 MB** on Linux, keeps no download cache, and brings its own `uv` when the computer has none. It runs confined by macOS Seatbelt or Linux `bubblewrap` and refuses to run without them.
 
 Why include it: a local comparison made a bottle-holder cavity at 65.800 × 28.800 mm, changed its height by exactly 1 mm with one parameter edit in 137 seconds, and exported an articulated unicorn in 657 seconds where two recorded Blender attempts reached 901 seconds without a model. Initial holder worker passes took 238–893 seconds; this is not a speed guarantee. The unicorn still had dimension and pose errors. These few runs do not establish general superiority, reliable articulation or physical print fit. Both holders collided with an oversized raw scan; numerical checks exposed that rather than silently resizing it.
 
-**Don't want it?** Set `CAD_ENABLED=0` in the MCP's environment and restart the MCP. Its CAD tools, prompt and advertised capability disappear; printer tools and the existing Blender/Fusion bridges stay available. To remove a downloaded environment, stop the MCP and move its CAD data folder to Trash (default locations and `CAD_DATA_DIR` are in [the CAD guide](docs/CAD.md)). Your saved model outputs are separate. Leaving it disabled installs nothing and starts no Python.
+**Don't want it?** Call `cad_setup` with `{"remove":true}`. It frees the disk space, leaves your saved designs alone, and stays out until you call `cad_setup` with `{"install":true}`. To hide its tools as well, set `CAD_ENABLED=0` in the MCP's environment and restart: its CAD tools, prompt and advertised capability disappear, and everything else stays.
 
 #### cad_status
 
-Read the pinned version, Python path, platform and readiness. After an engine update or a change in the disk number macOS reports, the server can verify an unchanged runtime again without installing or downloading anything. It checks storage and repeats the confined Python build and STL and STEP round trip. A changed interpreter or dependency lock still requires setup.
+Read the pinned version, Python path, platform and readiness. After an engine update or a change in the disk number macOS reports, the server can verify an unchanged runtime again without installing or downloading anything. It checks storage and repeats the confined Python build and STL and STEP round trip. After a changed interpreter or dependency lock, the next `cad_run` or `cad_setup` with `install: true` brings the environment up to date. `removed` says that somebody took the engine out.
 
 #### cad_setup
 
-Check only by default. `{"install":true}` installs a pinned isolated environment in the MCP's data directory and proves a confined small build plus STL/STEP round trip. On macOS it requires an internal disk with file ownership enabled. USB/network data volumes are refused before installation because the experiment found native-import stalls there; nothing is re-signed.
+Check only by default. You rarely need it: the first `cad_run` does the same work. `{"install":true}` installs or repairs the pinned isolated environment in the MCP's data directory now, and proves a confined small build plus STL/STEP round trip. `{"remove":true}` takes the engine out. On macOS it requires an internal disk with file ownership enabled. USB/network data volumes are refused before installation because the experiment found native-import stalls there; nothing is re-signed.
 
 #### cad_run
 
@@ -1493,6 +1497,10 @@ The code engine's cookbook: nineteen worked build123d designs from simple to com
 
 Check a model and reference STL with an explicit rigid transform. Returns interference volume and minimum surface gap, without quietly scaling a scan. Open/nonmanifold meshes are refused. A gap of zero includes intentional floor contact, so choose clearance checks to match the interface you actually want to measure. Like `cad_run`, a check waits for the engine's execution slot up to its `timeout_ms` and returns `queue_wait_ms`, so several can be sent at once.
 
+#### cad_view
+
+Look at a model without opening a design application. It returns a picture, and the measurements, of any STL, OBJ, PLY, GLB, 3MF or STEP file, scans included, in one to four seconds. `views` picks up to six sides, by name or as an azimuth and elevation. `focus` frames a detail. `section` cuts the model open and shows the cut faces in red. `compare` lays a second model over the first and adds a picture of the first coloured by its distance to the second, in millimetres. `output_dir` also saves the sheet as a PNG. It reads files only. See [the viewer](docs/CAD.md#look-at-a-model).
+
 See [CAD setup, confinement, script contract and removal](docs/CAD.md) for configuration, examples and limits.
 
 </details>
@@ -1504,7 +1512,7 @@ See [CAD setup, confinement, script contract and removal](docs/CAD.md) for confi
 
 #### Blender MCP
 
-Blender Lab MCP 1.0.3 export receipts are accepted from structured or JSON-encoded stdout, alongside community servers returning plain text. Request/path matching, finite STL validation and no-overwrite publication still apply.
+This server designs, repairs, checks and shows models with its own [engine](#code-cad) and never needs Blender. The bridge is for people who already work in Blender. Blender Lab MCP 1.0.3 export receipts are accepted from structured or JSON-encoded stdout, alongside community servers returning plain text. Request/path matching, finite STL validation and no-overwrite publication still apply.
 
 Use a standard stdio Blender MCP server with `BLENDER_MCP_COMMAND` and
 `BLENDER_MCP_ARGS`. For the common Blender MCP server, install `uv` and its

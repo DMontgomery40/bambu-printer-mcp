@@ -124,7 +124,7 @@ test('every listed tool declares its remote scope, and the arguments its configu
   // Setup checks are reads; changing the person's Blender or Fusion is the highest scope.
   assert.deepEqual(byName.blender_mcp_setup.raisedBy, { update: 'raw' });
   assert.deepEqual(byName.fusion_mcp_setup.raisedBy, { install: 'raw' });
-  assert.deepEqual(byName.cad_setup.raisedBy, { install: 'raw' });
+  assert.deepEqual(byName.cad_setup.raisedBy, { install: 'raw', remove: 'raw' });
   assert.equal(byName.slice_stl.arguments.stl_path, 'path');
   assert.equal(byName.camera_snapshot.arguments.save_path, 'output');
   // A download only writes the local save_path it is given; the remote filename is a plain value, not a host path.

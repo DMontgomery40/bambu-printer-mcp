@@ -37,6 +37,7 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotations> = {
   cad_status: READ_LOCAL,
   cad_setup: hints(false, true, true, true),
   cad_run: hints(false, false, false, false),
+  cad_view: hints(false, false, true, false), // reads models; output_dir saves the picture as a new file
   cad_check_fit: READ_LOCAL,
   cad_examples: READ_LOCAL,
   design_guidance: READ_LOCAL,

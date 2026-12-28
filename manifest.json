@@ -75,7 +75,7 @@
         "blender_mcp_command": {
             "type": "string",
             "title": "Blender MCP executable (optional)",
-            "description": "Executable for your Blender MCP server, for example the full path to uvx. Leave empty to use printer tools without Blender.",
+            "description": "Only if you already run a Blender MCP server and want to connect it, for example the full path to uvx. This server never needs Blender.",
             "required": false
         },
         "blender_mcp_args": {
