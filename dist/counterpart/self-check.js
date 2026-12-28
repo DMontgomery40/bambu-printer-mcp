@@ -3,6 +3,7 @@
  * patch loaded, so a client that updated the server can tell a broken install from a working one. Local only: it
  * loads modules from this server's own install and sends nothing to a printer.
  */
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -26,6 +27,9 @@ export const SELF_CHECK_OUTPUT_SCHEMA = {
     required: ["contract", "server", "ok", "checks"],
 };
 const PACKAGE_JSON = new URL("../../package.json", import.meta.url);
+const PACKAGED = typeof __PACKAGED_SERVER__ !== "undefined" && __PACKAGED_SERVER__;
+/** What scripts/build-package.mjs put in the bundle: each direct dependency's version, and every file's SHA-256. */
+const BUNDLE = new URL("../bundle.json", import.meta.url);
 /** The module each dependency is loaded through, where its package root is not importable on its own. */
 const ENTRIES = {
     "@modelcontextprotocol/sdk": "@modelcontextprotocol/sdk/server/index.js",
@@ -101,6 +105,30 @@ async function dependencyCheck(name, declared) {
         return { name, ok: false, message: `${name} did not load: ${message(error)}` };
     }
 }
+/**
+ * The published server's bundle: every file is there with the bytes it was built with, so nothing is missing, cut short
+ * or changed. Its dependencies are inside those files, so each one is intact exactly when the bundle is.
+ */
+async function bundleChecks() {
+    const name = "bundle";
+    try {
+        const { files, dependencies } = JSON.parse(fs.readFileSync(BUNDLE, "utf8"));
+        const damaged = (await Promise.all(Object.entries(files).map(async ([file, sha256]) => {
+            const bytes = await fs.promises.readFile(new URL(file, BUNDLE)).catch(() => undefined);
+            return bytes && createHash("sha256").update(bytes).digest("hex") === sha256 ? undefined : file;
+        }))).filter(file => file !== undefined);
+        const ok = damaged.length === 0 && Object.keys(files).length > 0;
+        return [
+            { name, ok, ...(ok ? {} : { message: `This install is damaged (${damaged.slice(0, 3).join(", ") || "its file list is empty"}); reinstall this server.` }) },
+            ...Object.entries(dependencies).map(([dependency, version]) => ({
+                name: dependency, ok, version, ...(ok ? {} : { message: `${dependency} is in this server's bundle, which is damaged.` }),
+            })),
+        ];
+    }
+    catch (error) {
+        return [{ name, ok: false, message: `This install's bundle could not be checked: ${message(error)}` }];
+    }
+}
 /** Every hunk of the bundled patch is in the installed bambu-node: a read-only reverse dry run, as postinstall checks. */
 function patchApplied(version) {
     const require = createRequire(import.meta.url);
@@ -131,7 +159,9 @@ async function bambuNodePatchCheck(version) {
     try {
         if (!version)
             throw new Error("package.json names no bambu-node version");
-        patchApplied(version);
+        // In the published server the patched module is inside the bundle; there is no separate file to compare.
+        if (!PACKAGED)
+            patchApplied(version);
         const { BambuClient } = await import("bambu-node");
         const serial = "094SELFCHECK";
         const client = new BambuClient({ host: "127.0.0.1", serialNumber: serial, accessToken: "self-check" });
@@ -157,7 +187,9 @@ export async function selfCheck(server) {
     catch (error) {
         checks.push({ name: "package", ok: false, message: `Could not read this server's package.json: ${message(error)}` });
     }
+    if (PACKAGED)
+        checks.push(...await bundleChecks());
     checks.push(...await Promise.all(Object.entries(dependencies).map(([name, declared]) => dependencyCheck(name, declared))));
-    checks.push(await bambuNodePatchCheck(dependencies["bambu-node"]));
+    checks.push(await bambuNodePatchCheck(PACKAGED ? checks.find(check => check.name === "bambu-node")?.version : dependencies["bambu-node"]));
     return { contract: COUNTERPART_CONTRACT, server, ok: checks.every(check => check.ok || check.optional), checks };
 }

@@ -26,6 +26,8 @@ native/bambu-native-print-*
 native/*.dSYM/
 # The npm package's macOS helper comes only from macOS CI (scripts/native-release.mjs).
 /native/macos-universal/
+# The published package's files, built by scripts/build-package.mjs
+/package/
 # Packed Claude Desktop extension bundle
 *.mcpb
 

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { buildPackage } from "./build-package.mjs";
 import { RELEASE_HELPER, stageReleaseHelper } from "./native-release.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -79,6 +80,29 @@ function installCameraRuntimes(staging) {
   } finally { fs.rmSync(native, {recursive: true, force: true}); }
 }
 
+/** The checkout's lockfile, cut down to what manifest's dependencies need, so npm ci installs exactly those versions. */
+export function runtimeLock(lock, manifest) {
+  const packages = {};
+  const include = (name, from, optional) => {
+    // npm's own lookup: the nearest node_modules, from the dependent outwards.
+    let base = from, key;
+    while (!lock.packages[key = `${base ? `${base}/` : ""}node_modules/${name}`]) {
+      if (!base) {
+        if (optional) return;
+        throw new Error(`package-lock.json has no entry for ${name}.`);
+      }
+      base = base.includes("/node_modules/") ? base.slice(0, base.lastIndexOf("/node_modules/")) : "";
+    }
+    if (packages[key]) return;
+    const entry = packages[key] = lock.packages[key];
+    for (const child of Object.keys(entry.dependencies ?? {})) include(child, key, false);
+    for (const child of Object.keys(entry.optionalDependencies ?? {})) include(child, key, true);
+  };
+  for (const name of Object.keys(manifest.dependencies)) include(name, "", false);
+  const { name, version, dependencies } = manifest;
+  return { name, version, lockfileVersion: lock.lockfileVersion, requires: true, packages: { "": { name, version, dependencies }, ...packages } };
+}
+
 /**
  * Copies the native helper's sources and, for a release, the universal macOS helper into the staging directory.
  * Other files in native/ are local builds and never ship. RELEASE_HELPER can be one too, so it is included only when
@@ -90,7 +114,7 @@ export function copyNativeFiles({ root, staging, helperSha256 }) {
   if (helperSha256 !== undefined) stageReleaseHelper(path.join(root, RELEASE_HELPER), helperSha256, { root: staging });
 }
 
-export function packageMcpb({ root = ROOT, outputPath = path.join(root, "bambu-printer-mcp.mcpb"), quiet = false, helperSha256 = process.env.NATIVE_HELPER_SHA256 } = {}) {
+export async function packageMcpb({ root = ROOT, outputPath = path.join(root, "bambu-printer-mcp.mcpb"), quiet = false, helperSha256 = process.env.NATIVE_HELPER_SHA256 } = {}) {
   root = path.resolve(root);
   outputPath = path.resolve(outputPath);
   const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
@@ -103,24 +127,16 @@ export function packageMcpb({ root = ROOT, outputPath = path.join(root, "bambu-p
   try {
     // Never pack the working tree: .gitignore is not read by mcpb, and local
     // printer credentials, certificates, and models can live beside the source.
-    for (const name of ["package.json", "package-lock.json", "manifest.json", "dist", "src", "patches", "LICENSE", "README.md"]) {
-      copyReleaseInput(path.join(root, name), path.join(staging, name));
-    }
-    fs.mkdirSync(path.join(staging, "scripts"));
-    copyReleaseInput(path.join(root, "scripts/install-patches.mjs"), path.join(staging, "scripts/install-patches.mjs"));
+    await buildPackage({ root, out: staging, native: false });
+    copyReleaseInput(path.join(root, "manifest.json"), path.join(staging, "manifest.json"));
+    const lock = JSON.parse(fs.readFileSync(path.join(root, "package-lock.json"), "utf8"));
+    const runtime = JSON.parse(fs.readFileSync(path.join(staging, "package.json"), "utf8"));
+    fs.writeFileSync(path.join(staging, "package-lock.json"), JSON.stringify(runtimeLock(lock, runtime)));
     copyNativeFiles({ root, staging, helperSha256 });
     if (!quiet && helperSha256 === undefined) console.log("NATIVE_HELPER_SHA256 is not set: packing without the macOS native helper. Release archives get it from the tag workflow.");
-    copyReleaseInput(path.join(root, "scripts/build-bambu-native.sh"), path.join(staging, "scripts/build-bambu-native.sh"));
-    copyReleaseInput(path.join(root, "scripts/setup-bambu-native.mjs"), path.join(staging, "scripts/setup-bambu-native.mjs"));
-    for (const name of ["CONTRIBUTORS", "CONTRIBUTORS.md"]) {
-      if (fs.existsSync(path.join(root, name))) copyReleaseInput(path.join(root, name), path.join(staging, name));
-    }
-    if (!quiet) console.log("Installing production dependencies in an isolated extension directory...");
-    // The normal postinstall applies patches; developer node_modules is untouched.
-    runNpm(["ci", "--omit=dev", "--no-audit", "--no-fund"], staging);
+    if (!quiet) console.log("Installing the native image library in an isolated extension directory...");
+    runNpm(["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], staging);
     installCameraRuntimes(staging);
-    // mcpb excludes declarations by default; the pinned patch and self-check need this patched file too.
-    fs.writeFileSync(path.join(staging, ".mcpbignore"), "!node_modules/bambu-node/dist/index.d.ts\n");
     const cli = ["exec", "--yes", `--package=@anthropic-ai/mcpb@${MCPB_VERSION}`, "--", "mcpb"];
     runNpm([...cli, "validate", "manifest.json"], staging);
     runNpm([...cli, "pack", ".", outputPath], staging);
@@ -133,7 +149,7 @@ export function packageMcpb({ root = ROOT, outputPath = path.join(root, "bambu-p
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    packageMcpb();
+    await packageMcpb();
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { buildPackage } from "../scripts/build-package.mjs";
 import { RELEASE_HELPER, stageReleaseHelper, verifyPackedHelper } from "../scripts/native-release.mjs";
 import { trackedMkdtempSync } from "./support/temp.mjs";
 
@@ -58,9 +59,18 @@ test("publishing stops when the packed helper is missing, changed, not executabl
   assert.throws(() => verifyPackedHelper(HASH, { root }), /checksum mismatch/);
 });
 
-test("npm publish itself runs the check", posix, () => {
+test("npm publishes only a release build, whose helper was checked", posix, async () => {
   const { scripts } = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
-  assert.equal(scripts.prepublishOnly, "node scripts/native-release.mjs verify");
+  assert.equal(scripts.prepublishOnly, "node scripts/build-package.mjs --refuse-checkout");
+  const checkout = spawnSync("/bin/sh", ["-c", scripts.prepublishOnly], { cwd: ROOT, encoding: "utf8" });
+  assert.equal(checkout.status, 1, "npm publish in the checkout stops before anything is packed");
+  assert.match(checkout.stderr, /npm publish \.\/package/);
+  const out = path.join(trackedMkdtempSync(path.join(os.tmpdir(), "bambu-release-build-")), "package");
+  await buildPackage({ out });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, "package.json"), "utf8")).private, true, "npm refuses to publish a build without --release");
+  const release = spawnSync(process.execPath, [path.join(ROOT, "scripts/build-package.mjs"), "--release", "--out", out], { encoding: "utf8", env: { ...process.env, NATIVE_HELPER_SHA256: "" } });
+  assert.equal(release.status, 1);
+  assert.match(release.stderr, /SHA-256.*required/);
   const unidentified = spawnSync(process.execPath, [path.join(ROOT, "scripts/native-release.mjs"), "verify"], { encoding: "utf8", env: { ...process.env, NATIVE_HELPER_SHA256: "" } });
   assert.equal(unidentified.status, 1);
   assert.match(unidentified.stderr, /SHA-256.*required/);
@@ -76,5 +86,6 @@ test("only the publishing job can request npm's publishing identity", () => {
   assert.match(publish, /^    needs: native-helper$/m);
   assert.match(publish, /^      id-token: write$/m);
   assert.match(publish, /NATIVE_HELPER_SHA256: \$\{\{ needs\.native-helper\.outputs\.sha256 \}\}/);
-  assert.ok(publish.indexOf("native-release.mjs stage") > 0 && publish.indexOf("native-release.mjs stage") < publish.indexOf("run: npm publish"));
+  assert.ok(publish.indexOf("native-release.mjs stage") > 0 && publish.indexOf("native-release.mjs stage") < publish.indexOf("build-package.mjs --release"));
+  assert.ok(publish.indexOf("build-package.mjs --release") < publish.indexOf("run: npm publish ./package"));
 });
