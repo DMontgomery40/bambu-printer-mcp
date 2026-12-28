@@ -1,5 +1,10 @@
 import fs from "node:fs";
-import JSZip from "jszip";
+let cachedJSZip;
+async function loadJSZip() {
+    if (!cachedJSZip)
+        cachedJSZip = (await import("jszip")).default;
+    return cachedJSZip;
+}
 /**
  * Pause-at-layer for Bambu-compatible slicer CLIs ("Add pause" in Bambu Studio
  * and OrcaSlicer). The slicer writes the machine's own machine_pause_gcode
@@ -41,6 +46,7 @@ function xmlAttr(tag, name) {
 export async function readProjectCustomGcodes(threeMfPath, plate = 1) {
     let zip;
     try {
+        const JSZip = await loadJSZip();
         zip = await JSZip.loadAsync(await fs.promises.readFile(threeMfPath));
     }
     catch {
@@ -76,6 +82,7 @@ export async function readProjectCustomGcodes(threeMfPath, plate = 1) {
 }
 /** The plate's G-code text inside a sliced 3MF. */
 export async function readPlateGcode(threeMfPath, plate = 1) {
+    const JSZip = await loadJSZip();
     const zip = await JSZip.loadAsync(await fs.promises.readFile(threeMfPath));
     const exact = zip.file(`Metadata/plate_${plate}.gcode`);
     const file = exact ?? zip.file(/^Metadata\/plate_\d+\.gcode$/)[0];

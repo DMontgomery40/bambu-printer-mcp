@@ -2,6 +2,7 @@ import { FlightRecords, type PrintGeometry } from "../counterpart/flight-record.
 import { CameraStreams, type FrameOptions } from "./camera-stream.js";
 import { type BambuNativeUpdateCallback } from "../bambu-native.js";
 import { type AmsSlotRequest } from "../ams-slot.js";
+import { type Safe3mfInspector } from "../safety/archive.js";
 import { type PrintFileInspection } from "../safety/print-file.js";
 import { type RackDryingOptions } from "../ams-3h.js";
 import { type PrinterStateRequirements } from "../safety/printer-state.js";
@@ -113,7 +114,7 @@ export type CheckedFile = {
  */
 export declare function defaultResumeStateDir(env?: NodeJS.ProcessEnv): string;
 /** What a resume needs to know about a started file (filePath, the inspected snapshot): its bytes, printed plate, limits and used materials. */
-export declare function checkedFile(inspection: PrintFileInspection, filePath: string): Promise<CheckedFile>;
+export declare function checkedFile(inspection: PrintFileInspection, filePath: string, preloadedArchive?: Safe3mfInspector): Promise<CheckedFile>;
 export declare function rackSpools(raw: Record<string, any>, job: PrinterStateRequirements): Map<number, {
     filamentId: string;
     rgb?: string;
@@ -144,6 +145,8 @@ export declare class BambuImplementation {
     /** In-flight counterpart_print_progress reads, one per printer. */
     private progressReads;
     private clearedErrors;
+    /** FFmpeg binaries known on this host to reject `-tls_verify` on RTSPS. */
+    private ffmpegWithoutTlsVerify;
     constructor(confirm?: ((message: string) => Promise<boolean>) | undefined, options?: {
         resumeStateDir?: string;
     });

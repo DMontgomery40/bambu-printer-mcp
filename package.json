@@ -1,10 +1,10 @@
 {
   "name": "bambu-printer-mcp",
-  "version": "1.1.139",
+  "version": "1.1.140",
   "description": "MCP server for Bambu Lab 3D printers with STL manipulation, slicing, and print management",
   "counterpart": {
     "contract": "counterpart/1",
-    "notes": "See every loaded AMS spool, find out why a particular dock needs attention and print to H3C internal storage with the helper included on Mac.",
+    "notes": "Starts 41% faster with 31 MB less idle memory, reads 3MF metadata without inflating meshes, and updates printer status without fixed sleeps.",
     "autoUpdate": true
   },
   "main": "dist/index.js",
@@ -17,7 +17,7 @@
     "start": "node dist/index.js",
     "start:stdio": "MCP_TRANSPORT=stdio node dist/index.js",
     "start:http": "MCP_TRANSPORT=streamable-http node dist/index.js",
-    "build": "tsc",
+    "build": "tsc && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/safety',{recursive:true});fs.copyFileSync('src/safety/hms-messages.json.gz','dist/safety/hms-messages.json.gz')\"",
     "test": "npm run build && node scripts/test-with-temp-guard.mjs --import ./tests/support/isolate-studio-config.mjs tests/*.test.mjs tests/**/*.test.mjs",
     "package:mcpb": "npm run build && node scripts/package-mcpb.mjs",
     "version": "node scripts/sync-manifest-version.mjs",

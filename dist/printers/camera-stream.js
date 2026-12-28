@@ -10,9 +10,17 @@ var __classPrivateFieldSet = (this && this.__classPrivateFieldSet) || function (
     return (kind === "a" ? f.call(receiver, value) : f ? f.value = value : state.set(receiver, value)), value;
 };
 var _CameraStream_instances, _CameraStream_source, _CameraStream_timer, _CameraStream_generation, _CameraStream_processing, _CameraStream_lastAccepted, _CameraStream_latest, _CameraStream_references, _CameraStream_waiters, _CameraStream_stopped, _CameraStream_reconnected, _CameraStream_reason, _CameraStream_seq, _CameraStream_wake, _CameraStream_connect, _CameraStream_lost, _CameraStream_accept, _CameraStream_encoded, _CameraStream_result, _CameraStreams_streams, _CameraStreams_sequence;
-/** One camera source per printer; bounded frames and native thumbnail processing. */
-import sharp from "sharp";
-sharp.cache({ memory: 8, files: 0, items: 32 });
+let sharpPromise;
+function loadSharp() {
+    if (!sharpPromise) {
+        sharpPromise = import("sharp").then(({ default: sharp }) => {
+            sharp.cache({ memory: 8, files: 0, items: 32 });
+            return sharp;
+        });
+        sharpPromise.catch(() => { sharpPromise = undefined; });
+    }
+    return sharpPromise;
+}
 export function thumbnailChange(a, b) {
     let total = 0;
     for (let i = 0; i < a.length; i++)
@@ -159,6 +167,7 @@ _CameraStream_source = new WeakMap(), _CameraStream_timer = new WeakMap(), _Came
 }, _CameraStream_accept = async function _CameraStream_accept(bytes, generation) {
     if (bytes.length > 5000000)
         throw Error("Camera JPEG too large");
+    const sharp = await loadSharp();
     const decoder = sharp(bytes, { limitInputPixels: 8000000 });
     const metadata = await decoder.metadata();
     const thumb = await decoder.resize(32, 18, { fit: "fill" }).greyscale().raw().toBuffer();
@@ -173,6 +182,7 @@ _CameraStream_source = new WeakMap(), _CameraStream_timer = new WeakMap(), _Came
         width = Math.min(width, Math.max(1, Math.floor(frame.width * Math.sqrt(maxBytes / frame.bytes.length) * 0.8)));
     // At most four native encodes. The final 1-pixel fallback guarantees a bounded result
     // even for pathological entropy; quality stays 70 and aspect ratio is preserved.
+    const sharp = await loadSharp();
     for (let attempt = 0; attempt < 4; attempt++) {
         const encoded = await sharp(frame.bytes, { limitInputPixels: 8000000 }).resize({ width, withoutEnlargement: true }).jpeg({ quality: 70 }).toBuffer({ resolveWithObject: true });
         if (!maxBytes || encoded.data.length <= maxBytes)

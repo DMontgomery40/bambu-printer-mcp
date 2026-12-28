@@ -2,10 +2,21 @@ import { normalize3mfMetadata, sanitizePartialStudio3mf } from "../slicer/3mf-xm
 import { h3cNozzleArgs } from "../h3c-nozzles.js";
 import { inspectPrintFile } from "../safety/print-file.js";
 import { customGcodesWithPauses, layerTops, machinePauseGcode, pausedLayers, readPlateGcode, readProjectCustomGcodes } from "../slicer/layer-pauses.js";
-import * as THREE from 'three';
-import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
-import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
-import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+let threeBundlePromise;
+function loadThree() {
+    if (!threeBundlePromise) {
+        threeBundlePromise = Promise.all([
+            import('three'),
+            import('three/examples/jsm/loaders/STLLoader.js'),
+            import('three/examples/jsm/exporters/STLExporter.js'),
+            import('three/examples/jsm/utils/BufferGeometryUtils.js'),
+        ]).then(([THREE, { STLLoader }, { STLExporter }, BufferGeometryUtils]) => ({
+            THREE, STLLoader, STLExporter, BufferGeometryUtils,
+        }));
+        threeBundlePromise.catch(() => { threeBundlePromise = undefined; });
+    }
+    return threeBundlePromise;
+}
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -264,9 +275,25 @@ export class STLManipulator extends EventEmitter {
         if (!profileName) {
             return undefined;
         }
+        const targetFile = `${profileName}.json`;
+        const safeDirectName = !profileName.includes('/') && !profileName.includes('\\') && !profileName.includes('\0');
         for (const root of roots) {
-            const candidate = profileJsonFiles(path.join(root, category))
-                .find(file => path.basename(file) === `${profileName}.json`);
+            const categoryDir = path.join(root, category);
+            // Fast O(1) direct check for flat profiles before recursive walk, preserving symlink refusal.
+            if (safeDirectName) {
+                try {
+                    const dirStat = fs.lstatSync(categoryDir);
+                    if (dirStat.isDirectory() && !dirStat.isSymbolicLink()) {
+                        const direct = path.join(categoryDir, targetFile);
+                        const fileStat = fs.lstatSync(direct);
+                        if (fileStat.isFile() && !fileStat.isSymbolicLink())
+                            return direct;
+                    }
+                }
+                catch { /* fall through to profileJsonFiles */ }
+            }
+            const candidate = profileJsonFiles(categoryDir)
+                .find(file => path.basename(file) === targetFile);
             if (candidate)
                 return candidate;
         }
@@ -654,6 +681,7 @@ export class STLManipulator extends EventEmitter {
             if (progressCallback)
                 progressCallback(30, "Parsing STL data...");
             // Load the STL data into a Three.js geometry
+            const { THREE, STLLoader } = await loadThree();
             const loader = new STLLoader();
             const rawArrayBuffer = stlData.buffer.slice(stlData.byteOffset, stlData.byteOffset + stlData.byteLength);
             const geometry = loader.parse(rawArrayBuffer);
@@ -680,6 +708,7 @@ export class STLManipulator extends EventEmitter {
             if (progressCallback)
                 progressCallback(80, "Exporting to STL...");
             // Create mesh for export
+            const { THREE, STLExporter } = await loadThree();
             const material = new THREE.MeshStandardMaterial();
             const mesh = new THREE.Mesh(geometry, material);
             // Export the mesh as binary STL (50 bytes/triangle + 84-byte header, ~6x smaller than ASCII)
@@ -706,6 +735,7 @@ export class STLManipulator extends EventEmitter {
             if (stlFilePath.toLowerCase().endsWith('.3mf')) {
                 return await this.get3MFInfo(stlFilePath, fileStats.size);
             }
+            const { THREE } = await loadThree();
             const { geometry, boundingBox } = await this.loadSTL(stlFilePath);
             // Count faces (each face is a triangle in STL)
             const positionAttribute = geometry.getAttribute('position');
@@ -739,12 +769,14 @@ export class STLManipulator extends EventEmitter {
      * Extract mesh info from a 3MF file by parsing the XML object models.
      */
     async get3MFInfo(filePath, fileSize) {
+        const { THREE } = await loadThree();
         const JSZip = (await import('jszip')).default;
         const data = fs.readFileSync(filePath);
         const zip = await JSZip.loadAsync(data);
         // Find all object model files
         const objectFiles = Object.keys(zip.files).filter((name) => /^3D\/Objects\/.*\.model$/i.test(name));
         const overallBox = new THREE.Box3(new THREE.Vector3(Infinity, Infinity, Infinity), new THREE.Vector3(-Infinity, -Infinity, -Infinity));
+        const point = new THREE.Vector3();
         let totalVerts = 0;
         let totalFaces = 0;
         const objects = [];
@@ -757,11 +789,9 @@ export class STLManipulator extends EventEmitter {
             let vCount = 0;
             let match;
             while ((match = vertexRegex.exec(content)) !== null) {
-                const x = parseFloat(match[1]);
-                const y = parseFloat(match[2]);
-                const z = parseFloat(match[3]);
-                objBox.expandByPoint(new THREE.Vector3(x, y, z));
-                overallBox.expandByPoint(new THREE.Vector3(x, y, z));
+                point.set(parseFloat(match[1]), parseFloat(match[2]), parseFloat(match[3]));
+                objBox.expandByPoint(point);
+                overallBox.expandByPoint(point);
                 vCount++;
             }
             let fCount = 0;
@@ -791,10 +821,8 @@ export class STLManipulator extends EventEmitter {
                 const triangleRegex = /<(?:\w+:)?triangle\s/g;
                 let match;
                 while ((match = vertexRegex.exec(content)) !== null) {
-                    const x = parseFloat(match[1]);
-                    const y = parseFloat(match[2]);
-                    const z = parseFloat(match[3]);
-                    overallBox.expandByPoint(new THREE.Vector3(x, y, z));
+                    point.set(parseFloat(match[1]), parseFloat(match[2]), parseFloat(match[3]));
+                    overallBox.expandByPoint(point);
                     totalVerts++;
                 }
                 while (triangleRegex.exec(content) !== null)
@@ -844,6 +872,7 @@ export class STLManipulator extends EventEmitter {
                 // Non-uniform scaling
                 [scaleX, scaleY, scaleZ] = scaleFactors;
             }
+            const { THREE } = await loadThree();
             const scaleMatrix = new THREE.Matrix4().makeScale(scaleX, scaleY, scaleZ);
             geometry.applyMatrix4(scaleMatrix);
             if (!this.activeOperations.get(operationId)) {
@@ -882,6 +911,7 @@ export class STLManipulator extends EventEmitter {
      * places the result on the plate.
      */
     async transformMeshForCli(stlFilePath, options) {
+        const { THREE } = await loadThree();
         const { geometry, boundingBox } = await this.loadSTL(stlFilePath);
         const center = new THREE.Vector3();
         boundingBox.getCenter(center);
@@ -920,6 +950,7 @@ export class STLManipulator extends EventEmitter {
             // Convert degrees to radians
             const [rotX, rotY, rotZ] = rotationAngles.map(angle => angle * Math.PI / 180);
             // Get the center of the model
+            const { THREE } = await loadThree();
             const center = new THREE.Vector3();
             boundingBox.getCenter(center);
             // Create translation matrices to rotate around the center
@@ -976,6 +1007,7 @@ export class STLManipulator extends EventEmitter {
             if (progressCallback)
                 progressCallback(60, "Applying translation transformation...");
             // Apply translation
+            const { THREE } = await loadThree();
             const [translateX, translateY, translateZ] = translationValues;
             const translationMatrix = new THREE.Matrix4().makeTranslation(translateX, translateY, translateZ);
             geometry.applyMatrix4(translationMatrix);
@@ -1040,6 +1072,7 @@ export class STLManipulator extends EventEmitter {
             if (progressCallback)
                 progressCallback(50, "Setting up 3D scene...");
             // Create a scene
+            const { THREE } = await loadThree();
             const scene = new THREE.Scene();
             scene.add(mesh);
             // Create a camera
@@ -1168,6 +1201,7 @@ export class STLManipulator extends EventEmitter {
             if (progressCallback)
                 progressCallback(40, "Identifying section to modify...");
             // Convert named sections to actual bounding boxes
+            const { THREE } = await loadThree();
             let selectionBox;
             if (selection === 'top') {
                 // Select top third of the model
@@ -1316,6 +1350,7 @@ export class STLManipulator extends EventEmitter {
             // Convert inches to millimeters (STL files typically use mm)
             const extensionMm = extensionInches * 25.4;
             // Create a transformation matrix to move the mesh up by the extension amount
+            const { THREE, STLExporter } = await loadThree();
             const matrix = new THREE.Matrix4().makeTranslation(0, extensionMm, 0);
             geometry.applyMatrix4(matrix);
             // Create a box geometry for the base extension
@@ -1976,6 +2011,7 @@ export class STLManipulator extends EventEmitter {
                 throw new Error("Operation cancelled");
             if (progressCallback)
                 progressCallback(60, "Merging vertices...");
+            const { BufferGeometryUtils } = await loadThree();
             const originalVertexCount = geometry.attributes.position.count;
             const mergedGeometry = BufferGeometryUtils.mergeVertices(geometry, tolerance);
             const newVertexCount = mergedGeometry.attributes.position.count;
@@ -2012,6 +2048,7 @@ export class STLManipulator extends EventEmitter {
                 throw new Error("Operation cancelled");
             if (progressCallback)
                 progressCallback(60, "Calculating center...");
+            const { THREE } = await loadThree();
             const center = new THREE.Vector3();
             boundingBox.getCenter(center);
             if (center.lengthSq() < 0.0001) { // Already centered (or very close)
@@ -2078,6 +2115,7 @@ export class STLManipulator extends EventEmitter {
                 areas: new Float64Array(faceCount),
                 volume: 0,
             };
+            const { THREE } = await loadThree();
             const center = new THREE.Vector3();
             boundingBox.getCenter(center);
             const vA = new THREE.Vector3();

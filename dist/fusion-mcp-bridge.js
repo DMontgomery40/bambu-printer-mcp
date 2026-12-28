@@ -1,18 +1,12 @@
-/**
- * Autodesk Fusion through faust-machines/fusion360-mcp-server (PRD §8.9).
- *
- * MCP client (this) ─stdio─▶ fusion360-mcp-server ─TCP localhost:9877─▶ the
- * Fusion360MCP add-in ─▶ Fusion's main thread. Configured like Blender, with
- * trusted FUSION_MCP_COMMAND / FUSION_MCP_ARGS, but the stdio session is kept
- * for the life of this server, because a design pass makes many calls and each
- * new uvx process would reconnect to the add-in. A timeout, cancellation or
- * transport failure closes the session; the next call starts a new one.
- * Requests are never replayed.
- */
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
+let cachedAjvValidator;
+async function getAjvValidator() {
+    if (!cachedAjvValidator) {
+        const { AjvJsonSchemaValidator: Validator } = await import("@modelcontextprotocol/sdk/validation/ajv");
+        cachedAjvValidator = new Validator();
+    }
+    return cachedAjvValidator;
+}
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -160,8 +154,9 @@ export function addinAddress() {
     const port = Number(process.env.FUSION_MCP_PORT?.trim() || FUSION_ADDIN_DEFAULT_PORT);
     return { host, port: Number.isInteger(port) && port > 0 && port < 65536 ? port : FUSION_ADDIN_DEFAULT_PORT };
 }
-function fusionEnvironment() {
+async function fusionEnvironment() {
     // Fusion needs its own settings, never printer access codes or other server secrets.
+    const { getDefaultEnvironment } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     const env = getDefaultEnvironment();
     for (const [key, value] of Object.entries(process.env)) {
         if (key.startsWith("FUSION_") && value !== undefined && key !== "FUSION_MCP_COMMAND" && key !== "FUSION_MCP_ARGS")
@@ -291,8 +286,13 @@ export class FusionMcpBridge {
     }
     async open(timeout) {
         const config = configuration();
+        const [{ Client }, { StdioClientTransport }, env] = await Promise.all([
+            import("@modelcontextprotocol/sdk/client/index.js"),
+            import("@modelcontextprotocol/sdk/client/stdio.js"),
+            fusionEnvironment(),
+        ]);
         const client = new Client({ name: "bambu-printer-mcp-fusion", version: "1.0.0" });
-        const transport = new StdioClientTransport({ ...config, env: fusionEnvironment(), stderr: "pipe" });
+        const transport = new StdioClientTransport({ ...config, env, stderr: "pipe" });
         // Drain stderr without relaying arbitrary logs or credentials into the outer MCP stream.
         transport.stderr?.on("data", () => { });
         const live = { client, transport, tools: [], closed: false };
@@ -396,7 +396,7 @@ export class FusionMcpBridge {
             throw new FusionError(`Fusion MCP does not advertise ${name}. Call fusion_mcp_status to inspect the available tools.`);
         let valid;
         try {
-            valid = new AjvJsonSchemaValidator().getValidator(tool.inputSchema)(args).valid;
+            valid = (await getAjvValidator()).getValidator(tool.inputSchema)(args).valid;
         }
         catch {
             throw new FusionError("Fusion MCP advertised an unsupported input schema for this tool.");

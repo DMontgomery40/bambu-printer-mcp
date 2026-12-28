@@ -19,7 +19,6 @@ function withSlicerReport(sliced) {
 }
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ListResourcesRequestSchema, ReadResourceRequestSchema, ListToolsRequestSchema, CallToolRequestSchema, ListPromptsRequestSchema, GetPromptRequestSchema, ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import dotenv from "dotenv";
 import { PRINT_ROUTES, connectionForRoute, ownLocalOf, routeOf, routeOptions, writeEnvValues } from "./counterpart/route.js";
@@ -52,7 +51,7 @@ import { BambuImplementation, assertDirectPrintSupported, checkedFile, checkRack
 import { resolveStudioPrintOptions, usedNozzleCount } from "./studio-print-options.js";
 import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
-import { loadSafe3mfArchive } from "./safety/archive.js";
+import { inspectSafe3mfEntries } from "./safety/archive.js";
 import { SERIAL_MODELS, internalPrintingSupported, externalStorageState, validatePrinterState } from "./safety/printer-state.js";
 import { checkedSpoolModel, readSingleSpoolRequest } from "./counterpart/single-spool.js";
 import { designContext, reportedTools, DESIGN_CONTEXT_OUTPUT_SCHEMA } from "./counterpart/design-context.js";
@@ -1199,15 +1198,15 @@ async function previewOfSnapshot(snapshot, plateIndex, sha256) {
         throw new Error("The file changed while it was being inspected; nothing was previewed.");
     let gcode, projectColours;
     if (snapshot.toLowerCase().endsWith(".3mf")) {
-        const zip = await loadSafe3mfArchive(bytes);
-        const entry = zip.file(`Metadata/plate_${plateIndex + 1}.gcode`);
+        const archive = inspectSafe3mfEntries(bytes);
+        const entry = await archive.read(`Metadata/plate_${plateIndex + 1}.gcode`);
         if (!entry)
             return undefined;
-        gcode = await entry.async("string");
-        const settings = zip.file("Metadata/project_settings.config");
+        gcode = entry.toString("utf8");
+        const settings = await archive.read("Metadata/project_settings.config");
         if (settings) {
             try {
-                const parsed = JSON.parse(await settings.async("string"));
+                const parsed = JSON.parse(settings.toString("utf8"));
                 if (Array.isArray(parsed?.filament_colour))
                     projectColours = parsed.filament_colour;
             }
@@ -2208,9 +2207,12 @@ class BambuPrinterMCPServer {
                     : feedFromBambuReport(status?.raw, status?.connected === true, dual);
             };
             let feed = readFeed();
-            // An idle printer's first push can be sparse; its AMS block follows (as get_printer_filaments waits for). A
-            // printer that isn't connected isn't asked twice.
-            if (status?.connected === true && !statusOnlyPrinterName(bambuSerial, status.model) && (!feed.known || feed.ams_slots === 0)) {
+            // An idle printer's first push can be sparse; its AMS block follows (as get_printer_filaments waits for).
+            // Only wait when the report is genuinely sparse (no AMS block and no external spool or state yet),
+            // so standalone printers without an AMS do not stall 1.5 s on every check.
+            const rawReport = status?.raw ?? {};
+            const reportLooksSparse = !rawReport.ams && !rawReport.vt_tray && typeof rawReport.gcode_state !== "string";
+            if (status?.connected === true && !statusOnlyPrinterName(bambuSerial, status.model) && (!feed.known || (feed.ams_slots === 0 && reportLooksSparse))) {
                 await new Promise(resolve => setTimeout(resolve, 1500));
                 status = await this.bambu.getStatus(host, bambuSerial, bambuToken);
                 feed = readFeed();
@@ -2234,11 +2236,16 @@ class BambuPrinterMCPServer {
             return { status, inventory, model };
         };
         let { status, inventory, model } = await read();
-        // The first MQTT push from an idle printer is sparse (model/modules
-        // only). AMS data arrives on a second push a short while later. If
-        // we have a live connection but no loaded trays, wait for the follow-
-        // up push and retry.
-        if (inventory.trays.length === 0 && status.connected) {
+        // The first MQTT push from an idle printer can carry only an empty vt_tray
+        // before the AMS block arrives. Skip the 1.5 s wait only when the report
+        // already carries an AMS block or a populated external spool.
+        const rawInventoryReport = status.raw ?? {};
+        const vtType = typeof rawInventoryReport.vt_tray?.tray_type === "string"
+            ? rawInventoryReport.vt_tray.tray_type.trim()
+            : "";
+        const hasPopulatedExternal = vtType.length > 0 && vtType.toLowerCase() !== "none";
+        const hasAmsBlock = Boolean(rawInventoryReport.ams && (Array.isArray(rawInventoryReport.ams.ams) || rawInventoryReport.ams.ams_exist_bits !== undefined));
+        if (inventory.trays.length === 0 && status.connected && !hasAmsBlock && !hasPopulatedExternal) {
             await new Promise((r) => setTimeout(r, 1500));
             ({ status, inventory, model } = await read());
         }
@@ -5943,6 +5950,7 @@ class BambuPrinterMCPServer {
     }
     async startHttp() {
         const { httpHost, httpPort, httpPath, statefulSession, enableJsonResponse, allowedOrigins } = this.runtimeConfig;
+        const { StreamableHTTPServerTransport } = await import("@modelcontextprotocol/sdk/server/streamableHttp.js");
         const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: statefulSession ? () => randomUUID() : undefined,
             enableJsonResponse,

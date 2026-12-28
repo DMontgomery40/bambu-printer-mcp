@@ -24,7 +24,7 @@ import fs from "node:fs/promises";
 import { createReadStream, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { readSafe3mfArchive } from "../safety/archive.js";
+import { inspectSafe3mfFile } from "../safety/archive.js";
 import { inspectPrintFile } from "../safety/print-file.js";
 import { isDualNozzleModel, normalizeModel, validateTemperature } from "../safety/limits.js";
 import { checkedDryingStart, checkRackSlot, h3cFeeds, idleZone, rackUnit } from "../safety/h3c.js";
@@ -507,6 +507,42 @@ class BambuClientStore extends BambuConnections {
         this.refreshTimes = new Map();
         this.initialReportPromises = new Map();
         this.initialReportResolvers = new Map();
+        this.reportWaiters = new Map();
+    }
+    notifyReportWaiters(key) {
+        const waiters = this.reportWaiters.get(key);
+        if (!waiters || waiters.size === 0)
+            return;
+        for (const wake of [...waiters])
+            wake();
+    }
+    async waitForReportCondition(key, deadlineMs, predicate) {
+        if (predicate())
+            return;
+        const remaining = deadlineMs - Date.now();
+        if (remaining <= 0)
+            return;
+        await new Promise((resolve) => {
+            let waiters = this.reportWaiters.get(key);
+            if (!waiters) {
+                waiters = new Set();
+                this.reportWaiters.set(key, waiters);
+            }
+            const finish = () => {
+                clearTimeout(timer);
+                waiters.delete(onUpdate);
+                if (waiters.size === 0)
+                    this.reportWaiters.delete(key);
+                resolve();
+            };
+            const onUpdate = () => {
+                if (predicate() || Date.now() >= deadlineMs)
+                    finish();
+            };
+            const timer = setTimeout(finish, remaining);
+            timer.unref?.();
+            waiters.add(onUpdate);
+        });
     }
     ensureInitialReportPromise(key) {
         const existing = this.initialReportPromises.get(key);
@@ -535,6 +571,7 @@ class BambuClientStore extends BambuConnections {
         if (isStatusUpdate(update))
             this.reportTimes.set(key, Date.now());
         this.resolveInitialReport(key);
+        this.notifyReportWaiters(key);
     }
     /** Merges the printer's reports into its snapshot as they arrive (tests feed a client without a connection). */
     watchReports(printer, host, serial, key, current = () => true) {
@@ -580,6 +617,7 @@ class BambuClientStore extends BambuConnections {
         this.refreshTimes.delete(key);
         this.initialReportPromises.delete(key);
         this.initialReportResolvers.delete(key);
+        this.notifyReportWaiters(key);
     }
     /** The merged report of a connected printer and when it last arrived; none before the first report. */
     getCachedReportWithTime(host, serial, token) {
@@ -600,38 +638,37 @@ class BambuClientStore extends BambuConnections {
     getCachedReport(host, serial, token) {
         return this.reportSnapshots.get(getPrinterKey(host, serial, token)) || null;
     }
-    async waitForInitialReport(host, serial, token, timeoutMs = 4000) {
+    async waitForUpdateSince(host, serial, token, sinceMs, timeoutMs) {
         const key = getPrinterKey(host, serial, token);
-        const deadline = Date.now() + timeoutMs + 500;
+        const held = this.printers.get(key);
+        const current = () => !held || this.printers.get(key) === held;
+        await this.waitForReportCondition(key, Date.now() + timeoutMs, () => !current() || (this.reportTimes.get(key) ?? 0) > sinceMs);
+    }
+    async waitForInitialReport(host, serial, token, timeoutMs = 4000, waitAfterTime) {
+        const key = getPrinterKey(host, serial, token);
         const held = this.printers.get(key);
         const current = () => !held || this.printers.get(key) === held;
         const existing = this.reportSnapshots.get(key);
-        if (!existing || Object.keys(existing).length === 0) {
-            // No MQTT data yet — wait for the first push.
-            const reportPromise = this.ensureInitialReportPromise(key);
-            let timeout;
-            try {
-                await Promise.race([
-                    reportPromise,
-                    new Promise(resolve => { timeout = setTimeout(resolve, timeoutMs); }),
-                ]);
-            }
-            finally {
-                clearTimeout(timeout);
-            }
+        // Warm connection with a PushAll in flight: wake immediately when the fresh
+        // push arrives (usually ~15 ms) instead of sleeping fixed 300 + 500 ms.
+        if (waitAfterTime !== undefined && existing && typeof existing.gcode_state === "string") {
+            await this.waitForReportCondition(key, Date.now() + COMMAND_SETTLE_MS, () => !current() || (this.reportTimes.get(key) ?? 0) > waitAfterTime);
+            return current() ? this.reportSnapshots.get(key) ?? null : null;
         }
-        // Short settle: the first MQTT push from the printer is a sparse "hello"
-        // with only model/modules. A second push carrying the full status
-        // (gcode_state, ams, hms, temperatures, fans, etc.) arrives afterward
-        // and gets merged into reportSnapshots via incremental update.
-        // This settle runs regardless of whether data arrived before or during
-        // the promise race above, so the merge has time to complete. A busy host
-        // can take longer, which returned the sparse report as status UNKNOWN,
-        // so keep waiting for the full status within the same bound.
-        const settle = Date.now() + 500;
-        while (current() && Date.now() < deadline &&
-            (Date.now() < settle || typeof this.reportSnapshots.get(key)?.gcode_state !== "string"))
-            await sleep(50);
+        const deadline = Date.now() + timeoutMs;
+        const hasFullStatus = () => typeof this.reportSnapshots.get(key)?.gcode_state === "string";
+        const hasFilamentData = () => {
+            const snap = this.reportSnapshots.get(key);
+            return Boolean(snap && (snap.ams !== undefined || snap.vt_tray !== undefined));
+        };
+        // Wait until a full status report (gcode_state) arrives or timeout expires.
+        await this.waitForReportCondition(key, deadline, () => !current() || hasFullStatus());
+        // If gcode_state arrived without AMS/vt_tray yet (split push), wait briefly
+        // for the follow-up merge, returning immediately once it lands.
+        if (current() && hasFullStatus() && !hasFilamentData()) {
+            const settleDeadline = Math.min(deadline, Date.now() + 150);
+            await this.waitForReportCondition(key, settleDeadline, () => !current() || hasFilamentData());
+        }
         return current() ? this.reportSnapshots.get(key) ?? null : null;
     }
     async getPrinter(host, serial, token) {
@@ -742,15 +779,15 @@ function reportsJob(raw, remotePath) {
     return reportedJobNames(raw).some(value => jobStem(value) === jobStem(remotePath));
 }
 /** What a resume needs to know about a started file (filePath, the inspected snapshot): its bytes, printed plate, limits and used materials. */
-export async function checkedFile(inspection, filePath) {
+export async function checkedFile(inspection, filePath, preloadedArchive) {
     const used = inspection.usedFilamentPositions.map(position => inspection.materials[position]).filter(Boolean);
     let plate;
     let expected;
     const plateNumber = /^Metadata\/plate_(\d+)\.gcode$/i.exec(inspection.plateInternalPath ?? "");
     if (plateNumber && /\.3mf$/i.test(filePath)) {
-        const entry = (await readSafe3mfArchive(filePath)).zip.file(inspection.plateInternalPath);
-        if (entry) {
-            const bytes = await entry.async("nodebuffer");
+        const archive = preloadedArchive ?? (await inspectSafe3mfFile(filePath)).archive;
+        const bytes = await archive.read(inspection.plateInternalPath);
+        if (bytes) {
             plate = { index: Number(plateNumber[1]), sha256: createHash("sha256").update(bytes).digest("hex") };
             if (bytes.length <= 64 * 1024 * 1024)
                 expected = geometryFromGcode(bytes.toString("utf8"));
@@ -836,6 +873,8 @@ export class BambuImplementation {
         /** In-flight counterpart_print_progress reads, one per printer. */
         this.progressReads = new Map();
         this.clearedErrors = new Map();
+        /** FFmpeg binaries known on this host to reject `-tls_verify` on RTSPS. */
+        this.ffmpegWithoutTlsVerify = new Set();
         this.checkedJobs = new ResumeRecords(options.resumeStateDir);
         this.printerStore = new BambuClientStore((host, serial, report) => this.observeReport(host, serial, report));
     }
@@ -964,17 +1003,17 @@ export class BambuImplementation {
         validatePrinterState(status, requirements);
         return requirements;
     }
-    async resolveProjectFileMetadata(localThreeMfPath, plateIndex, inspectedPlatePath) {
-        const { zip } = await readSafe3mfArchive(localThreeMfPath);
+    async resolveProjectFileMetadata(localThreeMfPath, plateIndex, inspectedPlatePath, preloadedArchive) {
+        const archive = preloadedArchive ?? (await inspectSafe3mfFile(localThreeMfPath)).archive;
         const expectedEntryName = `Metadata/plate_${(plateIndex ?? 0) + 1}.gcode`;
         if (inspectedPlatePath !== undefined && inspectedPlatePath !== expectedEntryName) {
             throw new Error("Inspected plate path does not match the requested print plate.");
         }
-        const selectedEntry = zip.file(inspectedPlatePath ?? expectedEntryName);
-        if (!selectedEntry) {
+        const targetName = inspectedPlatePath ?? expectedEntryName;
+        const gcodeBuffer = await archive.read(targetName);
+        if (!gcodeBuffer) {
             throw new Error(`Selected inspected plate ${expectedEntryName} is not present in 3MF. Re-slice that plate.`);
         }
-        const gcodeBuffer = await selectedEntry.async("nodebuffer");
         const md5 = createHash("md5").update(gcodeBuffer).digest("hex");
         // Project filament count: parse the gcode header line
         // `; filament_colour = #FFFFFF;#FF911A80;#DCF478;#DCF478`
@@ -982,7 +1021,7 @@ export class BambuImplementation {
         // project filament list length. We only scan the first ~32KB of the
         // gcode to keep this cheap even on large plates.
         let projectFilamentCount = 1;
-        const head = gcodeBuffer.slice(0, 32 * 1024).toString("utf8");
+        const head = gcodeBuffer.subarray(0, 32 * 1024).toString("utf8");
         const colourLine = head.match(/;\s*filament_colour\s*=\s*([^\n\r]+)/i);
         if (colourLine) {
             projectFilamentCount = colourLine[1].split(";").filter((s) => s.trim()).length;
@@ -998,12 +1037,11 @@ export class BambuImplementation {
         // These are 0-based positions into the project filament list that the
         // selected plate actually consumes.
         let usedFilamentPositions = [];
-        const plateJsonName = selectedEntry.name.replace(/\.gcode$/i, ".json");
-        const plateJsonEntry = zip.file(plateJsonName);
-        if (plateJsonEntry) {
+        const plateJsonName = targetName.replace(/\.gcode$/i, ".json");
+        const plateJsonBytes = await archive.read(plateJsonName);
+        if (plateJsonBytes) {
             try {
-                const raw = await plateJsonEntry.async("string");
-                const json = JSON.parse(raw);
+                const json = JSON.parse(plateJsonBytes.toString("utf8"));
                 if (Array.isArray(json.filament_ids)) {
                     usedFilamentPositions = json.filament_ids
                         .filter((n) => Number.isInteger(n))
@@ -1017,8 +1055,8 @@ export class BambuImplementation {
         if (usedFilamentPositions.length === 0)
             usedFilamentPositions = [0];
         return {
-            plateFileName: path.posix.basename(selectedEntry.name),
-            plateInternalPath: selectedEntry.name,
+            plateFileName: path.posix.basename(targetName),
+            plateInternalPath: targetName,
             md5,
             projectFilamentCount,
             usedFilamentPositions,
@@ -1093,7 +1131,6 @@ export class BambuImplementation {
         if (typeof this.printerStore.getCachedReportWithTime(host, serial, token)?.raw.gcode_state !== "string") {
             try {
                 await requestStatusUpdate(printer);
-                await sleep(COMMAND_SETTLE_MS);
             }
             catch { /* the printer pushes on its own too */ }
         }
@@ -1107,14 +1144,9 @@ export class BambuImplementation {
         try {
             const printer = await this.getPrinter(host, serial, token);
             await requestStatusUpdate(printer);
-            const deadline = Date.now() + 2000;
-            while (Date.now() < deadline) {
-                this.printerStore.assertCurrent(printer);
-                const latest = this.printerStore.getCachedReportWithTime(host, serial, token);
-                if (latest && latest.receivedAt > cached.receivedAt)
-                    return latest;
-                await sleep(50);
-            }
+            this.printerStore.assertCurrent(printer);
+            await this.printerStore.waitForUpdateSince(host, serial, token, cached.receivedAt, 2000);
+            this.printerStore.assertCurrent(printer);
         }
         catch {
             // A failed refresh leaves the cached report, which still carries its own time.
@@ -1124,15 +1156,15 @@ export class BambuImplementation {
     async getStatus(host, serial, token) {
         try {
             const printer = await this.getPrinter(host, serial, token);
+            const beforePush = this.printerStore.getCachedReportWithTime(host, serial, token)?.receivedAt;
             try {
                 await requestStatusUpdate(printer);
-                await sleep(COMMAND_SETTLE_MS);
             }
             catch (error) {
                 console.warn("PushAllCommand failed, continuing with cached status", error);
             }
             this.printerStore.assertCurrent(printer);
-            const cachedData = await this.printerStore.waitForInitialReport(host, serial, token);
+            const cachedData = await this.printerStore.waitForInitialReport(host, serial, token, 4000, beforePush);
             this.printerStore.assertCurrent(printer);
             const data = cachedData && Object.keys(cachedData).length > 0
                 ? cachedData
@@ -1225,7 +1257,8 @@ export class BambuImplementation {
         const inspection = await inspectPrintFile(options.filePath, {
             model, nozzleDiameters: options.nozzleDiameters, plateIndex: options.plateIndex ?? 0, bedType: options.bedType,
         });
-        const resumeFile = await checkedFile(inspection, options.filePath);
+        const { archive: snapshotArchive } = await inspectSafe3mfFile(options.filePath);
+        const resumeFile = await checkedFile(inspection, options.filePath, snapshotArchive);
         // The options Bambu Studio's Send dialog would send; explicit ones win.
         const caller = {
             bedLeveling: options.bedLeveling, flowCalibration: options.flowCalibration,
@@ -1234,7 +1267,7 @@ export class BambuImplementation {
             autoOffsetCali: options.autoOffsetCali, extruderCaliManualMode: options.extruderCaliManualMode,
         };
         const studio = resolveStudioPrintOptions(model, caller, { usedNozzles: usedNozzleCount(inspection) });
-        const projectMetadata = await this.resolveProjectFileMetadata(options.filePath, options.plateIndex, inspection.plateInternalPath);
+        const projectMetadata = await this.resolveProjectFileMetadata(options.filePath, options.plateIndex, inspection.plateInternalPath, snapshotArchive);
         // Send project_file command via bambu-node MQTT (bypasses bambu-js
         // hardcoded use_ams=true and missing ams_mapping support)
         const md5 = projectMetadata.md5;
@@ -1335,8 +1368,7 @@ export class BambuImplementation {
             if (options.useAMS !== false || inspection.selectsAms) {
                 throw new Error("Legacy .gcode.3mf transport cannot apply verified AMS mappings. Export a .3mf project for AMS printing, or use an external-spool-only job with use_ams:false.");
             }
-            const { zip: archive } = await readSafe3mfArchive(options.filePath);
-            const plates = Object.values(archive.files).filter(entry => !entry.dir && /^Metadata\/plate_\d+\.gcode$/i.test(entry.name));
+            const plates = snapshotArchive.names().filter(name => !name.endsWith("/") && /^Metadata\/plate_\d+\.gcode$/i.test(name));
             if (plates.length !== 1 || inspection.plateInternalPath?.toLowerCase() !== "metadata/plate_1.gcode") {
                 throw new Error("Legacy gcode_file printing requires a single plate_1.gcode. Export only the selected plate or use a .3mf project_file export.");
             }
@@ -2172,9 +2204,37 @@ export class BambuImplementation {
             let reported;
             let confirmed;
             let differences = ["no report"];
+            const reportTopic = `device/${serial}/report`;
+            const canListen = typeof printer?.on === "function" && typeof printer?.off === "function";
+            const waitNextPoll = async (ms) => {
+                if (!canListen) {
+                    await sleep(ms);
+                    return;
+                }
+                await new Promise((resolve) => {
+                    const finish = () => {
+                        clearTimeout(timer);
+                        printer.off("rawMessage", onRaw);
+                        resolve();
+                    };
+                    const onRaw = (topic, payload) => {
+                        if (topic !== reportTopic)
+                            return;
+                        try {
+                            const print = JSON.parse(payload.toString())?.print;
+                            if (print && (print.ams !== undefined || print.vt_tray !== undefined))
+                                finish();
+                        }
+                        catch { /* ignore */ }
+                    };
+                    const timer = setTimeout(finish, ms);
+                    timer.unref?.();
+                    printer.on("rawMessage", onRaw);
+                });
+            };
             // One read may still be in flight at the deadline (a fresh read is bounded by its own timeout).
             while (Date.now() + intervalMs <= deadline) {
-                await sleep(intervalMs);
+                await waitNextPoll(intervalMs);
                 assertActive();
                 let raw;
                 try {
@@ -2303,20 +2363,20 @@ export class BambuImplementation {
                 const inspections = [];
                 if (printable) {
                     if (sourceExtension === ".3mf") {
-                        const { zip } = await readSafe3mfArchive(snapshot);
-                        const plates = Object.values(zip.files).filter(entry => !entry.dir && /\.gcode$/i.test(entry.name));
+                        const { archive } = await inspectSafe3mfFile(snapshot);
+                        const plates = archive.names().filter(name => !name.endsWith("/") && /\.gcode$/i.test(name));
                         if (!plates.length)
                             throw new Error("Printable 3MF uploads require a sliced archive containing Metadata/plate_<n>.gcode.");
                         // A later touchscreen start may select any plate in this archive.
-                        for (const plate of plates) {
-                            const match = plate.name.match(/^Metadata\/plate_([1-9]\d*)\.gcode$/);
+                        for (const plateName of plates) {
+                            const match = plateName.match(/^Metadata\/plate_([1-9]\d*)\.gcode$/);
                             const plateNumber = match ? Number(match[1]) : NaN;
                             if (!Number.isSafeInteger(plateNumber)) {
-                                throw new Error(`Noncanonical printable G-code entry '${plate.name}'. Re-export using exact Metadata/plate_<positive integer>.gcode paths without aliases.`);
+                                throw new Error(`Noncanonical printable G-code entry '${plateName}'. Re-export using exact Metadata/plate_<positive integer>.gcode paths without aliases.`);
                             }
                             const inspection = await inspectPrintFile(snapshot, { model: model, plateIndex: plateNumber - 1 });
-                            if (inspection.plateInternalPath !== plate.name) {
-                                throw new Error(`Printable G-code entry '${plate.name}' does not match the inspected plate path.`);
+                            if (inspection.plateInternalPath !== plateName) {
+                                throw new Error(`Printable G-code entry '${plateName}' does not match the inspected plate path.`);
                             }
                             inspections.push(inspection);
                         }
@@ -2685,12 +2745,13 @@ export class BambuImplementation {
         const tmpOut = pathMod.join(os.tmpdir(), `bambu-snap-${Date.now()}-${Math.random().toString(16).slice(2)}.jpg`);
         const url = `rtsps://bblp:${encodeURIComponent(token)}@${host}:322/streaming/live/1`;
         const bin = ffmpegPath ?? "ffmpeg";
+        const useTlsOption = explicitTlsOption && !this.ffmpegWithoutTlsVerify.has(bin);
         // Note: ffmpeg's `-stimeout` was removed in 8.0 and renamed across the
         // 5.x/6.x line; we rely on the outer kill timer instead so we don't
         // have to detect ffmpeg version. -rtsp_transport tcp avoids UDP NAT
         // headaches; -frames:v 1 makes ffmpeg exit on first frame.
         const args = [
-            ...(explicitTlsOption ? ["-tls_verify", "0"] : []),
+            ...(useTlsOption ? ["-tls_verify", "0"] : []),
             "-rtsp_transport", "tcp",
             "-i", url,
             "-frames:v", "1",
@@ -2726,7 +2787,8 @@ export class BambuImplementation {
                     // Some Linux builds accept RTSPS but reject the TLS option on the
                     // RTSP demuxer. Retry only this local argument error, once.
                     const remaining = deadline - Date.now();
-                    if (explicitTlsOption && remaining > 0 && /Option tls_verify not found\./.test(stderr)) {
+                    if (useTlsOption && remaining > 0 && /Option tls_verify not found\./.test(stderr)) {
+                        this.ffmpegWithoutTlsVerify.add(bin);
                         fsSync.rmSync(tmpOut, { force: true });
                         resolve(this.fetchRtspCameraFrame(host, token, remaining, ffmpegPath, false));
                         return;
@@ -3177,6 +3239,11 @@ export class BambuImplementation {
         if (!socket || typeof socket.getSession !== "function")
             return;
         if (socket.getSession())
+            return;
+        // Only TLS 1.3 sends NewSessionTicket post-handshake; TLS 1.2 already has
+        // its session after handshake (or never sends one), so do not stall 1 s.
+        const protocol = typeof socket.getProtocol === "function" ? socket.getProtocol() : undefined;
+        if (protocol && protocol !== "TLSv1.3")
             return;
         await new Promise((resolve) => {
             const timeout = setTimeout(resolve, 1000);

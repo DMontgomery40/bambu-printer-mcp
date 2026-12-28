@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { SaxesParser } from "saxes";
-import { inspectSafe3mfEntries, loadSafe3mfArchive, readBoundedPrintFile, readSafe3mfArchive } from "../safety/archive.js";
+import { inspectSafe3mfEntries, loadSafe3mfArchive, readBoundedPrintFile } from "../safety/archive.js";
 /** Encode text for a quoted XML attribute, preserving whitespace through XML parsing. */
 export function xmlAttribute(value) {
     const entities = { "&": "&amp;", '"': "&quot;", "'": "&apos;", "<": "&lt;", ">": "&gt;", "\t": "&#9;", "\n": "&#10;", "\r": "&#13;" };
@@ -43,14 +43,16 @@ export async function escapedModelSettings(xml) {
 }
 /** Normalize only a newly produced/restored slice, before caching or handing it to the client. */
 export async function normalize3mfMetadata(filePath) {
-    const { zip } = await readSafe3mfArchive(filePath);
-    const entry = zip.file('Metadata/model_settings.config');
-    if (!entry)
+    const bytes = await readBoundedPrintFile(filePath);
+    const inspected = inspectSafe3mfEntries(bytes);
+    const rawEntry = await inspected.read('Metadata/model_settings.config');
+    if (!rawEntry)
         return;
-    const original = await entry.async('string'), repaired = await escapedModelSettings(original);
+    const original = rawEntry.toString('utf8'), repaired = await escapedModelSettings(original);
     if (repaired === original)
         return;
-    zip.file(entry.name, repaired);
+    const zip = await loadSafe3mfArchive(bytes);
+    zip.file('Metadata/model_settings.config', repaired);
     const staged = filePath + '.' + randomUUID() + '.xml-tmp';
     try {
         await fs.writeFile(staged, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }), { flag: 'wx', mode: 0o600 });
