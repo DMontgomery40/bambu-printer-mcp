@@ -58,6 +58,7 @@ export declare class CadEngine {
     private canReverify;
     /** The interpreter the venv runs and whether its installed distributions are exactly requirements.lock's pins. */
     private runtimeIdentity;
+    private fingerprintCache?;
     private fingerprint;
     private requireSupportedStorage;
     private inputFile;

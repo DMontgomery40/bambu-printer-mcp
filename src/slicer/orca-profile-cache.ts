@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import zlib from 'node:zlib';
 import { profileJsonFiles } from './profile-files.js';
 
 // OrcaSlicer 14da40e3a7b82aa8fc88593c2cf880e66560028f:
@@ -104,6 +105,12 @@ const NULLABLE_KEYS = new Set([
 ]);
 const fail = (message: string): never => { throw new Error(`Orca profile cache: ${message}`); };
 
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+const nativeCrc32 = typeof (zlib as unknown as { crc32?: (data: Uint8Array) => number }).crc32 === 'function'
+  ? (zlib as unknown as { crc32: (data: Uint8Array) => number }).crc32
+  : undefined;
+let crcTable: Uint32Array | undefined;
+
 class Reader {
   offset = 0;
   constructor(readonly bytes: Buffer) {}
@@ -129,7 +136,7 @@ class Reader {
   }
   string(): string {
     const raw = this.take(this.u64());
-    try { return new TextDecoder('utf-8', { fatal: true }).decode(raw); }
+    try { return utf8Decoder.decode(raw); }
     catch { return fail('invalid UTF-8'); }
   }
   strings(): string[] { return this.array(() => this.string()); }
@@ -138,15 +145,31 @@ class Reader {
 }
 
 function crc32(bytes: Buffer): number {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  if (nativeCrc32) return nativeCrc32(bytes) >>> 0;
+  if (!crcTable) {
+    crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
+      let value = index;
+      for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
+      return value >>> 0;
+    });
   }
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ bytes[i]) & 0xff];
   return (crc ^ 0xffffffff) >>> 0;
 }
 
 interface CachedProfile { subPath: string; data: Record<string, unknown>; }
+
+const decodedCacheByDigest = new Map<string, CachedProfile[]>();
+function decodeOrcaBblCacheMemo(cache: Buffer): { digest: string; profiles: CachedProfile[] } {
+  const digest = createHash('sha256').update(cache).digest('hex');
+  const existing = decodedCacheByDigest.get(digest);
+  if (existing) return { digest, profiles: existing };
+  const profiles = decodeOrcaBblCache(cache);
+  if (decodedCacheByDigest.size >= 4) decodedCacheByDigest.delete(decodedCacheByDigest.keys().next().value!);
+  decodedCacheByDigest.set(digest, profiles);
+  return { digest, profiles };
+}
 
 /** Read raw source diffs, not merged profiles: inheritance/includes still use the shared resolver. */
 export function decodeOrcaBblCache(bytes: Buffer): CachedProfile[] {
@@ -300,17 +323,25 @@ export async function materializeOrcaProfilesRoot(profilesRoot: string, tempDir:
   const parsed: unknown = JSON.parse(cli.toString('utf8'));
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail('invalid BBL/cli_config.json');
   const cache = await fs.readFile(cachePath);
-  const profiles = decodeOrcaBblCache(cache);
+  const { profiles } = decodeOrcaBblCacheMemo(cache);
   const digest = createHash('sha256').update(cache).update(cli).digest('hex');
+  await fs.mkdir(tempDir, { recursive: true });
   const output = await fs.mkdtemp(path.join(tempDir, `orca-profiles-${digest.slice(0, 16)}-`));
   try {
-    await fs.mkdir(path.join(output, 'BBL'), { recursive: true });
-    await fs.writeFile(path.join(output, 'BBL', 'cli_config.json'), cli, { flag: 'wx' });
-    await fs.writeFile(path.join(output, 'BBL.opc'), cache, { flag: 'wx' });
-    for (const profile of profiles) {
-      const file = path.join(output, 'BBL', profile.subPath);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, JSON.stringify(profile.data), { flag: 'wx' });
+    const bblDir = path.join(output, 'BBL');
+    await fs.mkdir(bblDir, { recursive: true });
+    await Promise.all([
+      fs.writeFile(path.join(bblDir, 'cli_config.json'), cli, { flag: 'wx' }),
+      fs.writeFile(path.join(output, 'BBL.opc'), cache, { flag: 'wx' }),
+    ]);
+    const dirs = new Set<string>();
+    for (const profile of profiles) dirs.add(path.dirname(path.join(bblDir, profile.subPath)));
+    for (const dir of dirs) await fs.mkdir(dir, { recursive: true });
+    const CHUNK = 64;
+    for (let i = 0; i < profiles.length; i += CHUNK) {
+      await Promise.all(profiles.slice(i, i + CHUNK).map(profile =>
+        fs.writeFile(path.join(bblDir, profile.subPath), JSON.stringify(profile.data), { flag: 'wx' })
+      ));
     }
     return output;
   } catch (error) {
@@ -330,8 +361,12 @@ export async function stageOrcaCliProfiles(
   const root = await fs.mkdtemp(path.join(tempDir, 'orca-cli-'));
   try {
     await fs.mkdir(path.join(root, 'system'));
-    await fs.copyFile(path.join(profilesRoot, 'BBL.opc'), path.join(root, 'system', 'BBL.opc'));
-    const profiles = decodeOrcaBblCache(await fs.readFile(path.join(profilesRoot, 'BBL.opc')));
+    const opcPath = path.join(profilesRoot, 'BBL.opc');
+    const [opcBytes] = await Promise.all([
+      fs.readFile(opcPath),
+      fs.copyFile(opcPath, path.join(root, 'system', 'BBL.opc')),
+    ]);
+    const { profiles } = decodeOrcaBblCacheMemo(opcBytes);
     const parents = new Set(profiles.map(p => `${p.data.type}:${p.data.name}`));
     const version = profiles.find(p => p.data.type === 'machine')?.data.version;
     if (typeof version !== 'string') fail('missing vendor profile version');

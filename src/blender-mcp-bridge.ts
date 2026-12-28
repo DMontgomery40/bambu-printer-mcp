@@ -1,13 +1,25 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { ErrorCode, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
+
+let stlLoaderClass: typeof import("three/examples/jsm/loaders/STLLoader.js")["STLLoader"] | undefined;
+async function loadStlLoader() {
+  if (!stlLoaderClass) stlLoaderClass = (await import("three/examples/jsm/loaders/STLLoader.js")).STLLoader;
+  return stlLoaderClass;
+}
+let cachedAjvValidator: AjvJsonSchemaValidator | undefined;
+async function getAjvValidator(): Promise<AjvJsonSchemaValidator> {
+  if (!cachedAjvValidator) {
+    const { AjvJsonSchemaValidator: Validator } = await import("@modelcontextprotocol/sdk/validation/ajv");
+    cachedAjvValidator = new Validator();
+  }
+  return cachedAjvValidator;
+}
 
 const execFileAsync = promisify(execFile);
 const MAX_STL_BYTES = 256 * 1024 * 1024;
@@ -62,8 +74,9 @@ function standardConfiguration(): { command: string; args: string[] } {
   return { command, args };
 }
 
-function blenderEnvironment(): Record<string, string> {
+async function blenderEnvironment(): Promise<Record<string, string>> {
   // Blender needs its connection/settings, not printer access codes or other server secrets.
+  const { getDefaultEnvironment } = await import("@modelcontextprotocol/sdk/client/stdio.js");
   const env = getDefaultEnvironment();
   for (const [key, value] of Object.entries(process.env)) {
     if (key.startsWith("BLENDER_") && value !== undefined && !["BLENDER_MCP_COMMAND", "BLENDER_MCP_ARGS", "BLENDER_MCP_BRIDGE_COMMAND"].includes(key)) env[key] = value;
@@ -109,6 +122,7 @@ export async function stlMetadata(filePath: string): Promise<{ bytes: number; tr
   const buffer = await fs.readFile(filePath);
   let geometry;
   try {
+    const STLLoader = await loadStlLoader();
     geometry = new STLLoader().parse(Uint8Array.from(buffer).buffer);
     const positions = geometry.getAttribute("position");
     if (!positions || positions.count < 3 || positions.count % 3 !== 0) throw new Error("invalid vertices");
@@ -257,8 +271,13 @@ del _bambu_edit
 export class BlenderMcpBridge {
   private async session<T>(timeout: number, signal: AbortSignal | undefined, work: (session: Session) => Promise<T>): Promise<T> {
     const config = standardConfiguration();
+    const [{ Client }, { StdioClientTransport }, env] = await Promise.all([
+      import("@modelcontextprotocol/sdk/client/index.js"),
+      import("@modelcontextprotocol/sdk/client/stdio.js"),
+      blenderEnvironment(),
+    ]);
     const client = new Client({ name: "bambu-printer-mcp-blender", version: "1.0.0" });
-    const transport = new StdioClientTransport({ ...config, env: blenderEnvironment(), stderr: "pipe" });
+    const transport = new StdioClientTransport({ ...config, env, stderr: "pipe" });
     // Drain stderr without relaying arbitrary logs or credentials into the outer MCP stream.
     transport.stderr?.on("data", () => {});
     const controller = new AbortController();
@@ -309,7 +328,7 @@ export class BlenderMcpBridge {
     const tool = session.tools.find((tool) => tool.name === name);
     if (!tool) throw new BlenderError("The requested tool is not advertised by Blender MCP. Call blender_mcp_status with connect:true to inspect available tools.");
     let valid: boolean;
-    try { valid = new AjvJsonSchemaValidator().getValidator(tool.inputSchema)(args).valid; }
+    try { valid = (await getAjvValidator()).getValidator(tool.inputSchema)(args).valid; }
     catch { throw new BlenderError("Blender MCP advertised an unsupported input schema for this tool."); }
     if (!valid) throw new BlenderError("Blender tool arguments do not match its advertised input schema. Inspect blender_mcp_status before calling the tool.");
     session.markDispatched();
@@ -345,7 +364,7 @@ export class BlenderMcpBridge {
       if (!command) throw new BlenderError("No Blender connection configured. Set BLENDER_MCP_COMMAND and BLENDER_MCP_ARGS, or a legacy BLENDER_MCP_BRIDGE_COMMAND executable.");
       await inputPath(stlPath, "stl_path");
       let output;
-      try { output = await execFileAsync(command, [], { env: { ...blenderEnvironment(), MCP_BLENDER_PAYLOAD: JSON.stringify(payload) }, timeout, signal, maxBuffer: 8 * 1024 * 1024 }); }
+      try { output = await execFileAsync(command, [], { env: { ...(await blenderEnvironment()), MCP_BLENDER_PAYLOAD: JSON.stringify(payload) }, timeout, signal, maxBuffer: 8 * 1024 * 1024 }); }
       catch { throw new BlenderError("Legacy Blender bridge failed, timed out, or was cancelled. Check its executable and logs; execution may have partially completed."); }
       let parsed: any;
       try { parsed = JSON.parse(output.stdout); } catch { /* Legacy executables may return plain text. */ }

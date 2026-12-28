@@ -31,9 +31,44 @@ import crypto from "node:crypto";
 import { profileJsonFiles } from './profile-files.js';
 import { filamentDiameter, is285Filament, readFilamentNozzles, studioFlow } from "../h3c-nozzles.js";
 import { normalizeMaterial } from "../safety/limits.js";
-/* -------------------------------------------------------------------------- */
-/* Indexing                                                                    */
-/* -------------------------------------------------------------------------- */
+const MAX_PARSED_PROFILE_CACHE = 8000;
+const parsedProfileCache = new Map();
+async function readProfileJsonCached(filePath) {
+    let stat;
+    try {
+        stat = await fs.stat(filePath);
+    }
+    catch {
+        parsedProfileCache.delete(filePath);
+        return { status: "unreadable" };
+    }
+    const cached = parsedProfileCache.get(filePath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.ctimeMs === stat.ctimeMs && cached.size === stat.size) {
+        return cached.data ? { status: "ok", data: cached.data } : { status: "malformed" };
+    }
+    let raw;
+    try {
+        raw = await fs.readFile(filePath, "utf8");
+    }
+    catch {
+        parsedProfileCache.delete(filePath);
+        return { status: "unreadable" };
+    }
+    let data = null;
+    try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            data = parsed;
+        }
+    }
+    catch {
+        data = null;
+    }
+    if (parsedProfileCache.size >= MAX_PARSED_PROFILE_CACHE)
+        parsedProfileCache.clear();
+    parsedProfileCache.set(filePath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, data });
+    return data ? { status: "ok", data } : { status: "malformed" };
+}
 /**
  * Build a name -> {filePath, data} map for every JSON in
  * <profilesRoot>/<vendor>/{machine,process,filament}/.
@@ -43,44 +78,36 @@ import { normalizeMaterial } from "../safety/limits.js";
  * abstract bases like `fdm_machine_common` and `fdm_bbl_3dp_001_common`,
  * because those are the parents we'll walk to.
  */
-async function buildNameIndex(profilesRoot, vendor, userProfileRoots = []) {
+async function buildNameIndex(profilesRoot, vendor, userProfileRoots = [], kinds = ["machine", "process", "filament"]) {
     const index = new Map();
     index.malformed = [];
-    const subdirs = ["machine", "process", "filament"];
     const directories = [
-        ...subdirs.map(sub => path.join(profilesRoot, vendor, sub)),
-        ...userProfileRoots.flatMap(root => ['process', 'filament'].map(sub => path.join(root, sub))),
+        ...kinds.map(sub => path.join(profilesRoot, vendor, sub)),
+        ...userProfileRoots.flatMap(root => kinds.filter(sub => sub !== "machine").map(sub => path.join(root, sub))),
     ];
-    for (const dir of directories) {
-        for (const filePath of profileJsonFiles(dir)) {
-            let raw;
-            try {
-                raw = await fs.readFile(filePath, "utf8");
-            }
-            catch {
+    const filePaths = directories.flatMap(dir => profileJsonFiles(dir));
+    const CHUNK_SIZE = 64;
+    for (let start = 0; start < filePaths.length; start += CHUNK_SIZE) {
+        const batch = filePaths.slice(start, start + CHUNK_SIZE);
+        const results = await Promise.all(batch.map(filePath => readProfileJsonCached(filePath)));
+        for (let i = 0; i < batch.length; i++) {
+            const filePath = batch[i];
+            const result = results[i];
+            if (result.status === "unreadable")
                 continue;
-            }
-            let data;
-            try {
-                data = JSON.parse(raw);
-            }
-            catch {
+            if (result.status === "malformed") {
                 // Malformed profile -- skip, don't poison the index. A reference to
                 // it still fails, and the error names the skipped file.
                 index.malformed.push(filePath);
                 continue;
             }
-            if (!data || typeof data !== 'object' || Array.isArray(data)) {
-                index.malformed.push(filePath);
-                continue;
-            }
-            const name = data["name"];
+            const name = result.data["name"];
             if (typeof name !== "string" || name.length === 0)
                 continue;
             // First-write wins. BBL doesn't have name collisions in practice;
             // log if it ever does so we notice.
             if (!index.has(name)) {
-                index.set(name, { filePath, data });
+                index.set(name, { filePath, data: result.data });
             }
         }
     }
@@ -97,17 +124,30 @@ async function buildNameIndex(profilesRoot, vendor, userProfileRoots = []) {
  *   - Unknown name (broken `inherits` reference).
  *   - Cycles (A -> B -> A).
  */
-export function flattenByName(leafName, index, visiting = new Set()) {
+function cloneProfile(obj) {
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+        out[k] = v !== null && typeof v === "object" ? structuredClone(v) : v;
+    }
+    return out;
+}
+export function flattenByName(leafName, index, visiting = new Set(), memo) {
     if (visiting.has(leafName)) {
         throw new Error(`Profile inheritance cycle detected (inherits/include): ${[...visiting, leafName].join(" -> ")}`);
     }
+    const memoized = memo?.get(leafName);
+    if (memoized)
+        return cloneProfile(memoized);
     const entry = index.get(leafName);
     if (!entry) {
         throw new Error(`Profile "${leafName}" not found in index. The profile tree is incomplete or the name is misspelled.${describeMalformed(index)}`);
     }
     visiting.add(leafName);
     try {
-        return flattenData(entry.data, index, visiting);
+        const flat = flattenData(entry.data, index, visiting, memo);
+        if (memo)
+            memo.set(leafName, cloneProfile(flat));
+        return flat;
     }
     finally {
         visiting.delete(leafName);
@@ -120,20 +160,29 @@ function describeMalformed(index) {
     const shown = malformed.slice(0, 5).map((file) => path.basename(file)).join(", ");
     return ` Skipped ${malformed.length} unreadable or malformed profile file(s): ${shown}${malformed.length > 5 ? ", ..." : ""}.`;
 }
-function flattenData(data, index, visiting = new Set()) {
+function flattenData(data, index, visiting = new Set(), memo) {
     const parent = data["inherits"];
     const merged = typeof parent === "string" && parent.length > 0
-        ? flattenByName(parent, index, visiting)
+        ? flattenByName(parent, index, visiting, memo)
         : {};
     // Includes may themselves inherit or include templates. Each level wins
     // over its parent, then the including profile's own settings win last.
-    applyIncludes(merged, data, index, visiting);
-    Object.assign(merged, data);
+    applyIncludes(merged, data, index, visiting, memo);
+    for (const [key, value] of Object.entries(data)) {
+        merged[key] = value !== null && typeof value === "object" ? structuredClone(value) : value;
+    }
     delete merged["include"];
     return merged;
 }
 /** Resolve bundled machine defaults before choosing process and filament leaves. */
 export async function resolveBblMachineProfile(profilesRoot, machineLeaf) {
+    const machineOnly = await buildNameIndex(profilesRoot, 'BBL', [], ['machine']);
+    if (machineOnly.has(machineLeaf)) {
+        try {
+            return flattenByName(machineLeaf, machineOnly);
+        }
+        catch { /* fall through to full index if cross-kind reference */ }
+    }
     return flattenByName(machineLeaf, await buildNameIndex(profilesRoot, 'BBL'));
 }
 /**
@@ -141,6 +190,14 @@ export async function resolveBblMachineProfile(profilesRoot, machineLeaf) {
  * does. Used by set_ams_slot to read filament_id, type and temperature range.
  */
 export async function resolveBblFilamentProfile(profilesRoot, filamentName) {
+    const filamentOnly = await buildNameIndex(profilesRoot, 'BBL', [], ['filament']);
+    const fastEntry = filamentOnly.get(filamentName);
+    if (fastEntry && fastEntry.data["type"] === "filament") {
+        try {
+            return flattenByName(filamentName, filamentOnly);
+        }
+        catch { /* fall through to full index */ }
+    }
     const index = await buildNameIndex(profilesRoot, 'BBL');
     const entry = index.get(filamentName);
     if (!entry) {
@@ -161,7 +218,7 @@ const INCLUDE_METADATA_KEYS = new Set(["name", "type", "from", "instantiation", 
  * the generic G-code inherited from `fdm_machine_common` & co, which is
  * wrong for the printer (no AMS filament load, other printer's moves).
  */
-function applyIncludes(target, profile, index, visiting) {
+function applyIncludes(target, profile, index, visiting, memo) {
     const raw = profile["include"];
     if (raw === undefined || raw === null)
         return;
@@ -178,7 +235,7 @@ function applyIncludes(target, profile, index, visiting) {
             throw new Error(`Profile "${String(profile["name"])}" includes "${name}", which is not in the index. ` +
                 `Refusing to fall back to inherited defaults (wrong G-code for this printer).${describeMalformed(index)}`);
         }
-        for (const [key, value] of Object.entries(flattenByName(name, index, visiting))) {
+        for (const [key, value] of Object.entries(flattenByName(name, index, visiting, memo))) {
             if (!INCLUDE_METADATA_KEYS.has(key))
                 target[key] = value;
         }
@@ -486,7 +543,7 @@ function ensureMachineInCompatList(flat, machineLeaf) {
         return;
     }
     if (!list.includes(machineLeaf)) {
-        list.push(machineLeaf);
+        flat["compatible_printers"] = [...list, machineLeaf];
     }
 }
 function stripNozzleSuffix(name) {

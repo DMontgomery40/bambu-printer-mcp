@@ -1,13 +1,23 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
+let stlLoaderClass;
+async function loadStlLoader() {
+    if (!stlLoaderClass)
+        stlLoaderClass = (await import("three/examples/jsm/loaders/STLLoader.js")).STLLoader;
+    return stlLoaderClass;
+}
+let cachedAjvValidator;
+async function getAjvValidator() {
+    if (!cachedAjvValidator) {
+        const { AjvJsonSchemaValidator: Validator } = await import("@modelcontextprotocol/sdk/validation/ajv");
+        cachedAjvValidator = new Validator();
+    }
+    return cachedAjvValidator;
+}
 const execFileAsync = promisify(execFile);
 const MAX_STL_BYTES = 256 * 1024 * 1024;
 const RECEIPT_PREFIX = "BAMBU_STL_RESULT:";
@@ -60,8 +70,9 @@ function standardConfiguration() {
         throw new BlenderError("BLENDER_MCP_COMMAND must be an executable without NUL characters.");
     return { command, args };
 }
-function blenderEnvironment() {
+async function blenderEnvironment() {
     // Blender needs its connection/settings, not printer access codes or other server secrets.
+    const { getDefaultEnvironment } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     const env = getDefaultEnvironment();
     for (const [key, value] of Object.entries(process.env)) {
         if (key.startsWith("BLENDER_") && value !== undefined && !["BLENDER_MCP_COMMAND", "BLENDER_MCP_ARGS", "BLENDER_MCP_BRIDGE_COMMAND"].includes(key))
@@ -117,6 +128,7 @@ export async function stlMetadata(filePath) {
     const buffer = await fs.readFile(filePath);
     let geometry;
     try {
+        const STLLoader = await loadStlLoader();
         geometry = new STLLoader().parse(Uint8Array.from(buffer).buffer);
         const positions = geometry.getAttribute("position");
         if (!positions || positions.count < 3 || positions.count % 3 !== 0)
@@ -277,8 +289,13 @@ del _bambu_edit
 export class BlenderMcpBridge {
     async session(timeout, signal, work) {
         const config = standardConfiguration();
+        const [{ Client }, { StdioClientTransport }, env] = await Promise.all([
+            import("@modelcontextprotocol/sdk/client/index.js"),
+            import("@modelcontextprotocol/sdk/client/stdio.js"),
+            blenderEnvironment(),
+        ]);
         const client = new Client({ name: "bambu-printer-mcp-blender", version: "1.0.0" });
-        const transport = new StdioClientTransport({ ...config, env: blenderEnvironment(), stderr: "pipe" });
+        const transport = new StdioClientTransport({ ...config, env, stderr: "pipe" });
         // Drain stderr without relaying arbitrary logs or credentials into the outer MCP stream.
         transport.stderr?.on("data", () => { });
         const controller = new AbortController();
@@ -337,7 +354,7 @@ export class BlenderMcpBridge {
             throw new BlenderError("The requested tool is not advertised by Blender MCP. Call blender_mcp_status with connect:true to inspect available tools.");
         let valid;
         try {
-            valid = new AjvJsonSchemaValidator().getValidator(tool.inputSchema)(args).valid;
+            valid = (await getAjvValidator()).getValidator(tool.inputSchema)(args).valid;
         }
         catch {
             throw new BlenderError("Blender MCP advertised an unsupported input schema for this tool.");
@@ -380,7 +397,7 @@ export class BlenderMcpBridge {
             await inputPath(stlPath, "stl_path");
             let output;
             try {
-                output = await execFileAsync(command, [], { env: { ...blenderEnvironment(), MCP_BLENDER_PAYLOAD: JSON.stringify(payload) }, timeout, signal, maxBuffer: 8 * 1024 * 1024 });
+                output = await execFileAsync(command, [], { env: { ...(await blenderEnvironment()), MCP_BLENDER_PAYLOAD: JSON.stringify(payload) }, timeout, signal, maxBuffer: 8 * 1024 * 1024 });
             }
             catch {
                 throw new BlenderError("Legacy Blender bridge failed, timed out, or was cancelled. Check its executable and logs; execution may have partially completed.");

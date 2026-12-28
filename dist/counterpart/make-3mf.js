@@ -17,14 +17,24 @@ import { AMS_3H_DOCKS } from "../ams-rack.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import JSZip from "jszip";
 import { SaxesParser } from "saxes";
-import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 import { MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
 import { readSafe3mfArchive } from "../safety/archive.js";
 import { listModelPlates } from "./model-plates.js";
 import { studioSettings } from "./plate-filaments.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
+let cachedJSZip;
+async function loadJSZip() {
+    if (!cachedJSZip)
+        cachedJSZip = (await import("jszip")).default;
+    return cachedJSZip;
+}
+let cachedStlLoader;
+async function loadStlLoader() {
+    if (!cachedStlLoader)
+        cachedStlLoader = (await import("three/examples/jsm/loaders/STLLoader.js")).STLLoader;
+    return cachedStlLoader;
+}
 const MAX_PARTS = 64;
 const MAX_FILAMENT = 64;
 const MAX_STL_BYTES = 256 * 1024 * 1024;
@@ -40,9 +50,10 @@ function nonEmptyText(value, label) {
     return value;
 }
 /** Parse a binary or ASCII STL buffer into an indexed mesh, merging bit-identical vertices so edges stay shared. */
-function parseMeshBuffer(buffer, label) {
+async function parseMeshBuffer(buffer, label) {
     let geometry;
     try {
+        const STLLoader = await loadStlLoader();
         geometry = new STLLoader().parse(Uint8Array.from(buffer).buffer);
         const positions = geometry.getAttribute("position");
         if (!positions || positions.count < 3 || positions.count % 3 !== 0)
@@ -266,6 +277,7 @@ function filamentColours(parts) {
     return colours;
 }
 async function writeAssemblies(objects, outPath, application, transforms = plateTransforms(objects), labels = {}) {
+    const JSZip = await loadJSZip();
     const zip = new JSZip();
     const colours = filamentColours(objects.flatMap(object => object.parts));
     // The 3MF identifies the stock. Printer, filament and process profiles are still chosen for the slice.
@@ -512,7 +524,7 @@ export async function writeCadProject3mf(manifest, partsDir, inputs, outPath, pa
             const preloaded = partBuffers.get(index);
             if (!preloaded)
                 fail(`${label} is missing from verified part buffers.`);
-            mesh = parseMeshBuffer(preloaded, label);
+            mesh = await parseMeshBuffer(preloaded, label);
         }
         else {
             mesh = await readMesh(path.join(partsDir, `${index}.stl`), label);
@@ -799,6 +811,7 @@ export async function writeCadProject3mf(manifest, partsDir, inputs, outPath, pa
             fail(`edits[${index}].op is unknown.`);
     }
     // A fresh archive with the base's files in their order: JSZip would otherwise add directory entries the base never had.
+    const JSZip = await loadJSZip();
     const output = new JSZip();
     for (const [name, entry] of Object.entries(zip.files)) {
         if (entry.dir)

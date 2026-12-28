@@ -22,6 +22,8 @@
  * Only bounded metadata and mesh text are read; nothing is extracted or run.
  */
 import type JSZip from "jszip";
+import type { Safe3mfInspector } from "../safety/archive.js";
+export type ArchiveReader = JSZip | Safe3mfInspector;
 export interface PlateFilament {
     /** 1-based project filament number: slice_stl's load_filaments/filament_colours position, print_3mf's ams_mapping index + 1. */
     index: number;
@@ -94,7 +96,7 @@ export interface PlateLayout {
     /** The file has no plate metadata: this one plate holds every build item. */
     allItems?: boolean;
 }
-export declare function studioSettings(zip: JSZip, model: string): Promise<{
+export declare function studioSettings(zip: ArchiveReader, model: string): Promise<{
     config: Record<string, unknown>;
     studioProject: boolean;
 }>;
@@ -102,7 +104,7 @@ export declare function studioSettings(zip: JSZip, model: string): Promise<{
  * The filaments each plate prints with, keyed by plate number. `settings` is model_settings.config, `model` the root
  * 3D/3dmodel.model text.
  */
-export declare function plateFilaments(zip: JSZip, settings: string, model: string, plates: PlateLayout[], limits?: PaintLimits): Promise<{
+export declare function plateFilaments(zip: ArchiveReader, settings: string, model: string, plates: PlateLayout[], limits?: PaintLimits): Promise<{
     plates: Map<number, PlateFilament[]>;
     incomplete: Set<number>;
     project: PlateFilament[];

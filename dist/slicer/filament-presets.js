@@ -203,6 +203,36 @@ export function extractFilamentSettings(flat) {
     set("requiredNozzleHrc", nullableNum(flat.required_nozzle_HRC));
     return out;
 }
+const MAX_FILAMENT_JSON_CACHE = 6000;
+const filamentJsonCache = new Map();
+function readFilamentJsonSyncCached(filePath) {
+    let stat;
+    try {
+        stat = fs.statSync(filePath);
+    }
+    catch {
+        filamentJsonCache.delete(filePath);
+        return null;
+    }
+    const cached = filamentJsonCache.get(filePath);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.ctimeMs === stat.ctimeMs && cached.size === stat.size) {
+        return cached.data;
+    }
+    let data = null;
+    try {
+        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            data = parsed;
+        }
+    }
+    catch {
+        data = null;
+    }
+    if (filamentJsonCache.size >= MAX_FILAMENT_JSON_CACHE)
+        filamentJsonCache.clear();
+    filamentJsonCache.set(filePath, { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, data });
+    return data;
+}
 function buildFilamentIndex(systemFilamentDir, userFilamentDirs) {
     const index = new Map();
     const entries = [];
@@ -210,16 +240,9 @@ function buildFilamentIndex(systemFilamentDir, userFilamentDirs) {
         for (const filePath of profileJsonFiles(dir)) {
             if (path.basename(filePath) === "filaments_color_codes.json")
                 continue;
-            let data;
-            try {
-                const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-                    continue;
-                data = parsed;
-            }
-            catch {
+            const data = readFilamentJsonSyncCached(filePath);
+            if (!data)
                 continue;
-            }
             const name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : path.basename(filePath, ".json");
             const entry = { filePath, data: { ...data, name }, source };
             entries.push(entry);
@@ -284,6 +307,7 @@ export function discoverFilamentPresets(options) {
     // Keep every user preset intact.
     const bestSystem = new Map();
     const userPresets = [];
+    const flattenMemo = new Map();
     for (const entry of entries) {
         const isSystem = entry.source === "system";
         if (isSystem) {
@@ -297,7 +321,7 @@ export function discoverFilamentPresets(options) {
         }
         let flat;
         try {
-            flat = flattenEntry(entry, index);
+            flat = flattenEntry(entry, index, flattenMemo);
         }
         catch {
             continue;
@@ -372,12 +396,12 @@ export function discoverFilamentPresets(options) {
         ...(matched?.matchedPreset ? { matchedPreset: matched.matchedPreset } : {}),
     };
 }
-function flattenEntry(entry, index) {
+function flattenEntry(entry, index, memo) {
     const parentName = typeof entry.data.inherits === "string" && entry.data.inherits.trim() ? entry.data.inherits.trim() : "";
     if (!parentName)
         return { ...entry.data };
     // Use profile-flatten's flattenByName for the system inheritance + includes chain.
-    const base = flattenByName(parentName, index);
+    const base = flattenByName(parentName, index, new Set(), memo);
     return { ...base, ...entry.data };
 }
 function assertRange(value, label, min, max, integer = false) {
@@ -498,33 +522,36 @@ export async function compileCustomFilamentProfile(spec, options) {
     const nozzleDiameter = options.nozzle ? String(options.nozzle.diameter) : (options.nozzleDiameter?.trim() || "0.4");
     const targetPreset = printerName ? `${printerName} ${nozzleDiameter} nozzle` : undefined;
     const requiredVariant = options.nozzle ? `Direct Drive ${studioFlow(options.nozzle)}` : undefined;
-    const isCompatibleSystem = (entry) => {
+    const flattenMemo = new Map();
+    const compatibleSystemLeaves = [];
+    for (const entry of entries) {
         if (entry.source !== "system")
-            return { ok: false, rank: 99 };
+            continue;
         if (String(entry.data.instantiation ?? "true").toLowerCase() === "false")
-            return { ok: false, rank: 99 };
+            continue;
         const name = String(entry.data.name ?? "");
         if (name.startsWith("fdm_") || /@base$/i.test(name))
-            return { ok: false, rank: 99 };
+            continue;
         let flat;
         try {
-            flat = flattenByName(name, index);
+            flat = flattenByName(name, index, new Set(), flattenMemo);
         }
         catch {
-            return { ok: false, rank: 99 };
+            continue;
         }
         const rank = matchesPrinter(flat, targetPreset, printerName);
         if (rank < 0)
-            return { ok: false, rank: 99 };
+            continue;
         if (requiredVariant) {
             if (rank !== 0)
-                return { ok: false, rank: 99 };
+                continue;
             if (!Array.isArray(flat.filament_extruder_variant) || !flat.filament_extruder_variant.includes(requiredVariant)) {
-                return { ok: false, rank: 99 };
+                continue;
             }
         }
-        return { ok: true, rank, flat };
-    };
+        compatibleSystemLeaves.push({ entry, flat, rank, nameLen: name.length });
+    }
+    compatibleSystemLeaves.sort((a, b) => a.rank - b.rank || a.nameLen - b.nameLen || String(a.entry.data.name).localeCompare(String(b.entry.data.name)));
     // Capture any extra overrides from a referenced user preset before resolving its system base.
     let userPresetOverrides;
     let searchBase = spec.basePreset?.trim();
@@ -554,17 +581,11 @@ export async function compileCustomFilamentProfile(spec, options) {
         }
     }
     const pickSystemLeaf = (predicate) => {
-        const candidates = [];
-        for (const entry of entries) {
-            const check = isCompatibleSystem(entry);
-            if (!check.ok || !check.flat)
-                continue;
-            if (!predicate(entry, check.flat))
-                continue;
-            candidates.push({ entry, flat: check.flat, rank: check.rank, nameLen: String(entry.data.name).length });
+        for (const candidate of compatibleSystemLeaves) {
+            if (predicate(candidate.entry, candidate.flat))
+                return candidate;
         }
-        candidates.sort((a, b) => a.rank - b.rank || a.nameLen - b.nameLen || String(a.entry.data.name).localeCompare(String(b.entry.data.name)));
-        return candidates[0];
+        return undefined;
     };
     let resolved;
     if (searchBase) {

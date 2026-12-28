@@ -1,3 +1,13 @@
+/**
+ * list_3mf_plates: a Bambu Studio / OrcaSlicer project's plates as its designer laid them out, before slicing
+ * (Counterpart PRD §5.5 "Plates of an imported 3MF", §8.0 item 9). Bambu Studio shows a downloaded kit as its
+ * plates straight away; clients show the same from here instead of parsing the project files themselves.
+ *
+ * Plates come from Metadata/model_settings.config (`<plate>` with `plater_id`, `plater_name` and the objects it
+ * holds) and, for a sliced file, from Metadata/plate_N.json and plate_N.gcode. A plain 3MF with no plate metadata
+ * is one plate. Only bounded metadata is read; nothing is extracted or run.
+ */
+import { type Safe3mfInspector } from "../safety/archive.js";
 import { type PaintLimits, type PlateFilament, type PlatePart } from "./plate-filaments.js";
 export interface ModelPlate {
     /** Zero-based, as inspect_print_file's plate_index; slice_stl's slice_plate is index + 1. */
@@ -53,4 +63,5 @@ export interface ModelPlates {
 export declare function listModelPlates(filePath: string, options?: {
     thumbnails?: boolean;
     paintLimits?: PaintLimits;
+    archive?: Safe3mfInspector;
 }): Promise<ModelPlates>;

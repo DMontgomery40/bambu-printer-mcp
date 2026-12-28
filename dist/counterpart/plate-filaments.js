@@ -1,3 +1,20 @@
+function isSafeInspector(archive) {
+    return typeof archive.read === "function" && typeof archive.sizeOf === "function";
+}
+async function readArchiveBytes(archive, name) {
+    if (isSafeInspector(archive))
+        return archive.read(name);
+    return archive.file(name)?.async("nodebuffer");
+}
+function archiveEntrySize(archive, name) {
+    if (isSafeInspector(archive))
+        return archive.sizeOf(name);
+    const file = archive.file(name);
+    return file?._data?.uncompressedSize;
+}
+function hasArchiveEntry(archive, name) {
+    return isSafeInspector(archive) ? archive.has(name) : Boolean(archive.file(name));
+}
 const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 const MAX_MESH_BYTES = 128 * 1024 * 1024;
 const MAX_MESH_TOTAL = 256 * 1024 * 1024;
@@ -91,16 +108,17 @@ async function readPainting(zip, paths, limits) {
     const unread = new Set();
     let total = 0;
     for (const path of paths) {
-        const file = zip.file(path);
-        if (!file)
+        if (!hasArchiveEntry(zip, path))
             continue;
         // A mesh past the read budget is not read: its painting is unknown, and the listing says so.
-        const size = file._data?.uncompressedSize;
+        const size = archiveEntrySize(zip, path);
         if (size !== undefined && (size > limits.meshBytes || total + size > limits.totalBytes)) {
             unread.add(path);
             continue;
         }
-        const bytes = await file.async("nodebuffer");
+        const bytes = await readArchiveBytes(zip, path);
+        if (!bytes)
+            continue;
         if (bytes.length > limits.meshBytes || (total += bytes.length) > limits.totalBytes) {
             unread.add(path);
             continue;
@@ -140,10 +158,14 @@ function describe(index, project, name) {
         ...(filamentId ? { filament_id: filamentId } : {}), ...(name ? { name } : {}) };
 }
 async function configText(zip, name) {
-    const file = zip.file(name);
-    if (!file)
+    if (!hasArchiveEntry(zip, name))
         return "";
-    const bytes = await file.async("nodebuffer");
+    const size = archiveEntrySize(zip, name);
+    if (size !== undefined && size > MAX_TEXT_BYTES)
+        throw new Error(`${name} is too large to read.`);
+    const bytes = await readArchiveBytes(zip, name);
+    if (!bytes)
+        return "";
     if (bytes.length > MAX_TEXT_BYTES)
         throw new Error(`${name} is too large to read.`);
     return bytes.toString("utf8");

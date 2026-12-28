@@ -195,8 +195,18 @@ function firstLayerTemperatures(project:Metadata, headers:Metadata[], count:numb
   return consistent([resolved,...selectedValues],perFilament,field);
 }
 function stripComments(line: string): string {
+  const open = line.indexOf('(');
+  const close = line.indexOf(')');
+  const semi = line.indexOf(';');
+  if (open === -1 && close === -1) {
+    return (semi === -1 ? line : line.slice(0, semi)).trim();
+  }
+  if (semi !== -1 && (open === -1 || semi < open) && (close === -1 || semi < close)) {
+    return line.slice(0, semi).trim();
+  }
   let clean=''; let depth=0;
-  for(const char of line) {
+  for(let i = 0; i < line.length; i++) {
+    const char = line[i];
     if (char === ';' && depth === 0) break;
     if (char === '(') { if(depth) fail('unsupported nested comment syntax'); depth=1; }
     else if (char === ')') { if(!depth) fail('unbalanced comment syntax'); depth=0; clean+=' '; }
@@ -205,6 +215,15 @@ function stripComments(line: string): string {
   if(depth) fail('unclosed comment syntax');
   return clean.trim();
 }
+const MULTI_CMD_EXEMPT = new Set(['M117','M118','M1002','M1006','M900','M970','M983.1','G383']);
+const MOVE_CODES = new Set(['G0','G1','G2','G3']);
+const HEATER_CODES = new Set(['M104','M109','M140','M190','M141','M191']);
+const NON_FILAMENT_TOOLS = new Set([254,255,1000,1001,1100,65279,65535]);
+const M620_ALLOWED_SUBCODES = new Set(['M620.3','M620.6','M620.11']);
+const STARTUP_M62010_MODELS = new Set(['x2d','h2d','h2dpro','h2c','h2s','p2s']);
+const RE_HEADER_LINE = /^\s*;\s*([a-z_][a-z0-9_]*(?:\s+used\s+\[(?:g|mm)\])?)\s*(?:=|:)\s*(.*?)\s*$/i;
+const RE_EXEC_START = /^\s*;\s*EXECUTABLE_BLOCK_START\s*$/i;
+const RE_START_END = /^\s*;\s*MACHINE_START_GCODE_END\s*$/i;
 /** A deliberately narrow parameter lexer for commands affecting heat/material selection.
  * Unknown nonthermal vendor commands do not require a global G-code allowlist.
  */
@@ -312,8 +331,14 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   } else return fail('unsupported printable artifact; use a sliced .3mf or textual .gcode file');
   if(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffd]/.test(source)) return fail('binary or malformed G-code is not supported');
   const lines=source.split(/\r\n|\n|\r/);const headers:Metadata[]=[];
-  for(const line of lines) {
-    const match=line.match(/^\s*;\s*([a-z_][a-z0-9_]*(?:\s+used\s+\[(?:g|mm)\])?)\s*(?:=|:)\s*(.*?)\s*$/i);
+  const startupStarts:number[]=[];
+  const startupEnds:number[]=[];
+  for(let i=0;i<lines.length;i++) {
+    const line=lines[i];
+    if(line.indexOf(';')===-1) continue;
+    if(RE_EXEC_START.test(line)) { startupStarts.push(i); continue; }
+    if(RE_START_END.test(line)) { startupEnds.push(i); continue; }
+    const match=RE_HEADER_LINE.exec(line);
     if(match) headers.push({[match[1].toLowerCase()]:match[2]});
   }
   const metadata:Metadata[]=[project,...headers];
@@ -453,7 +478,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   let maxNozzleTemperature=0,maxBedTemperature=0,maxChamberTemperature=0,commandCount=0;
   let depositionStarted=false,commonFlushUsed=false,startupM62010Used=false;
   let startupM62010Pair:{nextIndex:number;position:number;F:number;H:number;T:number;P:number}|undefined;
-  const startupM62010Models=new Set(['x2d','h2d','h2dpro','h2c','h2s','p2s']);
+  const startupM62010Models=STARTUP_M62010_MODELS;
   const isStartupM62010Args=(args:Map<string,number>):boolean=>{
     if(args.size!==6 || [...args.keys()].some(key=>!'AFHTPS'.includes(key)) || args.get('S')!==1) return false;
     const feed=args.get('F')!,nozzle=args.get('H')!,flush=args.get('T')!,print=args.get('P')!;
@@ -461,8 +486,6 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
       Number.isFinite(flush) && flush>=0 && Number.isFinite(print) && print>=0;
   };
   // Bound model-specific vendor forms to one explicit executable startup block.
-  const startupStarts=lines.flatMap((line,index)=>/^\s*;\s*EXECUTABLE_BLOCK_START\s*$/i.test(line)?[index]:[]);
-  const startupEnds=lines.flatMap((line,index)=>/^\s*;\s*MACHINE_START_GCODE_END\s*$/i.test(line)?[index]:[]);
   const inStartup=(index:number)=>!depositionStarted && startupStarts.length===1 && startupEnds.length===1 && index>startupStarts[0] && index<startupEnds[0];
   const h2cStartup=(index:number)=>model==='h2c' && inStartup(index);
   let rackInitial:number|undefined;
@@ -671,10 +694,10 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
       const mask = argumentsText.trim();
       // A whole base64 value (length a multiple of 4) that doesn't itself start like a command (M104S300, G28, T1).
       const objectMask = code==='M624' && /^[A-Za-z0-9+/]+={0,2}$/.test(mask) && mask.length % 4 === 0 && !/^[GMT]\d/i.test(mask);
-      if(!objectMask && !['M117','M118','M1002','M1006','M900','M970','M983.1','G383'].includes(code) && /[GM]\s*\d/i.test(argumentsText)) fail('multiple commands on one line are unsupported');
+      if(!objectMask && !MULTI_CMD_EXEMPT.has(code) && /[GM]\s*\d/i.test(argumentsText)) fail('multiple commands on one line are unsupported');
       // Coordinated extrusion closes the startup-only allowance even when the
       // source omits layer comments. Retraction also closes it conservatively.
-      if(['G0','G1','G2','G3'].includes(code) && /E/i.test(argumentsText) && /[XY]/i.test(argumentsText)) closeStartupWindow();
+      if(MOVE_CODES.has(code) && /E/i.test(argumentsText) && /[XY]/i.test(argumentsText)) closeStartupWindow();
       if(/^M(?:3|4|452)(?:\.|$)/.test(code)) fail(`laser/cutter command ${code} is unsupported by the FFF print path`);
       if(/^T\d+$/.test(code)) {
         const position=Number(code.slice(1));
@@ -685,11 +708,11 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         // An inlet must be ready on its first use. A later well-formed change
         // cannot establish that an earlier bare or interrupted T was fed.
         if(model==='h3c') rackSelected.add(position);
-        if([254,255,1000,1001,1100,65279,65535].includes(position)) {previous=active;active=undefined;}
+        if(NON_FILAMENT_TOOLS.has(position)) {previous=active;active=undefined;}
         else {validateTemperature('nozzle',nozzleTarget,model,[materials[requirePosition(position)]]);selectsAms=true;previous=active;active=position;}
         continue;
       }
-      if(['M104','M109','M140','M190','M141','M191'].includes(code)) {
+      if(HEATER_CODES.has(code)) {
         const args=parameters(argumentsText,code==='M104'?(dualNozzle || model==='h3c'?'AMCW':'AMW'):'A');
         if(model==='h3c' && code==='M104' && (args.has('I') || args.has('L'))) {
           // Studio addresses the logical filament with I. The N0 W/C flags
@@ -886,7 +909,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
           if(args.get('T')!>1) fail('unsupported M620.17 nozzle/material temperature mapping');
           heat('nozzle',args.get('S')!,undefined,true);
         } else heat('nozzle',args.get('S')!,requirePosition(args.get('L')!));
-      } else if((/^M620\./.test(code) && !['M620.3','M620.6','M620.11'].includes(code)) || /^M621\./.test(code)) {
+      } else if((/^M620\./.test(code) && !M620_ALLOWED_SUBCODES.has(code)) || /^M621\./.test(code)) {
         fail(`unsupported thermal-affecting filament command ${code}`);
       } else if(code==='M145') {
         // Airduct mode switch (P0 cooling, P1 heating) in the official H2-series,

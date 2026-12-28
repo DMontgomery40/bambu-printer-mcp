@@ -1,6 +1,16 @@
 /** One camera source per printer; bounded frames and native thumbnail processing. */
-import sharp from "sharp";
-sharp.cache({ memory: 8, files: 0, items: 32 });
+type SharpFactory = typeof import("sharp")["default"];
+let sharpPromise: Promise<SharpFactory> | undefined;
+function loadSharp(): Promise<SharpFactory> {
+  if (!sharpPromise) {
+    sharpPromise = import("sharp").then(({ default: sharp }) => {
+      sharp.cache({ memory: 8, files: 0, items: 32 });
+      return sharp;
+    });
+    sharpPromise.catch(() => { sharpPromise = undefined; });
+  }
+  return sharpPromise;
+}
 
 export type CameraTransport = "tcp-6000" | "rtsps-322";
 export type CameraSource = { close(): void };
@@ -84,6 +94,7 @@ export class CameraStream {
   }
   async #accept(bytes: Buffer, generation: number): Promise<void> {
     if (bytes.length > 5_000_000) throw Error("Camera JPEG too large");
+    const sharp = await loadSharp();
     const decoder = sharp(bytes, {limitInputPixels: 8_000_000});
     const metadata = await decoder.metadata();
     const thumb = await decoder.resize(32, 18, {fit: "fill"}).greyscale().raw().toBuffer();
@@ -123,6 +134,7 @@ export class CameraStream {
     if (maxBytes && frame.bytes.length > maxBytes) width = Math.min(width, Math.max(1, Math.floor(frame.width * Math.sqrt(maxBytes / frame.bytes.length) * 0.8)));
     // At most four native encodes. The final 1-pixel fallback guarantees a bounded result
     // even for pathological entropy; quality stays 70 and aspect ratio is preserved.
+    const sharp = await loadSharp();
     for (let attempt = 0; attempt < 4; attempt++) {
       const encoded = await sharp(frame.bytes, {limitInputPixels: 8_000_000}).resize({width, withoutEnlargement: true}).jpeg({quality: 70}).toBuffer({resolveWithObject: true});
       if (!maxBytes || encoded.data.length <= maxBytes) return encoded;
