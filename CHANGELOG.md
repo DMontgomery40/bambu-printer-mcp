@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Accept Bambu Studio 02.09.02.65's prime tower interface wait on the H3C, `M109 I<filament> S<target> N0`, which it writes where neighbouring prime tower layers differ in material (PETG with TPU, for example). File inspection refused every such plate with `unsupported M109 temperature parameter I`. Only that exact form passes, only for the filament that is printing, and its target keeps the material and hardware ceilings.
+- Accept an H3C's canceled-job report while the printer still shows "The task was canceled." (`gcode_state: FAILED`, `print_error` and `fail_reason` both `0300400C`, a named job), as on the P2S. Until the notice was dismissed on the printer, the next print was refused with `Printer state FAILED is not safely idle`. Other errors, active HMS entries and reports without a job name stay blocked, and no error-reset command is sent.
+
 ## [1.1.141] – 2026-12-28
 
 - Ship the server as one bundle instead of a checkout. The npm package and the `.mcpb` now contain what `npm run build:package` makes: the server and its JavaScript dependencies in a few shared files, and a `dist/index.js` that keeps V8's compiled code beside them (`dist/.compile-cache`, removed with the install). On Node 24.22.2 for Linux, median time to the first `initialize` answer drops from 225–232 ms to 101–104 ms, and idle memory from 72 MB to 52 MB (PSS). An install is about 315 files and 28 MB, 20 MB of it `sharp`.
