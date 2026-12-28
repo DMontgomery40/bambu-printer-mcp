@@ -5,7 +5,7 @@
 - Ship the server as one bundle instead of a checkout. The npm package and the `.mcpb` now contain what `npm run build:package` makes: the server and its JavaScript dependencies in a few shared files, and a `dist/index.js` that keeps V8's compiled code beside them (`dist/.compile-cache`, removed with the install). On Node 24.22.2 for Linux, median time to the first `initialize` answer drops from 225–232 ms to 101–104 ms, and idle memory from 72 MB to 52 MB (PSS). An install is about 315 files and 28 MB, 20 MB of it `sharp`.
   - The tool list is unchanged. `sharp` is the only dependency npm installs, and no install script runs, so Bun and pnpm 10+ no longer need to trust the package to get the patched `bambu-node`: the patch is in the bundle.
   - Because dependencies are in the bundle, a fix in one of them reaches users with the next release of this server, not with their next install.
-  - `counterpart_self_check` compares every file of the server with the SHA-256 it was published with, and reports the version of each bundled dependency.
+  - `counterpart_self_check` compares every file of the server, including the CAD engine's Python, with the SHA-256 it was published with, and reports the version of each bundled dependency.
   - `dist/cad-engine.js` and the CAD files it fingerprints ship byte for byte as compiled, so an existing CAD setup stays valid.
   - `THIRD-PARTY-NOTICES.md` carries the license of every bundled package. The build stops on a license that has not been reviewed.
 

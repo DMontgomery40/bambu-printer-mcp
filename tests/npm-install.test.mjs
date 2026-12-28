@@ -184,13 +184,16 @@ test("published tarball is self-contained and prints natively from local, global
   await t.test("the self-check reports a file that is cut short, missing or from another build", () => {
     const packageRoot = path.join(local, "node_modules/bambu-printer-mcp");
     // Loaded only when a mesh is exported, so the server still starts and has to notice it by itself.
-    const name = fs.readdirSync(path.join(packageRoot, "dist/bundle")).find(file => file.startsWith("STLExporter-"));
-    const file = path.join(packageRoot, "dist/bundle", name), original = fs.readFileSync(file);
-    for (const damage of [() => fs.writeFileSync(file, original.subarray(0, 100)), () => fs.rmSync(file), () => fs.writeFileSync(file, Buffer.concat([original, Buffer.from("\n")]))]) {
-      damage();
+    const chunk = `dist/bundle/${fs.readdirSync(path.join(packageRoot, "dist/bundle")).find(file => file.startsWith("STLExporter-"))}`;
+    // The CAD engine runs src/cad's Python directly, so a damaged file there matters as much as one in dist/.
+    const cases = [[chunk, "cut"], [chunk, "missing"], [chunk, "changed"], ["src/cad/worker.py", "cut"], ["src/cad/geometry.py", "missing"]];
+    for (const [name, damage] of cases) {
+      const file = path.join(packageRoot, name), original = fs.readFileSync(file);
+      if (damage === "missing") fs.rmSync(file);
+      else fs.writeFileSync(file, damage === "cut" ? original.subarray(0, 100) : Buffer.concat([original, Buffer.from("\n")]));
       const broken = installedSelfCheck(packageRoot);
       assert.equal(broken.ok, false);
-      assert.match(broken.checks.find(check => check.name === "bundle").message, new RegExp(`damaged \\(bundle/${name}\\)`));
+      assert.match(broken.checks.find(check => check.name === "bundle").message, new RegExp(`damaged \\(${name.replaceAll(".", "\\.")}\\)`));
       assert.equal(broken.checks.find(check => check.name === "bambu-node").ok, false);
       assert.equal(broken.checks.find(check => check.name === "sharp").ok, true, "sharp is installed separately");
       fs.writeFileSync(file, original);
