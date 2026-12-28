@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { RELEASE_HELPER, verifyPackedHelper } from "./native-release.mjs";
+import { checkPackageDirLimits } from "./size-limits.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SERVER = "dist/index.js";
@@ -201,6 +202,7 @@ export async function buildPackage({ root = ROOT, out = path.join(root, "package
     dependencies: Object.fromEntries(NATIVE.map(name => [name, dependencies[name]])),
   }, null, 2)}\n`);
   if (release) verifyPackedHelper(process.env.NATIVE_HELPER_SHA256, { root: out });
+  checkPackageDirLimits(out);
   return { out, metafile, bundled };
 }
 
