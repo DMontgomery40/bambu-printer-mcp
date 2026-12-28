@@ -2,6 +2,7 @@ import { normalize3mfMetadata, sanitizePartialStudio3mf } from "../slicer/3mf-xm
 import { h3cNozzleArgs } from "../h3c-nozzles.js";
 import { inspectPrintFile } from "../safety/print-file.js";
 import { customGcodesWithPauses, layerTops, machinePauseGcode, pausedLayers, readPlateGcode, readProjectCustomGcodes } from "../slicer/layer-pauses.js";
+import { mergeVerticesTypedArray } from './merge-vertices.js';
 let threeBundlePromise;
 function loadThree() {
     if (!threeBundlePromise) {
@@ -2011,9 +2012,13 @@ export class STLManipulator extends EventEmitter {
                 throw new Error("Operation cancelled");
             if (progressCallback)
                 progressCallback(60, "Merging vertices...");
-            const { BufferGeometryUtils } = await loadThree();
+            const { THREE, BufferGeometryUtils } = await loadThree();
             const originalVertexCount = geometry.attributes.position.count;
-            const mergedGeometry = BufferGeometryUtils.mergeVertices(geometry, tolerance);
+            const mergedGeometry = mergeVerticesTypedArray(geometry, tolerance, {
+                Uint16BufferAttribute: THREE.Uint16BufferAttribute,
+                Uint32BufferAttribute: THREE.Uint32BufferAttribute,
+                mergeVerticesFallback: BufferGeometryUtils.mergeVertices,
+            });
             const newVertexCount = mergedGeometry.attributes.position.count;
             console.error(`Merged vertices: ${originalVertexCount} -> ${newVertexCount} (Tolerance: ${tolerance}mm)`);
             if (progressCallback)
