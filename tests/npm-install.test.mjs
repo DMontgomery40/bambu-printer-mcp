@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import test from "node:test";
 import { buildPackage } from "../scripts/build-package.mjs";
+import { checkInstalledTreeLimits, checkTarballLimits } from "../scripts/size-limits.mjs";
 import { RELEASE_HELPER } from "../scripts/native-release.mjs";
 import { createStubPlugin, withoutBambuSettings } from "./support/native-plugin.mjs";
 
@@ -155,6 +156,7 @@ test("published tarball is self-contained and prints natively from local, global
     assert.doesNotMatch(file.path, /\.compile-cache|^native\/bambu-native-print$/, "local build products must not ship");
   }
   assert.ok(files.length < 250, `${files.length} files: a dependency tree is being packed again`);
+  checkTarballLimits(tarball);
   const local = path.join(fixture, "local");
   const global = path.join(fixture, "global");
   const execCwd = path.join(fixture, "exec-cwd");
@@ -206,6 +208,7 @@ test("published tarball is self-contained and prints natively from local, global
     npm(["install", "--global", "--prefix", global, "--ignore-scripts", "--no-audit", "--no-fund", tarball], fixture);
     const globalModules = npm(["root", "--global", "--prefix", global], fixture).trim();
     const packageRoot = path.join(globalModules, "bambu-printer-mcp");
+    checkInstalledTreeLimits(packageRoot);
     assertSelfContained(packageRoot);
     assertPackagedHelper(packageRoot, execCwd);
     assertNativePackage(packageRoot, execCwd);
