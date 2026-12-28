@@ -124,13 +124,20 @@ async function buildNameIndex(profilesRoot, vendor, userProfileRoots = [], kinds
  *   - Unknown name (broken `inherits` reference).
  *   - Cycles (A -> B -> A).
  */
+function cloneProfile(obj) {
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+        out[k] = v !== null && typeof v === "object" ? structuredClone(v) : v;
+    }
+    return out;
+}
 export function flattenByName(leafName, index, visiting = new Set(), memo) {
     if (visiting.has(leafName)) {
         throw new Error(`Profile inheritance cycle detected (inherits/include): ${[...visiting, leafName].join(" -> ")}`);
     }
     const memoized = memo?.get(leafName);
     if (memoized)
-        return { ...memoized };
+        return cloneProfile(memoized);
     const entry = index.get(leafName);
     if (!entry) {
         throw new Error(`Profile "${leafName}" not found in index. The profile tree is incomplete or the name is misspelled.${describeMalformed(index)}`);
@@ -139,7 +146,7 @@ export function flattenByName(leafName, index, visiting = new Set(), memo) {
     try {
         const flat = flattenData(entry.data, index, visiting, memo);
         if (memo)
-            memo.set(leafName, { ...flat });
+            memo.set(leafName, cloneProfile(flat));
         return flat;
     }
     finally {
@@ -161,7 +168,9 @@ function flattenData(data, index, visiting = new Set(), memo) {
     // Includes may themselves inherit or include templates. Each level wins
     // over its parent, then the including profile's own settings win last.
     applyIncludes(merged, data, index, visiting, memo);
-    Object.assign(merged, data);
+    for (const [key, value] of Object.entries(data)) {
+        merged[key] = value !== null && typeof value === "object" ? structuredClone(value) : value;
+    }
     delete merged["include"];
     return merged;
 }
@@ -534,7 +543,7 @@ function ensureMachineInCompatList(flat, machineLeaf) {
         return;
     }
     if (!list.includes(machineLeaf)) {
-        list.push(machineLeaf);
+        flat["compatible_printers"] = [...list, machineLeaf];
     }
 }
 function stripNozzleSuffix(name) {

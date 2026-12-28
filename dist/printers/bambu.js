@@ -540,7 +540,6 @@ class BambuClientStore extends BambuConnections {
                     finish();
             };
             const timer = setTimeout(finish, remaining);
-            timer.unref?.();
             waiters.add(onUpdate);
         });
     }
@@ -2228,7 +2227,6 @@ export class BambuImplementation {
                         catch { /* ignore */ }
                     };
                     const timer = setTimeout(finish, ms);
-                    timer.unref?.();
                     printer.on("rawMessage", onRaw);
                 });
             };
