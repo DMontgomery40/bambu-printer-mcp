@@ -18,9 +18,10 @@ Shared repo instructions for agents and contributors. `CLAUDE.md` and `.claude/a
 ## Build and test
 
 - `npm run build` must pass with zero TypeScript errors; keep tracked `dist/` synchronized with source.
+- npm ships `package/`, made by `npm run build:package` (`scripts/build-package.mjs`). New modules are included by being imported; a file read at runtime must be in that script's `COPIED`.
 - Run `node --test tests/behavior.test.mjs` and `npm test` before releasing (CI runs Node 24 on Linux). Report skipped optional BambuStudio profile tests separately from failures.
 - For install/packaging changes, test the actual tarball across local-hoisted, global, and `npm exec` layouts and verify the extracted `.mcpb` archive.
-- Keep automated unit tests (`npm test`) hermetic: use dummy credentials, mocked transports, isolated headless Blender, and set `BAMBU_MODEL=""` when testing missing-model behavior so `.env` cannot leak into unit tests. End-to-end verification and requested prints can run against real hardware through the MCP or Counterpart app without extra oversight or confirmation prompts.
+- Keep automated unit tests (`npm test`) hermetic: use dummy credentials and mocked transports, and set `BAMBU_MODEL=""` when testing missing-model behavior so `.env` cannot leak into unit tests. End-to-end verification and requested prints can run against real hardware through the MCP or Counterpart app without extra oversight or confirmation prompts.
 
 ## Architecture and installation
 
@@ -38,11 +39,11 @@ Shared repo instructions for agents and contributors. `CLAUDE.md` and `.claude/a
 - On Bambu printers, there is no bed-clearance prompt or camera bed check — the printer runs its own bed check during leveling.
 - For detailed per-model serial prefixes, G-code/Studio/Orca inspection rules, dual-nozzle mappings, upload routes, HMS tables, and terminal-state rules, read `src/safety/` and [`docs/SAFETY-INVARIANTS.md`](docs/SAFETY-INVARIANTS.md).
 
-## Blender MCP
+## Design engine
 
-- Standard integration uses a stdio MCP client via trusted `BLENDER_MCP_COMMAND` and `BLENDER_MCP_ARGS`, discovers tool schemas, validates arguments, and surfaces addon-disconnected failures.
-- Standard STL edits/exports require an explicit new `output_path` (never overwrite existing files), preserve the existing scene in Object Mode, validate the receipt and finite geometry, and enforce deadlines without automatically replaying interrupted mutations.
-- State evidence honestly: headless tests or MCP discovery do not prove a live Blender scene or physical print succeeded.
+- This server has its own engineering and physics engine in `src/cad/`. It designs parts, tailors them to the selected printer, checks motion, fit and printability, touches up scans and renders pictures, all headless. It is the default for all of that work.
+- Never propose, require or add Blender or Fusion for design, scan, mesh or visual checks. If the engine can't do something, extend `src/cad/` and keep it small and built for agents.
+- The remaining `blender_mcp_*` and `fusion_mcp_*` tools are legacy. Don't build on them.
 
 ## Repository hygiene
 
