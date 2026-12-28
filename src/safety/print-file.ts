@@ -479,7 +479,7 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
     for(const value of plate.filament_ids) {if(typeof value!=='number' || !Number.isInteger(value)) return fail('malformed selected plate filament position');requirePosition(value);}
   }
   let active: number|undefined = materials.length===1 ? 0 : undefined;
-  let nozzleTarget=0;let selectsAms=false;let pending: number|undefined;let previous: number|undefined;
+  let nozzleTarget=0;let selectsAms=false;let pending: number|undefined;
   let maxNozzleTemperature=0,maxBedTemperature=0,maxChamberTemperature=0,commandCount=0;
   let depositionStarted=false,commonFlushUsed=false,startupM62010Used=false;
   let startupM62010Pair:{nextIndex:number;position:number;F:number;H:number;T:number;P:number}|undefined;
@@ -713,8 +713,8 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         // An inlet must be ready on its first use. A later well-formed change
         // cannot establish that an earlier bare or interrupted T was fed.
         if(model==='h3c') rackSelected.add(position);
-        if(NON_FILAMENT_TOOLS.has(position)) {previous=active;active=undefined;}
-        else {validateTemperature('nozzle',nozzleTarget,model,[materials[requirePosition(position)]]);selectsAms=true;previous=active;active=position;}
+        if(NON_FILAMENT_TOOLS.has(position)) {active=undefined;}
+        else {validateTemperature('nozzle',nozzleTarget,model,[materials[requirePosition(position)]]);selectsAms=true;active=position;}
         continue;
       }
       if(HEATER_CODES.has(code)) {
@@ -821,8 +821,8 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         if(args.has('B') && (model!=='x2d' || !Number.isNaN(args.get('B')!))) fail('unsupported material-switch B flag');
         if(args.has('S')) {
           const position=args.get('S')!;
-          if([254,255,65279,65535].includes(position)) {if(code==='M621') {previous=active;active=undefined;}pending=undefined;}
-          else {selectsAms=true;requirePosition(position);if(code==='M620') pending=position;else {validateTemperature('nozzle',nozzleTarget,model,[materials[position]]);previous=active;active=position;pending=undefined;}}
+          if([254,255,65279,65535].includes(position)) {if(code==='M621') {active=undefined;}pending=undefined;}
+          else {selectsAms=true;requirePosition(position);if(code==='M620') pending=position;else {validateTemperature('nozzle',nozzleTarget,model,[materials[position]]);active=position;pending=undefined;}}
         }
       } else if(code==='M620.22') {
         // Official X2D runout auto-purge enables the declared project filament.

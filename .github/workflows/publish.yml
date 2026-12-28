@@ -102,5 +102,6 @@ jobs:
       - run: npm run build
       - run: node --test tests/behavior.test.mjs
       - run: node --test tests/*.test.mjs tests/**/*.test.mjs
-      # prepublishOnly packs the package and checks the helper inside it first.
-      - run: npm publish
+      # Bundles the server, then packs it and checks the helper inside the package. Without that check npm refuses to publish.
+      - run: node scripts/build-package.mjs --release
+      - run: npm publish ./package

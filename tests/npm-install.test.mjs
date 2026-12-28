@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import test from "node:test";
+import { buildPackage } from "../scripts/build-package.mjs";
+import { checkInstalledTreeLimits, checkTarballLimits } from "../scripts/size-limits.mjs";
 import { RELEASE_HELPER } from "../scripts/native-release.mjs";
 import { createStubPlugin, withoutBambuSettings } from "./support/native-plugin.mjs";
 
@@ -20,15 +21,19 @@ function npm(args, cwd) {
   });
 }
 
+/** The bambu-node inside the installed bundle is the patched one, whatever the consumer's own node_modules holds. */
 function assertPatchedParser(packageRoot) {
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import assert from "node:assert/strict";
-    import { createRequire } from "node:module";
+    import fs from "node:fs";
+    import path from "node:path";
     import { pathToFileURL } from "node:url";
-    const require = createRequire(process.argv[1] + "/package.json");
+    const bundle = path.join(process.argv[1], "dist/bundle");
     try {
-      assert.ok(require("semver").satisfies(require("mqtt/package.json").version, ">=5.17.0 <6"), "the server's own MQTT minimum must survive parent deduplication");
-      const { BambuClient, PrinterModel, GCodeFileCommand, PushAllCommand, GetVersionCommand } = await import(pathToFileURL(require.resolve("bambu-node")));
+      // The self-check imports bambu-node on its own, so the bundle has a file that exports all of it.
+      const file = fs.readdirSync(bundle).find(name => /\\bPushAllCommand\\b/.test(fs.readFileSync(path.join(bundle, name), "utf8").match(/export\\s*\\{[^}]*\\}/)?.[0] ?? ""));
+      assert.ok(file, "the bundle must contain bambu-node");
+      const { BambuClient, PrinterModel, GCodeFileCommand, PushAllCommand, GetVersionCommand } = await import(pathToFileURL(path.join(bundle, file)));
       for (const [prefix, model] of [["31B", "H2C"], ["32X", "H3C"], ["094", "H2D"], ["093", "H2S"], ["239", "H2DPRO"], ["22E", "P2S"], ["039", "A1"], ["030", "A1M"]]) {
         assert.equal(PrinterModel[model], model);
         const printer = new BambuClient({ host: "127.0.0.1", serialNumber: prefix + "TEST", accessToken: "test" });
@@ -67,25 +72,22 @@ const onMac = process.platform === "darwin";
 const helperIn = (packageRoot) => path.join(packageRoot, RELEASE_HELPER);
 
 /**
- * The tarball the publish workflow makes: this checkout plus the helper macOS CI built. Where that helper has not been
- * staged, a Mac builds one into a copy of the package, so a test never writes to the checkout's release path.
+ * The tarball the publish workflow makes: the built package plus the helper macOS CI built. Where that helper has not
+ * been staged, a Mac builds one into the built package, so a test never writes to the checkout's release path.
  */
-function packRelease(fixture) {
-  const pack = (cwd, directory) => {
-    fs.mkdirSync(directory);
-    const [packed] = JSON.parse(npm(["pack", "--ignore-scripts", "--json", "--pack-destination", directory], cwd));
-    return { files: packed.files, tarball: path.join(directory, packed.filename) };
-  };
-  const checkout = pack(ROOT, path.join(fixture, "checkout-pack"));
-  if (!onMac || fs.existsSync(helperIn(ROOT))) return checkout;
-  const tree = path.join(fixture, "release-tree");
-  fs.mkdirSync(tree);
-  execFileSync("tar", ["-xzf", checkout.tarball, "-C", tree, "--strip-components", "1"]);
-  fs.copyFileSync(path.join(ROOT, ".gitignore"), path.join(tree, ".gitignore"));
-  execFileSync("/bin/sh", [path.join(tree, "scripts/build-bambu-native.sh"), "--universal", "--output", helperIn(tree)], { cwd: fixture, timeout: 120_000, stdio: "pipe" });
-  // An ordinary local build sits where build:native puts it, and must stay out of the package.
+async function packRelease(fixture) {
+  const tree = path.join(fixture, "release-tree"), directory = path.join(fixture, "release-pack");
+  await buildPackage({ out: tree });
+  if (onMac && !fs.existsSync(helperIn(tree))) {
+    execFileSync("/bin/sh", [path.join(tree, "scripts/build-bambu-native.sh"), "--universal", "--output", helperIn(tree)], { cwd: fixture, timeout: 120_000, stdio: "pipe" });
+  }
+  // An ordinary local build and a compile cache from trying the package out must stay out of it.
   fs.writeFileSync(path.join(tree, "native/bambu-native-print"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
-  return pack(tree, path.join(fixture, "release-pack"));
+  fs.mkdirSync(path.join(tree, "dist/.compile-cache"));
+  fs.writeFileSync(path.join(tree, "dist/.compile-cache/entry"), "cached");
+  fs.mkdirSync(directory);
+  const [packed] = JSON.parse(npm(["pack", "--ignore-scripts", "--json", "--pack-destination", directory], tree));
+  return { files: packed.files, tarball: path.join(directory, packed.filename) };
 }
 
 let stub;
@@ -133,72 +135,86 @@ function assertNativePackage(packageRoot, cwd) {
   `, packageRoot], { cwd, timeout: 20000, stdio: "pipe", env: { ...withoutBambuSettings(), ...stub.env } });
 }
 
-function assertIdempotent(packageRoot, cwd) {
-  const require = createRequire(path.join(packageRoot, "package.json"));
-  const dependency = path.dirname(require.resolve("bambu-node/package.json"));
-  const targets = ["dist/index.js", "dist/index.d.ts"].map((name) => path.join(dependency, name));
-  const before = targets.map((name) => fs.readFileSync(name));
-  execFileSync(process.execPath, [path.join(packageRoot, "scripts/install-patches.mjs")], { cwd, stdio: "pipe" });
-  targets.forEach((name, index) => assert.deepEqual(fs.readFileSync(name), before[index], "re-running postinstall must not change an already patched dependency"));
+/** Only the native image library is installed beside the server, and nothing has to run at install time. */
+function assertSelfContained(packageRoot) {
+  const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"));
+  assert.deepEqual(Object.keys(manifest.dependencies), ["sharp"]);
+  assert.equal(manifest.scripts.postinstall, undefined);
   assertPatchedParser(packageRoot);
-  assertNativePackage(packageRoot, cwd);
-  return { dependency, targets };
+  const self = installedSelfCheck(packageRoot);
+  assert.equal(self.ok, true, JSON.stringify(self.checks.filter(check => !check.ok)));
+  return self;
 }
 
-test("published tarball patches the resolved dependency and prints natively from local, global, npm-exec and staged installs", { timeout: 420_000 }, async (t) => {
+test("published tarball is self-contained and prints natively from local, global, npm-exec and staged installs", { timeout: 420_000 }, async (t) => {
   const fixture = trackedMkdtempSync(path.join(os.tmpdir(), "bambu-npm-install-"));
   t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
-  const { files, tarball } = packRelease(fixture);
+  const { files, tarball } = await packRelease(fixture);
   if (onMac) stub = createStubPlugin(fs.mkdtempSync(path.join(fixture, "stub-")));
   for (const file of files) {
     assert.doesNotMatch(file.path, /studio-control|launch-bambu|call-bambu|cgevent|LOCAL-X2D|local-x2d/, "machine-local adapters must not ship");
+    assert.doesNotMatch(file.path, /\.compile-cache|^native\/bambu-native-print$/, "local build products must not ship");
   }
+  assert.ok(files.length < 250, `${files.length} files: a dependency tree is being packed again`);
+  checkTarballLimits(tarball);
   const local = path.join(fixture, "local");
   const global = path.join(fixture, "global");
   const execCwd = path.join(fixture, "exec-cwd");
   fs.mkdirSync(execCwd);
   fs.writeFileSync(path.join(execCwd, "user-config.json"), "DO_NOT_CHANGE");
 
-  await t.test("local dependency install with older parent dependencies and a hoisted bambu-node", () => {
-    npm(["install", "--prefix", local, "--no-audit", "--no-fund", "--save-exact", "mqtt@5.16.0", "proxy-addr@2.0.7"], fixture);
+  await t.test("local install beside a consumer's own older mqtt and unpatched bambu-node", () => {
+    npm(["install", "--prefix", local, "--no-audit", "--no-fund", "--save-exact", "mqtt@5.16.0", "bambu-node@3.22.21"], fixture);
     npm(["install", "--prefix", local, "--no-audit", "--no-fund", tarball], fixture);
-    const parentRequire = createRequire(path.join(local, "package.json"));
-    assert.equal(parentRequire("mqtt/package.json").version, "5.16.0", "the consumer's explicit dependency remains unchanged");
-    assert.equal(parentRequire("proxy-addr/package.json").version, "2.0.7", "transitive upgrades remain the consumer's choice");
+    const version = name => JSON.parse(fs.readFileSync(path.join(local, "node_modules", name, "package.json"), "utf8")).version;
+    assert.equal(version("mqtt"), "5.16.0", "the consumer's explicit dependency remains unchanged");
     const packageRoot = path.join(local, "node_modules/bambu-printer-mcp");
-    const require = createRequire(path.join(packageRoot, "package.json"));
-    assert.equal(fs.realpathSync(require.resolve("bambu-node/package.json")), fs.realpathSync(path.join(local, "node_modules/bambu-node/package.json")));
-    assertPatchedParser(packageRoot);
+    const self = assertSelfContained(packageRoot);
     assertPackagedHelper(packageRoot, execCwd);
-    const { targets } = assertIdempotent(packageRoot, execCwd);
+    assertNativePackage(packageRoot, execCwd);
     // What the app reads before and after an update (Counterpart #644): the npm metadata and the installed self-check.
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8")).counterpart,
-      JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).counterpart);
-    const installed = installedSelfCheck(packageRoot);
-    assert.equal(installed.ok, true, JSON.stringify(installed.checks.filter(check => !check.ok)));
-    assert.deepEqual(installed.checks.find(check => check.name === "bambu-node"), { name: "bambu-node", ok: true, version: "3.22.21" });
-    assert.equal(installed.checks.find(check => check.name === "bambu-node patch").ok, true);
-    const declarations = fs.readFileSync(targets[1]);
-    fs.writeFileSync(targets[0], "incompatible dependency contents\n");
-    const broken = installedSelfCheck(packageRoot);
-    assert.equal(broken.ok, false, "a broken bambu-node fails the self-check");
-    assert.deepEqual(broken.checks.filter(check => !check.ok).map(check => check.name), ["bambu-node", "bambu-node patch"]);
-    const failed = spawnSync(process.execPath, [path.join(packageRoot, "scripts/install-patches.mjs")], { cwd: execCwd, encoding: "utf8" });
-    assert.notEqual(failed.status, 0, "incompatible patches must fail installation");
-    assert.match(failed.stderr, /Unable to apply.*bambu-node/i);
-    assert.deepEqual(fs.readFileSync(targets[1]), declarations, "failed preflight must not partially patch other files");
+    const checkout = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(packageRoot, "package.json"), "utf8")).counterpart, checkout.counterpart);
+    // Every runtime dependency the checkout declares is still reported; patch-package only builds the bundle.
+    assert.deepEqual(self.checks.map(check => check.name).sort(),
+      ["package", "bundle", "bambu-node patch", ...Object.keys(checkout.dependencies).filter(name => name !== "patch-package")].sort());
+    assert.deepEqual(self.checks.find(check => check.name === "bambu-node"), { name: "bambu-node", ok: true, version: "3.22.21" });
+    const [major, minor] = self.checks.find(check => check.name === "mqtt").version.split(".").map(Number);
+    assert.ok(major === 5 && minor >= 17, "the server's own MQTT minimum does not depend on the consumer");
   });
 
-  await t.test("global install with dependencies nested under the package", () => {
-    npm(["install", "--global", "--prefix", global, "--no-audit", "--no-fund", tarball], fixture);
+  await t.test("the self-check reports a file that is cut short, missing or from another build", () => {
+    const packageRoot = path.join(local, "node_modules/bambu-printer-mcp");
+    // Loaded only when a mesh is exported, so the server still starts and has to notice it by itself.
+    const chunk = `dist/bundle/${fs.readdirSync(path.join(packageRoot, "dist/bundle")).find(file => file.startsWith("STLExporter-"))}`;
+    // The CAD engine runs src/cad's Python directly, so a damaged file there matters as much as one in dist/.
+    const cases = [[chunk, "cut"], [chunk, "missing"], [chunk, "changed"], ["src/cad/worker.py", "cut"], ["src/cad/geometry.py", "missing"]];
+    for (const [name, damage] of cases) {
+      const file = path.join(packageRoot, name), original = fs.readFileSync(file);
+      if (damage === "missing") fs.rmSync(file);
+      else fs.writeFileSync(file, damage === "cut" ? original.subarray(0, 100) : Buffer.concat([original, Buffer.from("\n")]));
+      const broken = installedSelfCheck(packageRoot);
+      assert.equal(broken.ok, false);
+      assert.match(broken.checks.find(check => check.name === "bundle").message, new RegExp(`damaged \\(${name.replaceAll(".", "\\.")}\\)`));
+      assert.equal(broken.checks.find(check => check.name === "bambu-node").ok, false);
+      assert.equal(broken.checks.find(check => check.name === "sharp").ok, true, "sharp is installed separately");
+      fs.writeFileSync(file, original);
+    }
+    fs.rmSync(path.join(packageRoot, "dist/bundle.json"));
+    assert.equal(installedSelfCheck(packageRoot).ok, false, "a missing file list is a failure, not a skipped check");
+  });
+
+  await t.test("global install without lifecycle scripts, as Bun and pnpm install it", () => {
+    npm(["install", "--global", "--prefix", global, "--ignore-scripts", "--no-audit", "--no-fund", tarball], fixture);
     const globalModules = npm(["root", "--global", "--prefix", global], fixture).trim();
     const packageRoot = path.join(globalModules, "bambu-printer-mcp");
-    assertPatchedParser(packageRoot);
+    checkInstalledTreeLimits(packageRoot);
+    assertSelfContained(packageRoot);
     assertPackagedHelper(packageRoot, execCwd);
-    assertIdempotent(packageRoot, execCwd);
+    assertNativePackage(packageRoot, execCwd);
   });
 
-  await t.test("npm exec installs and patches its cached package", () => {
+  await t.test("npm exec runs its cached package", () => {
     const cache = path.join(fixture, "npm-cache");
     const output = npm(["exec", "--yes", "--cache", cache, `--package=${tarball}`, "--", "node", "-e", 'console.log("NPM_EXEC_PATH=" + process.env.PATH)'], execCwd);
     const execPath = output.split(/\r?\n/).find((line) => line.startsWith("NPM_EXEC_PATH="))?.slice("NPM_EXEC_PATH=".length);
@@ -206,9 +222,8 @@ test("published tarball patches the resolved dependency and prints natively from
     const bin = execPath.split(path.delimiter).find((entry) => entry.startsWith(cache) && path.basename(entry) === ".bin");
     assert.ok(bin, "npm exec must use the isolated cache installation");
     const packageRoot = path.join(path.dirname(bin), "bambu-printer-mcp");
-    assertPatchedParser(packageRoot);
+    assertSelfContained(packageRoot);
     assertPackagedHelper(packageRoot, execCwd);
-    assertIdempotent(packageRoot, execCwd);
   });
 
   await t.test("Counterpart's staged update replaces a copy that has no helper", { skip: process.platform === "win32" && "POSIX install" }, () => {

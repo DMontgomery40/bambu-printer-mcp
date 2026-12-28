@@ -67,6 +67,8 @@ test("MCPB archive preserves runtime and licenses without local secrets or pruni
   for (const name of ["package.json", "package-lock.json", "manifest.json", "dist", "src", "patches", "native", "LICENSE", "README.md"]) {
     fs.cpSync(path.join(ROOT, name), path.join(fixture, name), { recursive: true });
   }
+  // The bundle is built from the checkout's installed dependencies, which packaging must not change.
+  fs.cpSync(path.join(ROOT, "node_modules"), path.join(fixture, "node_modules"), { recursive: true, verbatimSymlinks: true });
   fs.mkdirSync(path.join(fixture, "scripts"));
   fs.copyFileSync(path.join(ROOT, "scripts/install-patches.mjs"), path.join(fixture, "scripts/install-patches.mjs"));
   fs.copyFileSync(path.join(ROOT, "scripts/build-bambu-native.sh"), path.join(fixture, "scripts/build-bambu-native.sh"));
@@ -83,7 +85,7 @@ test("MCPB archive preserves runtime and licenses without local secrets or pruni
   const outputPath = path.join(fixture, "test.mcpb");
   // Release CI runs this same test against the Linux-built asset on other hosts.
   if (process.env.MCPB_TEST_ARCHIVE) fs.copyFileSync(process.env.MCPB_TEST_ARCHIVE, outputPath);
-  else packageMcpb({ root: fixture, outputPath, quiet: true, helperSha256 });
+  else await packageMcpb({ root: fixture, outputPath, quiet: true, helperSha256 });
 
   const archive = await JSZip.loadAsync(fs.readFileSync(outputPath));
   // A single release asset must also start on hosts other than the packaging runner.
@@ -104,9 +106,13 @@ test("MCPB archive preserves runtime and licenses without local secrets or pruni
       assert.ok(archive.file(`node_modules/${dependency}/${library.exports["./binary"].replace(/^\.\//, "")}`));
     }
   }
-  for (const name of ["manifest.json", "package.json", "dist/index.js", "src/index.ts", "patches/bambu-node+3.22.21.patch", "scripts/install-patches.mjs", "scripts/build-bambu-native.sh", "scripts/setup-bambu-native.mjs", "native/bambu-native-print.cpp", "native/bambu-native-mac.cpp", "LICENSE", "README.md", "CONTRIBUTORS.md", "node_modules/mqtt/LICENSE.md", "node_modules/bambu-node/LICENSE", "node_modules/three/LICENSE", "node_modules/basic-ftp/LICENSE.txt"]) {
+  for (const name of ["manifest.json", "package.json", "dist/index.js", "src/index.ts", "patches/bambu-node+3.22.21.patch", "scripts/build-bambu-native.sh", "scripts/setup-bambu-native.mjs", "native/bambu-native-print.cpp", "native/bambu-native-mac.cpp", "LICENSE", "README.md", "CONTRIBUTORS.md", "THIRD-PARTY-NOTICES.md", "node_modules/sharp/LICENSE"]) {
     assert.ok(archive.file(name), `missing release file: ${name}`);
   }
+  const notices = await archive.file("THIRD-PARTY-NOTICES.md").async("string");
+  for (const name of ["mqtt", "bambu-node", "three", "basic-ftp", "jszip"]) assert.match(notices, new RegExp(`^## ${name} \\d`, "m"), `missing license notice: ${name}`);
+  const bundled = Object.keys(archive.files).filter(name => /^node_modules\/(?:mqtt|bambu-node|three|basic-ftp|jszip|patch-package)\//.test(name));
+  assert.deepEqual(bundled, [], "bundled dependencies must not ship a second time");
   for (const name of Object.keys(archive.files)) {
     assert.doesNotMatch(name, /studio-control|launch-bambu|call-bambu|cgevent|LOCAL-X2D|local-x2d/);
     assert.doesNotMatch(name, /^(?:bambu certs\/|bambu-mcp-config\.json|temp\/|\.env|unrelated\.txt|node_modules\/typescript\/)/);

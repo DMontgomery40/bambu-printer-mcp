@@ -36,12 +36,9 @@ After installation, the `bambu-printer-mcp` command is available in your PATH.
 
 ### Installing with Bun or pnpm
 
-`bambu-printer-mcp` applies a `postinstall` patch to `bambu-node` for string MQTT sequence IDs and newer Bambu model detection. Package managers that block dependency lifecycle scripts by default (such as Bun or pnpm 10+) skip that script unless the package is explicitly trusted:
+The npm package needs no install scripts, so Bun and pnpm 10+ install it without trusting or approving it first. The server and its JavaScript dependencies ship as one bundle, with the `bambu-node` patch (string MQTT sequence IDs and newer Bambu model detection) already in it. `sharp`, a native image library, is the only dependency your package manager downloads.
 
-- **Bun:** run `bun pm trust bambu-printer-mcp` (or add `"bambu-printer-mcp"` to `trustedDependencies` in `package.json`).
-- **pnpm 10+:** run `pnpm approve-builds` and allow `bambu-printer-mcp`.
-
-Even when `postinstall` is skipped, the server normalizes numeric MQTT `sequence_id` values to strings at runtime and guards known unpatched `bambu-node` internal status errors, while emitting a one-time diagnostic warning on `stderr`.
+A source checkout still applies that patch with `postinstall`; see below.
 
 ### Install from source
 
