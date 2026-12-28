@@ -1,14 +1,13 @@
 // Usage: node installed-h3c-print.mjs <installed package>. Prints an H3C job without a USB drive through that
 // package's own code and prints one JSON line. The printer is a stand-in: status is fixed and FTPS/MQTT only record.
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import JSZip from "jszip";
 import { freshH3c, job } from "./h3c.mjs";
 
 const root = process.argv[2];
-const JSZip = createRequire(path.join(root, "package.json"))("jszip");
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "installed-h3c-print-"));
 const direct = [], updates = [];
 let outcome;
