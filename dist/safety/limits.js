@@ -79,12 +79,12 @@ export function normalizeMaterial(value) {
     const material = value.trim().toUpperCase().replace(/^BAMBU(?: LAB)?\s+/, '').replace(/^GENERIC\s+/, '');
     if (material === 'SUPPORT-PLA' || material === 'SUPPORT-PA')
         return material;
-    if (/^SUPPORT(?: FOR)? (?:PLA(?:\/PETG)?|W)(?:\b|$)/.test(material))
+    if (/^SUPPORT(?: FOR)? (?:PLA(?:\/PET[- ]?G)?|W)(?:\b|$)/.test(material))
         return 'SUPPORT-PLA';
     if (/^SUPPORT(?: FOR)? (?:PA(?:\/PET)?|G)(?:\b|$)/.test(material))
         return 'SUPPORT-PA';
-    const match = material.match(/^(PPA|PPS|PETG|PLA|ABS|ASA|TPU|PVA|BVOH|HIPS|PP|POM|PET|PA(?:6|12|HT)?|PC)(?=$|[\s+_/-])/);
-    return match ? match[1].replace(/^PA(?:6|12|HT)$/, 'PA') : undefined;
+    const match = material.match(/^(PPA|PPS|PET[- ]?G|PLA|ABS|ASA|TPU|PVA|BVOH|HIPS|PP|POM|PET|PA(?:6|12|HT)?|PC)(?=$|[\s+_/-])/);
+    return match ? match[1].replace(/^PET[- ]?G$/, 'PETG').replace(/^PA(?:6|12|HT)$/, 'PA') : undefined;
 }
 function validate(component, value, model, materials, startupPurge = false) {
     if ((typeof value !== 'number' && (typeof value !== 'string' || !/^[+]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()))) || !Number.isFinite(Number(value)) || Number(value) < 0)

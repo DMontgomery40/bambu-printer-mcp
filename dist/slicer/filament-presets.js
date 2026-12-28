@@ -828,7 +828,7 @@ function presetPolymerFamily(material) {
     const cleaned = material.trim().toUpperCase().replace(/\s+/g, " ");
     if (/^PLA[- ]?(CF|GF)\b/.test(cleaned))
         return "PLA-CF";
-    if (/^PETG[- ]?(CF|GF)\b/.test(cleaned))
+    if (/^PET[- ]?G[- ]?(CF|GF)\b/.test(cleaned))
         return "PETG-CF";
     if (/^ABS[- ]?(CF|GF)\b/.test(cleaned))
         return "ABS-GF";
@@ -838,7 +838,7 @@ function presetPolymerFamily(material) {
         return "PA-CF";
     if (/^PLA\b/.test(cleaned) || cleaned === "PLA+")
         return "PLA";
-    if (/^PETG\b/.test(cleaned) || cleaned === "PETG+")
+    if (/^PET[- ]?G\b/.test(cleaned) || cleaned === "PETG+" || cleaned === "PET-G+")
         return "PETG";
     if (/^TPU\b/.test(cleaned))
         return "TPU";
@@ -863,6 +863,7 @@ function presetPolymerFamily(material) {
 function matchTokens(text) {
     const normalized = text
         .toUpperCase()
+        .replace(/\bPET[- ]G\b/g, "PETG")
         .replace(/[^A-Z0-9]+/g, " ")
         .trim()
         .replace(/\bCARBON FIB(?:ER|RE)\b/g, "CF")

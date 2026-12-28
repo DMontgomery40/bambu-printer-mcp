@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.139] – 2026-12-27
+
+- Refresh bundled Bambu English HMS tables (`src/safety/hidden-hms.ts`, `src/safety/hms-messages.ts`) from Bambu's live HMS endpoint (`https://e.bambulab.com/query.php`, table version `202612261603` with per-prefix SHA-256 digests) and update `src/printers/bambu-stages.ts` to Bambu Studio `v02.09.02.65` (`7aff212e8ab491fb29065973e65de5e5fe0918b8`), adding H3C (`32X`) alongside `093`, `094`, `20P`, `22E`, `239`, and `31B`:
+  - Unblocks Bambu Lab P2S (`22E`) printing when the printer reports Bambu's silent boot-time camera HMS `0500-0600-0002-0070` (reported by Erik Hanchett / `ErikCH` in `#242`) or silent Wi-Fi reconnect HMS `0500-0200-0003-000A` (reported by `chasemakes` in `#206`), both of which Bambu lists with empty text in its server-pushed P2S table and never shows on the printer screen, Bambu Studio, or Bambu Handy.
+  - Bundles H3C (`32X`) hidden HMS notices and English HMS/print-error descriptions directly so H3C status and preflight checks do not rely on a local Bambu Studio installation for bundled codes.
+  - Updates `scripts/generate-hidden-hms.mjs` and `scripts/generate-hms-messages.mjs` to fetch from `https://e.bambulab.com/query.php` (with `--hms-dir` snapshot support so both generators pin identical bytes) while keeping the fail-closed serial-prefix gate intact: unlisted, fatal, documented, and foreign-prefix codes continue to block printing.
+- Normalize hyphenated `PET-G` / `PET G` spellings (e.g. `PET-G`, `PET-G Translucent`, `PET-G+`, `PET-G-CF`) to `PETG` in `normalizeMaterial` (`src/safety/limits.ts`) and `matchFilamentPreset` / `presetPolymerFamily` (`src/slicer/filament-presets.ts`), preventing `PET-G` labels from falling through to `PET` while keeping `PET`, `PET-CF`, and `PET-GF` distinct.
+- Validation ran `tests/safety/hidden-hms.test.mjs`, `tests/safety/printer-state.test.mjs`, `tests/filament-presets.test.mjs`, `tests/counterpart.test.mjs`, `tests/behavior.test.mjs`, full `npm test`, `npm run package:mcpb`, and `npm --prefix site run build`; no physical P2S print was run on maintainer hardware.
+
 ## [1.1.138] – 2026-12-26
 
 - Add `download_printer_file` to download a single file from the printer's SD card over FTPS to a local `save_path` (contributed by liuweiqing / `14790897` in `#246`; `src/printers/bambu.ts`, `src/index.ts`, `src/tool-annotations.ts`, `src/counterpart/remote.ts`):

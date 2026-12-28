@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { HIDDEN_HMS, HIDDEN_HMS_SOURCE } from '../../dist/safety/hidden-hms.js';
 import { SERIAL_MODELS } from '../../dist/safety/printer-state.js';
-import { PREFIXES, STUDIO_COMMIT, STUDIO_TAG, assertCheckoutAtTag, hiddenCodes, render, tableVersion } from '../../scripts/generate-hidden-hms.mjs';
+import { HMS_ENDPOINT, PREFIXES, STUDIO_COMMIT, STUDIO_TAG, assertCheckoutAtTag, hiddenCodes, render, tableVersion } from '../../scripts/generate-hidden-hms.mjs';
 
 test('hidden HMS table covers the supported model tables from the pinned Bambu Studio release', () => {
   assert.equal(HIDDEN_HMS_SOURCE.studioTag, STUDIO_TAG);
   assert.equal(HIDDEN_HMS_SOURCE.studioCommit, STUDIO_COMMIT);
+  assert.equal(HIDDEN_HMS_SOURCE.hmsEndpoint, HMS_ENDPOINT);
   assert.match(STUDIO_COMMIT, /^[0-9a-f]{40}$/);
   assert.deepEqual(Object.keys(HIDDEN_HMS).sort(), [...PREFIXES].sort());
   assert.deepEqual(Object.keys(HIDDEN_HMS_SOURCE.tables).sort(), [...PREFIXES].sort());
@@ -22,15 +23,23 @@ test('hidden HMS table covers the supported model tables from the pinned Bambu S
   }
 });
 
-test('hidden HMS table matches Bambu-reported hidden camera codes per model', () => {
-  // X2D re-raises 0500-0600-0002-0070 at every boot; Bambuddy #1840 saw 0005/0006 on an H2C.
+test('hidden HMS table matches Bambu-reported hidden camera and wifi codes per model', () => {
+  // X2D and P2S (#242) re-raise 0500-0600-0002-0070 at boot; P2S (#206) raises 0500-0200-0003-000A on Wi-Fi reconnect.
   assert.ok(HIDDEN_HMS['20P'].includes('0500060000020070'));
+  assert.ok(HIDDEN_HMS['22E'].includes('0500060000020070'));
+  assert.ok(HIDDEN_HMS['22E'].includes('050002000003000A'));
+  assert.ok(HIDDEN_HMS['32X'].includes('0500060000020070'));
+  // Bambuddy #1840 saw 0005/0006 on an H2C; 0006 stays excluded from P2S and H3C.
   assert.ok(HIDDEN_HMS['31B'].includes('0500060000020005'));
   assert.ok(HIDDEN_HMS['31B'].includes('0500060000020006'));
-  // Bambu's P2S table does not list the code at all, so it stays unknown there.
-  assert.ok(!HIDDEN_HMS['22E'].includes('0500060000020070'));
+  assert.ok(!HIDDEN_HMS['22E'].includes('0500060000020006'));
+  // Cross-prefix isolation: codes hidden only on X2D or H3C do not leak to other models.
+  assert.ok(HIDDEN_HMS['20P'].includes('050001000002000B'));
+  assert.ok(!HIDDEN_HMS['31B'].includes('050001000002000B'));
+  assert.ok(HIDDEN_HMS['32X'].includes('030009000003000C'));
+  assert.ok(!HIDDEN_HMS['22E'].includes('030009000003000C'));
   // Documented camera faults have text and are never hidden.
-  assert.ok(!HIDDEN_HMS['20P'].includes('0500060000020002'));
+  for (const prefix of PREFIXES) assert.ok(!HIDDEN_HMS[prefix].includes('0500060000020002'), prefix);
 });
 
 test('generator keeps only codes blank in every entry and rejects malformed tables', () => {
@@ -53,6 +62,7 @@ test('generator keeps only codes blank in every entry and rejects malformed tabl
   assert.doesNotThrow(() => assertCheckoutAtTag('/some/checkout', { run: at(STUDIO_COMMIT) }));
   const rendered = render({ codes: Object.fromEntries(PREFIXES.map(p => [p, ['0500060000020070']])), digests: Object.fromEntries(PREFIXES.map(p => [p, 'a'.repeat(64)])), versions: Object.fromEntries(PREFIXES.map(p => [p, 1])) });
   assert.match(rendered, /studioCommit: "[0-9a-f]{40}"/);
+  assert.match(rendered, /hmsEndpoint: "https:\/\/e\.bambulab\.com\/query\.php"/);
   assert.match(rendered, /"20P": \{ version: 1, sha256: "a{64}" \}/);
   assert.throws(() => hiddenCodes({ data: { device_hms: { en: [{ ecode: 'XYZ', intro: '' }] } } }), /Malformed/);
   assert.throws(() => hiddenCodes({ data: { device_hms: { en: [{ ecode: '0500060000020070' }] } } }), /no intro/);
@@ -63,6 +73,7 @@ test('HMS messages and stage words come from the same pinned tables and commit a
   const { HMS_MESSAGES, HMS_MESSAGES_SOURCE, PRINT_ERROR_MESSAGES } = await import('../../dist/safety/hms-messages.js');
   const { BAMBU_STAGES, BAMBU_STAGES_SOURCE } = await import('../../dist/printers/bambu-stages.js');
   assert.equal(HMS_MESSAGES_SOURCE.studioCommit, HIDDEN_HMS_SOURCE.studioCommit);
+  assert.equal(HMS_MESSAGES_SOURCE.hmsEndpoint, HIDDEN_HMS_SOURCE.hmsEndpoint);
   assert.equal(BAMBU_STAGES_SOURCE.studioCommit, HIDDEN_HMS_SOURCE.studioCommit);
   assert.equal(HMS_MESSAGES_SOURCE.studioTag, STUDIO_TAG);
   for (const prefix of PREFIXES) {

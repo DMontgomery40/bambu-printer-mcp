@@ -604,9 +604,28 @@ test('a code Bambu hides for this model is a notice; documented, fatal, unlisted
   const h2c = hms => fresh({ model_id: undefined, modules: [{ name: 'ota', sn: '31BTEST' }], hms }, { serial: '31BTEST' });
   const h2cRequirements = req({ model: 'h2c', nozzleDiameters: [], verifyMaterials: false });
   assert.doesNotThrow(() => check(h2c([{ attr: 83887616, code: 0x20005 }, { attr: 83887616, code: 0x20006 }]), h2cRequirements));
-  assert.throws(() => check(h2c([hiddenCamera]), h2cRequirements), /HMS 0500-0600-0002-0070/, 'hidden on X2D only');
-  // The table follows the observed serial prefix, as Bambu Studio selects it.
-  assert.deepEqual(safety.hiddenHmsNotices({ hms: [hiddenCamera] }, '31BTEST', 'h2c'), []);
+  // 0500-0100-0002-000B is hidden on X2D (20P) only; H2C and P2S still block on it.
+  const x2dOnly = { attr: 0x05000100, code: 0x0002000b };
+  assert.doesNotThrow(() => check(x2dStatus([x2dOnly]), x2dRequirements));
+  assert.throws(() => check(h2c([x2dOnly]), h2cRequirements), /HMS 0500-0100-0002-000B/, 'hidden on X2D only');
+  assert.deepEqual(safety.hiddenHmsNotices({ modules: [{ name: 'ota', sn: '31BTEST' }], hms: [x2dOnly] }, '31BTEST', 'h2c'), []);
+  // P2S (#242 boot-time camera 0500-0600-0002-0070 and #206 Wi-Fi reconnect 0500-0200-0003-000A) pass on verified 22E,
+  // while foreign hidden codes (H2C 0500-0600-0002-0006, H3C 0300-0900-0003-000C), documented, and fatal codes still block.
+  const p2s = hms => fresh({ model_id: undefined, modules: [{ name: 'ota', sn: '22ETEST' }], hms }, { serial: '22ETEST' });
+  const p2sRequirements = req({ model: 'p2s', nozzleDiameters: [], verifyMaterials: false });
+  const p2sWifi = { attr: 0x05000200, code: 0x0003000a };
+  assert.doesNotThrow(() => check(p2s([hiddenCamera, p2sWifi]), p2sRequirements));
+  assert.deepEqual(safety.hiddenHmsNotices(p2s([hiddenCamera, p2sWifi]).raw, '22ETEST', 'p2s'), ['HMS 0500-0600-0002-0070', 'HMS 0500-0200-0003-000A']);
+  assert.throws(() => check(p2s([{ attr: 83887616, code: 0x20006 }]), p2sRequirements), /HMS 0500-0600-0002-0006/, 'H2C-hidden code stays blocked on P2S');
+  assert.throws(() => check(p2s([{ attr: 0x03000900, code: 0x0003000c }]), p2sRequirements), /HMS 0300-0900-0003-000C/, 'H3C-hidden code stays blocked on P2S');
+  assert.throws(() => check(p2s([{ attr: 83887616, code: 0x10070 }]), p2sRequirements), /HMS 0500-0600-0001-0070/, 'fatal level stays blocked on P2S');
+  assert.throws(() => check(p2s([{ attr: 83887616, code: 0x20002 }]), p2sRequirements), /HMS 0500-0600-0002-0002/, 'documented fault stays blocked on P2S');
+  assert.throws(() => check(fresh({ model_id: undefined, model: 'P2S', hms: [hiddenCamera] }, { serial: '22ETEST', observedSerial: '22ETEST' }), p2sRequirements), /HMS 0500-0600-0002-0070/, 'P2S without returned serial cannot downgrade');
+  // H3C (32X) hidden code passes on verified 32X and stays blocked on P2S.
+  const h3c = hms => fresh({ model_id: undefined, modules: [{ name: 'ota', sn: '32XTEST' }], hms }, { serial: '32XTEST' });
+  const h3cRequirements = req({ model: 'h3c', nozzleDiameters: [], verifyMaterials: false });
+  assert.doesNotThrow(() => check(h3c([{ attr: 0x03000900, code: 0x0003000c }]), h3cRequirements));
+  assert.deepEqual(safety.hiddenHmsNotices(h3c([{ attr: 0x03000900, code: 0x0003000c }]).raw, '32XTEST', 'h3c'), ['HMS 0300-0900-0003-000C']);
   assert.throws(() => check(x2dStatus([{ attr: 83887616 }]), x2dRequirements), /HMS errors;/, 'malformed entry');
 });
 
