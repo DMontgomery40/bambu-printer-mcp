@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.1.141] – 2026-12-28
 
 - Ship the server as one bundle instead of a checkout. The npm package and the `.mcpb` now contain what `npm run build:package` makes: the server and its JavaScript dependencies in a few shared files, and a `dist/index.js` that keeps V8's compiled code beside them (`dist/.compile-cache`, removed with the install). On Node 24.22.2 for Linux, median time to the first `initialize` answer drops from 225–232 ms to 101–104 ms, and idle memory from 72 MB to 52 MB (PSS). An install is about 315 files and 28 MB, 20 MB of it `sharp`.
   - The tool list is unchanged. `sharp` is the only dependency npm installs, and no install script runs, so Bun and pnpm 10+ no longer need to trust the package to get the patched `bambu-node`: the patch is in the bundle.
@@ -8,6 +8,9 @@
   - `counterpart_self_check` compares every file of the server, including the CAD engine's Python, with the SHA-256 it was published with, and reports the version of each bundled dependency.
   - `dist/cad-engine.js` and the CAD files it fingerprints ship byte for byte as compiled, so an existing CAD setup stays valid.
   - `THIRD-PARTY-NOTICES.md` carries the license of every bundled package. The build stops on a license that has not been reviewed.
+- Merge duplicate STL vertices with typed arrays (`src/stl/merge-vertices.ts`), used by `merge_vertices`. A 1.13-million-triangle mesh takes about 0.5 s instead of 3.4–4.9 s, with byte-identical output. Unusual geometry still goes through Three.js.
+- Fail the build on unused variables and parameters, and when the package, its bundle, the npm tarball or an installed copy passes its size or file-count limit (`scripts/size-limits.mjs`).
+- Validation ran full `npm test`, the installed-package tests on Linux and macOS (including a simulated H3C print through the installed bundle), `npm run package:mcpb` and `npm --prefix site run build`; no physical print was started.
 
 ## [1.1.140] – 2026-12-28
 

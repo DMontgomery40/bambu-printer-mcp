@@ -1,10 +1,10 @@
 {
   "name": "bambu-printer-mcp",
-  "version": "1.1.140",
+  "version": "1.1.141",
   "description": "MCP server for Bambu Lab 3D printers with STL manipulation, slicing, and print management",
   "counterpart": {
     "contract": "counterpart/1",
-    "notes": "Starts 41% faster with 31 MB less idle memory, reads 3MF metadata without inflating meshes, and updates printer status without fixed sleeps.",
+    "notes": "Installs as about 300 files in 28 MB, starts in about half the time, and checks every installed file against what was published.",
     "autoUpdate": true
   },
   "main": "dist/index.js",
