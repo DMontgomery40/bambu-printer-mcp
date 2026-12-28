@@ -3305,11 +3305,14 @@ test("slice_stl fails when Bambu Studio's result.json reports an error but the C
   assert.match(result.content[0].text, /exited with code 0, but its result\.json reports return_code -100\.$/);
 });
 
-// A slicer that writes no result.json keeps the old shape: no slicer_result.
+// A slicer that writes no result.json keeps no slicer_result, plus the exact-artifact manufacturing_report.
 test("slice_stl without a result.json returns the path and no slicer_result", async (t) => {
   const result = await sliceWithFakeBambuSlicer(t, {});
   assert.equal(result.isError, undefined, result.content?.[0]?.text);
-  assert.deepEqual(result.structuredContent, { path: result.content[0].text });
+  assert.equal(result.structuredContent.path, result.content[0].text);
+  assert.equal(result.structuredContent.slicer_result, undefined);
+  assert.equal(result.structuredContent.slicer_report, undefined);
+  assert.equal(result.structuredContent.manufacturing_report?.schema, "manufacturing-report/1");
 });
 
 // Studio's empty-plate refusal reaches a person as a sentence; its words stay in slicer_message for the log.

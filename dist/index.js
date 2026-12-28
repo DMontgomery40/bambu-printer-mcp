@@ -8,6 +8,7 @@ import { withRemote } from "./counterpart/remote.js";
 import { refusalReport, slicedFileFacts, slicerReport } from "./counterpart/sliced-file.js";
 import { listModelPlates } from "./counterpart/model-plates.js";
 import { floatingWarningFacts } from "./slicer/floating-regions.js";
+import { analyzeSlicedArtifact, mergeManufacturingIntoSlicerReport } from "./slicer/manufacturing-check.js";
 import { feedFromBambuReport, feedVerdict, sliceColours, UNKNOWN_FEED } from "./slicer/filament-feed.js";
 /** The slicer's verdict beside its result.json (`slicer_report`). */
 function reportOf(result) {
@@ -1886,6 +1887,9 @@ class BambuPrinterMCPServer {
         const clientJobId = args?.client_job_id !== undefined ? Number(args.client_job_id) : Date.now();
         return withPrinterOperation(devIp, devId, assertActive => withPrintSnapshot(threeMFPath, async (snapshot, retainForDispatchedUpload) => {
             const inspection = await inspectPrintFile(snapshot, { model: printModel, nozzleDiameters: printNozzles, plateIndex, bedType: printBedType });
+            if (inspection.manufacturing_report?.verdict === "refused") {
+                throw new Error(inspection.manufacturing_report.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
+            }
             const resumeFile = await checkedFile(inspection, snapshot);
             // The options Bambu Studio's Send dialog would send; explicit ones win.
             const studio = resolveStudioPrintOptions(printModel, callerPrintOptions(args), { usedNozzles: usedNozzleCount(inspection) });
@@ -2349,6 +2353,7 @@ class BambuPrinterMCPServer {
         const customDir = path.join(TEMP_DIR, "custom-filaments");
         const resolvedPaths = [];
         const compiledColours = [];
+        const provenance = [];
         for (let i = 0; i < raw.length; i++) {
             const entry = raw[i];
             if (entry === null) {
@@ -2366,16 +2371,19 @@ class BambuPrinterMCPServer {
                 model: sliceModel,
                 nozzleDiameter: nozzleDiam,
                 nozzle: filamentNozzles?.[i],
+                filamentIndex: i,
                 tempDir: customDir,
             });
             resolvedPaths.push(compiled.filePath);
             compiledColours.push(compiled.colour);
+            provenance.push(compiled.provenance);
         }
         sliceBambuOptions.loadFilaments = resolvedPaths.join(";");
         const mergedColours = mergeCustomFilamentColours(sliceBambuOptions.filamentColours, compiledColours, resolvedPaths.length);
         if (mergedColours) {
             sliceBambuOptions.filamentColours = mergedColours;
         }
+        return provenance;
     }
     /**
      * `sliceArgs`: the slice_stl arguments a client would send with this file (slicer_profile, template_name,
@@ -5047,8 +5055,9 @@ class BambuPrinterMCPServer {
                             sliceBambuOptions.skipModifiedGcodes = Boolean(args.skip_modified_gcodes);
                         if (args?.slice_plate !== undefined)
                             sliceBambuOptions.slicePlate = Number(args.slice_plate);
+                        let templateFilamentProvenance;
                         if (args?.custom_filaments !== undefined) {
-                            await this.applyCustomFilamentsArg(args.custom_filaments, sliceModel, nozzleDiam, slicerType, slicerPath, args?.filament_nozzles, sliceBambuOptions);
+                            templateFilamentProvenance = await this.applyCustomFilamentsArg(args.custom_filaments, sliceModel, nozzleDiam, slicerType, slicerPath, args?.filament_nozzles, sliceBambuOptions);
                         }
                         configureFilamentNozzles(args, sliceModel, slicerType, sliceBambuOptions);
                         {
@@ -5072,8 +5081,16 @@ class BambuPrinterMCPServer {
                                 console.warn("Could not resolve live printer filaments for slicing:", filamentError);
                             }
                         }
-                        result = await this.stlManipulator.sliceSTL(String(args.stl_path), slicerType, slicerPath, activeSlicerProfile, undefined, printerPreset, sliceBambuOptions);
-                        break;
+                        const sliced = await this.stlManipulator.sliceSTLWithResult(String(args.stl_path), slicerType, slicerPath, activeSlicerProfile, undefined, printerPreset, sliceBambuOptions);
+                        const reported = withSlicerReport(sliced);
+                        const slicePlateIdx = sliceBambuOptions.slicePlate && sliceBambuOptions.slicePlate > 0 ? sliceBambuOptions.slicePlate - 1 : 0;
+                        const manufacturing_report = await analyzeSlicedArtifact(sliced.path, {
+                            plateIndex: slicePlateIdx,
+                            allPlates: !sliceBambuOptions.slicePlate || sliceBambuOptions.slicePlate === 0,
+                            filamentProvenance: templateFilamentProvenance,
+                        });
+                        reported.slicer_report = mergeManufacturingIntoSlicerReport(reported.slicer_report, manufacturing_report);
+                        return { content: [{ type: "text", text: sliced.path }], structuredContent: { ...reported, manufacturing_report } };
                     }
                     case "slice_stl": {
                         if (!args?.stl_path) {
@@ -5146,8 +5163,9 @@ class BambuPrinterMCPServer {
                             sliceBambuOptions.skipModifiedGcodes = Boolean(args.skip_modified_gcodes);
                         if (args?.slice_plate !== undefined)
                             sliceBambuOptions.slicePlate = Number(args.slice_plate);
+                        let customFilamentProvenance;
                         if (args?.custom_filaments !== undefined) {
-                            await this.applyCustomFilamentsArg(args.custom_filaments, sliceModel, nozzleDiam, slicerType, slicerPath, args?.filament_nozzles, sliceBambuOptions);
+                            customFilamentProvenance = await this.applyCustomFilamentsArg(args.custom_filaments, sliceModel, nozzleDiam, slicerType, slicerPath, args?.filament_nozzles, sliceBambuOptions);
                         }
                         configureFilamentNozzles(args, sliceModel, slicerType, sliceBambuOptions);
                         {
@@ -5193,6 +5211,13 @@ class BambuPrinterMCPServer {
                         const turned = Boolean(args?.orient) || [args?.rotate, args?.rotate_x, args?.rotate_y].some(r => r !== undefined && Number(r) !== 0)
                             || (args?.scale !== undefined && Number(args.scale) !== 1);
                         const located = await floatingWarningFacts(reported.slicer_report, String(args.stl_path), turned);
+                        const slicePlateIdx = sliceBambuOptions.slicePlate && sliceBambuOptions.slicePlate > 0 ? sliceBambuOptions.slicePlate - 1 : 0;
+                        const manufacturing_report = await analyzeSlicedArtifact(sliced.path, {
+                            plateIndex: slicePlateIdx,
+                            allPlates: !sliceBambuOptions.slicePlate || sliceBambuOptions.slicePlate === 0,
+                            filamentProvenance: customFilamentProvenance,
+                        });
+                        reported.slicer_report = mergeManufacturingIntoSlicerReport(reported.slicer_report, manufacturing_report);
                         // A slice in several colours on a printer that can't feed them is refused or flagged, never sent on
                         // silently (beta 8 DAD replay: 85 manual changes on a P1S with no AMS). See src/slicer/filament-feed.ts.
                         let feedFacts = {};
@@ -5205,7 +5230,7 @@ class BambuPrinterMCPServer {
                             if (verdict.note && reported.slicer_report)
                                 reported.slicer_report = { ...reported.slicer_report, message: reported.slicer_report.message ? `${reported.slicer_report.message}\n${verdict.note}` : verdict.note };
                         }
-                        return { content: [{ type: "text", text: sliced.path }], structuredContent: { ...reported, ...located, ...feedFacts } };
+                        return { content: [{ type: "text", text: sliced.path }], structuredContent: { ...reported, ...located, ...feedFacts, manufacturing_report } };
                     }
                     case "print_3mf": {
                         if (!args?.three_mf_path) {

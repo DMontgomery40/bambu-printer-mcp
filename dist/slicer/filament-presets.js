@@ -124,7 +124,10 @@ function firstValue(value) {
     return Array.isArray(value) ? value[0] : value;
 }
 function num(value) {
-    const v = firstValue(value);
+    return numAt(value, 0);
+}
+function numAt(value, index) {
+    const v = Array.isArray(value) ? (index >= 0 && index < value.length ? value[index] : value[0]) : value;
     if (v === undefined || v === null || v === "" || v === "nil")
         return undefined;
     const cleaned = typeof v === "string" ? v.replace(/%$/, "").trim() : v;
@@ -725,7 +728,29 @@ export async function compileCustomFilamentProfile(spec, options) {
     const partial = `${filePath}.${crypto.randomUUID()}.partial`;
     await fs.promises.writeFile(partial, serialized, "utf8");
     await fs.promises.rename(partial, filePath);
-    return { filePath, baseLeafName, colour, opacity };
+    const variantIdx = requiredVariant && Array.isArray(baseFlat.filament_extruder_variant)
+        ? Math.max(0, baseFlat.filament_extruder_variant.indexOf(requiredVariant))
+        : 0;
+    const baseNozzleTemp = numAt(baseFlat.nozzle_temperature, variantIdx);
+    const baseMaxVolumetricSpeed = numAt(baseFlat.filament_max_volumetric_speed, variantIdx);
+    const effectiveCustomNozzleTemp = s.nozzleTemp !== undefined && s.nozzleTemp !== null
+        ? s.nozzleTemp
+        : numAt(overlay.nozzle_temperature, variantIdx);
+    const effectiveCustomMaxVolumetricSpeed = s.maxVolumetricSpeed !== undefined && s.maxVolumetricSpeed !== null
+        ? s.maxVolumetricSpeed
+        : numAt(overlay.filament_max_volumetric_speed, variantIdx);
+    const provenance = {
+        filamentIndex: options.filamentIndex ?? 0,
+        name: spec.name.trim(),
+        material: spec.material.trim(),
+        basePreset: baseLeafName,
+        ...(baseNozzleTemp !== undefined ? { baseNozzleTemp } : {}),
+        ...(effectiveCustomNozzleTemp !== undefined ? { customNozzleTemp: effectiveCustomNozzleTemp } : {}),
+        ...(baseMaxVolumetricSpeed !== undefined ? { baseMaxVolumetricSpeed } : {}),
+        ...(effectiveCustomMaxVolumetricSpeed !== undefined ? { customMaxVolumetricSpeed: effectiveCustomMaxVolumetricSpeed } : {}),
+        ...(s.nozzleTempMin !== undefined && s.nozzleTempMax !== undefined ? { customNozzleTempRange: [s.nozzleTempMin, s.nozzleTempMax] } : {}),
+    };
+    return { filePath, baseLeafName, colour, opacity, provenance };
 }
 export const FILAMENT_SLICER_SETTINGS_SCHEMA = {
     type: "object",

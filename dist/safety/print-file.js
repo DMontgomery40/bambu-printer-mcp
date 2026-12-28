@@ -3,6 +3,7 @@ import { filamentDiameter, is285Filament, studioVolume, supportedNozzle } from '
 import { readBoundedPrintFile, loadSafe3mfArchive } from './archive.js';
 import { projectFilaments } from "../ams-mapping.js";
 import { MACHINE_LIMITS, fileModelFitsPrinter, isDualNozzleModel, normalizeMaterial, normalizeModel, validateStartupPurgeTemperature, validateTemperature } from './limits.js';
+import { analyzeSlicedGcode } from '../slicer/manufacturing-check.js';
 const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const fail = (message) => { throw new Error(`Print safety: ${message}`); };
 function list(value) {
@@ -344,6 +345,7 @@ export async function inspectPrintFile(filePath, options) {
     let source;
     let project = {};
     let plate = {};
+    let sliceInfoXml;
     let plateInternalPath;
     if (/\.3mf$/i.test(filePath)) {
         const zip = await loadSafe3mfArchive(bytes);
@@ -352,6 +354,9 @@ export async function inspectPrintFile(filePath, options) {
         if (!entry)
             return fail(`selected plate ${plateIndex + 1} has no printable ${plateInternalPath}; slice that plate first`);
         source = await entry.async('string');
+        const sliceInfoEntry = zip.file("Metadata/slice_info.config");
+        if (sliceInfoEntry)
+            sliceInfoXml = await sliceInfoEntry.async('string').catch(() => undefined);
         for (const [name, assign] of [["Metadata/project_settings.config", (data) => project = data], [`Metadata/plate_${plateIndex + 1}.json`, (data) => plate = data]]) {
             const config = zip.file(name);
             if (!config)
@@ -1218,10 +1223,12 @@ export async function inspectPrintFile(filePath, options) {
                 fail('H3C filament diameter contradicts its hotend. Only the TPU285 hotend uses 2.85 mm filament');
         }
     }
+    const manufacturing_report = analyzeSlicedGcode(source, { plateIndex, artifactSha256: sha256, projectSettings: project, sliceInfoXml });
     return { model, nozzleDiameters, materials, usedFilamentPositions: [...used].sort((a, b) => a - b), plateInternalPath, sha256, maxNozzleTemperature, maxBedTemperature, maxChamberTemperature, bedType, selectsAms, nozzleTypes, nozzleFlows, filamentNozzleIndices,
         ...(filamentTypes ? { filamentTypes } : {}),
         ...(filamentNozzleGroups ? { filamentNozzleGroups } : {}),
         ...(filamentNozzles ? { filamentNozzles } : {}),
         ...(rackAutoFeed.size ? { rackAutoFeedPositions: [...rackAutoFeed] } : {}),
-        ...(Array.isArray(project.filament_type) ? { projectFilaments: projectFilaments(project) } : {}) };
+        ...(Array.isArray(project.filament_type) ? { projectFilaments: projectFilaments(project) } : {}),
+        manufacturing_report };
 }
