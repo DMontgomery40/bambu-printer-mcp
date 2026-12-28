@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { COUNTERPART_CONTRACT } from "../counterpart/schemas.js";
 import { MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
+import { type FilamentProvenanceHint } from "./manufacturing-check.js";
 import { studioFlow, type FilamentNozzle } from "../h3c-nozzles.js";
 import { profileJsonFiles } from "./profile-files.js";
 import { flattenByName } from "./profile-flatten.js";
@@ -192,7 +193,11 @@ function firstValue(value: unknown): unknown {
 }
 
 function num(value: unknown): number | undefined {
-  const v = firstValue(value);
+  return numAt(value, 0);
+}
+
+function numAt(value: unknown, index: number): number | undefined {
+  const v = Array.isArray(value) ? (index >= 0 && index < value.length ? value[index] : value[0]) : value;
   if (v === undefined || v === null || v === "" || v === "nil") return undefined;
   const cleaned = typeof v === "string" ? v.replace(/%$/, "").trim() : v;
   const n = Number(cleaned);
@@ -629,10 +634,11 @@ export async function compileCustomFilamentProfile(
     model?: string;
     nozzleDiameter?: string;
     nozzle?: FilamentNozzle;
+    filamentIndex?: number;
     tempDir: string;
     userFilamentDirs?: string[];
   }
-): Promise<{ filePath: string; baseLeafName: string; colour: string; opacity: FilamentOpacity }> {
+): Promise<{ filePath: string; baseLeafName: string; colour: string; opacity: FilamentOpacity; provenance: FilamentProvenanceHint }> {
   validateCustomFilamentSpec(spec, options.model);
 
   const systemFilamentDir = path.join(options.profilesRoot, "BBL", "filament");
@@ -847,7 +853,32 @@ export async function compileCustomFilamentProfile(
   const partial = `${filePath}.${crypto.randomUUID()}.partial`;
   await fs.promises.writeFile(partial, serialized, "utf8");
   await fs.promises.rename(partial, filePath);
-  return { filePath, baseLeafName, colour, opacity };
+  const variantIdx =
+    requiredVariant && Array.isArray(baseFlat.filament_extruder_variant)
+      ? Math.max(0, baseFlat.filament_extruder_variant.indexOf(requiredVariant))
+      : 0;
+  const baseNozzleTemp = numAt(baseFlat.nozzle_temperature, variantIdx);
+  const baseMaxVolumetricSpeed = numAt(baseFlat.filament_max_volumetric_speed, variantIdx);
+  const effectiveCustomNozzleTemp =
+    s.nozzleTemp !== undefined && s.nozzleTemp !== null
+      ? s.nozzleTemp
+      : numAt(overlay.nozzle_temperature, variantIdx);
+  const effectiveCustomMaxVolumetricSpeed =
+    s.maxVolumetricSpeed !== undefined && s.maxVolumetricSpeed !== null
+      ? s.maxVolumetricSpeed
+      : numAt(overlay.filament_max_volumetric_speed, variantIdx);
+  const provenance: FilamentProvenanceHint = {
+    filamentIndex: options.filamentIndex ?? 0,
+    name: spec.name.trim(),
+    material: spec.material.trim(),
+    basePreset: baseLeafName,
+    ...(baseNozzleTemp !== undefined ? { baseNozzleTemp } : {}),
+    ...(effectiveCustomNozzleTemp !== undefined ? { customNozzleTemp: effectiveCustomNozzleTemp } : {}),
+    ...(baseMaxVolumetricSpeed !== undefined ? { baseMaxVolumetricSpeed } : {}),
+    ...(effectiveCustomMaxVolumetricSpeed !== undefined ? { customMaxVolumetricSpeed: effectiveCustomMaxVolumetricSpeed } : {}),
+    ...(s.nozzleTempMin !== undefined && s.nozzleTempMax !== undefined ? { customNozzleTempRange: [s.nozzleTempMin, s.nozzleTempMax] as [number, number] } : {}),
+  };
+  return { filePath, baseLeafName, colour, opacity, provenance };
 }
 
 export const FILAMENT_SLICER_SETTINGS_SCHEMA = {

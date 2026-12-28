@@ -3,6 +3,7 @@ import { filamentDiameter, is285Filament, studioVolume, supportedNozzle, type Fi
 import { readBoundedPrintFile, loadSafe3mfArchive } from './archive.js';
 import { projectFilaments, type ProjectFilament } from "../ams-mapping.js";
 import { MACHINE_LIMITS, fileModelFitsPrinter, isDualNozzleModel, normalizeMaterial, normalizeModel, validateStartupPurgeTemperature, validateTemperature } from './limits.js';
+import { analyzeSlicedGcode, type ManufacturingReport } from '../slicer/manufacturing-check.js';
 
 export interface PrintFileInspection {
   model: string;
@@ -30,6 +31,8 @@ export interface PrintFileInspection {
   rackAutoFeedPositions?: number[];
   /** Every project filament as project_settings.config declares it, for PrintParams.ams_mapping_info. */
   projectFilaments?: ProjectFilament[];
+  /** Exact-artifact post-slice toolpath verification report for the selected plate. */
+  manufacturing_report?: ManufacturingReport;
 }
 type Metadata = Record<string, unknown>;
 const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
@@ -315,12 +318,14 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
   if(!Number.isInteger(plateIndex)||plateIndex<0) return fail('selected plate index must be a nonnegative integer');
   if(/\.md5$/i.test(filePath)) return fail('a checksum file is not a printable artifact');
   const bytes=await readBoundedPrintFile(filePath);const sha256=createHash('sha256').update(bytes).digest('hex');
-  let source:string;let project:Metadata={};let plate:Metadata={};let plateInternalPath:string|undefined;
+  let source:string;let project:Metadata={};let plate:Metadata={};let sliceInfoXml:string|undefined;let plateInternalPath:string|undefined;
   if(/\.3mf$/i.test(filePath)) {
     const zip=await loadSafe3mfArchive(bytes);plateInternalPath=`Metadata/plate_${plateIndex+1}.gcode`;
     const entry=zip.file(plateInternalPath);
     if(!entry) return fail(`selected plate ${plateIndex+1} has no printable ${plateInternalPath}; slice that plate first`);
     source=await entry.async('string');
+    const sliceInfoEntry=zip.file("Metadata/slice_info.config");
+    if(sliceInfoEntry) sliceInfoXml=await sliceInfoEntry.async('string').catch(()=>undefined);
     for(const [name,assign] of [["Metadata/project_settings.config",(data:Metadata)=>project=data],[`Metadata/plate_${plateIndex+1}.json`,(data:Metadata)=>plate=data]] as const) {
       const config=zip.file(name);if(!config) continue;
       try {const data=JSON.parse(await config.async('string'));if(!data || Array.isArray(data) || typeof data!=='object') throw new Error('expected object');assign(data);}
@@ -952,10 +957,12 @@ export async function inspectPrintFile(filePath: string, options: {model:string;
         fail('H3C filament diameter contradicts its hotend. Only the TPU285 hotend uses 2.85 mm filament');
     }
   }
+  const manufacturing_report = analyzeSlicedGcode(source, { plateIndex, artifactSha256: sha256, projectSettings: project, sliceInfoXml });
   return {model,nozzleDiameters,materials,usedFilamentPositions:[...used].sort((a,b)=>a-b),plateInternalPath,sha256,maxNozzleTemperature,maxBedTemperature,maxChamberTemperature,bedType,selectsAms,nozzleTypes,nozzleFlows,filamentNozzleIndices,
     ...(filamentTypes ? {filamentTypes} : {}),
     ...(filamentNozzleGroups?{filamentNozzleGroups}:{}),
     ...(filamentNozzles?{filamentNozzles}:{}),
     ...(rackAutoFeed.size?{rackAutoFeedPositions:[...rackAutoFeed]}:{}),
-    ...(Array.isArray(project.filament_type)?{projectFilaments:projectFilaments(project)}:{})};
+    ...(Array.isArray(project.filament_type)?{projectFilaments:projectFilaments(project)}:{}),
+    manufacturing_report};
 }

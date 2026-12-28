@@ -1,5 +1,6 @@
 import { type FilamentNozzle } from '../h3c-nozzles.js';
 import { type ProjectFilament } from "../ams-mapping.js";
+import { type ManufacturingReport } from '../slicer/manufacturing-check.js';
 export interface PrintFileInspection {
     model: string;
     nozzleDiameters: number[];
@@ -26,6 +27,8 @@ export interface PrintFileInspection {
     rackAutoFeedPositions?: number[];
     /** Every project filament as project_settings.config declares it, for PrintParams.ams_mapping_info. */
     projectFilaments?: ProjectFilament[];
+    /** Exact-artifact post-slice toolpath verification report for the selected plate. */
+    manufacturing_report?: ManufacturingReport;
 }
 /** Inspect the exact selected plate. This does not simulate firmware or arbitrary motion:
  * only declared object bounds are checked, never purge/homing/wipe travel coordinates.

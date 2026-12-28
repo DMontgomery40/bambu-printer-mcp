@@ -93,14 +93,6 @@ interface IndexedProfile {
 type NameIndex = Map<string, IndexedProfile> & {
     malformed?: string[];
 };
-/**
- * Resolve the full inheritance chain for `leafName` and return a single
- * deep-merged object. Child wins on key collision.
- *
- * Throws on:
- *   - Unknown name (broken `inherits` reference).
- *   - Cycles (A -> B -> A).
- */
 export declare function flattenByName(leafName: string, index: NameIndex, visiting?: Set<string>, memo?: Map<string, Record<string, unknown>>): Record<string, unknown>;
 /** Resolve bundled machine defaults before choosing process and filament leaves. */
 export declare function resolveBblMachineProfile(profilesRoot: string, machineLeaf: string): Promise<Record<string, unknown>>;

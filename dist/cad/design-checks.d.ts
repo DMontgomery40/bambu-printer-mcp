@@ -50,6 +50,10 @@ type Files = {
     three_mf?: string;
     problems?: string[];
     not_checked?: string[];
+    manufacturability?: {
+        checked?: boolean;
+        issues?: string[];
+    };
 };
 /** Compact findings come from the inspector. The build script's stdout is never evidence. */
 export declare function designChecks(p: Purpose | undefined, files: Files, signal?: AbortSignal): Promise<{}>;

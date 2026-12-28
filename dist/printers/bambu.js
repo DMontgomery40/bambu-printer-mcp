@@ -1256,6 +1256,9 @@ export class BambuImplementation {
         const inspection = await inspectPrintFile(options.filePath, {
             model, nozzleDiameters: options.nozzleDiameters, plateIndex: options.plateIndex ?? 0, bedType: options.bedType,
         });
+        if (inspection.manufacturing_report?.verdict === "refused") {
+            throw new Error(inspection.manufacturing_report.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
+        }
         const { archive: snapshotArchive } = await inspectSafe3mfFile(options.filePath);
         const resumeFile = await checkedFile(inspection, options.filePath, snapshotArchive);
         // The options Bambu Studio's Send dialog would send; explicit ones win.
@@ -2430,6 +2433,9 @@ export class BambuImplementation {
         if (!model)
             throw new Error("A supported bambuModel is required before printing.");
         const inspection = await inspectPrintFile(filePath, { model });
+        if (inspection.manufacturing_report?.verdict === "refused") {
+            throw new Error(inspection.manufacturing_report.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
+        }
         if (inspection.selectsAms)
             throw new Error("Raw G-code with AMS selection requires a .3mf project export with verified physical slot mappings.");
         const resumeFile = await checkedFile(inspection, filePath);

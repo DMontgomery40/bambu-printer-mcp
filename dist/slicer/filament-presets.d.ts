@@ -1,4 +1,5 @@
 import { COUNTERPART_CONTRACT } from "../counterpart/schemas.js";
+import { type FilamentProvenanceHint } from "./manufacturing-check.js";
 import { type FilamentNozzle } from "../h3c-nozzles.js";
 export type FilamentOpacity = "opaque" | "translucent" | "clear";
 /**
@@ -121,6 +122,7 @@ export declare function compileCustomFilamentProfile(spec: CustomFilamentSpec, o
     model?: string;
     nozzleDiameter?: string;
     nozzle?: FilamentNozzle;
+    filamentIndex?: number;
     tempDir: string;
     userFilamentDirs?: string[];
 }): Promise<{
@@ -128,6 +130,7 @@ export declare function compileCustomFilamentProfile(spec: CustomFilamentSpec, o
     baseLeafName: string;
     colour: string;
     opacity: FilamentOpacity;
+    provenance: FilamentProvenanceHint;
 }>;
 export declare const FILAMENT_SLICER_SETTINGS_SCHEMA: {
     readonly type: "object";
