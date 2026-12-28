@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## [1.1.142] – 2026-12-28
 
 - Accept Bambu Studio 02.09.02.65's prime tower interface wait on the H3C, `M109 I<filament> S<target> N0`, which it writes where neighbouring prime tower layers differ in material (PETG with TPU, for example). File inspection refused every such plate with `unsupported M109 temperature parameter I`. Only that exact form passes, only for the filament that is printing, and its target keeps the material and hardware ceilings.
 - Accept an H3C's canceled-job report while the printer still shows "The task was canceled." (`gcode_state: FAILED`, `print_error` and `fail_reason` both `0300400C`, a named job), as on the P2S. Until the notice was dismissed on the printer, the next print was refused with `Printer state FAILED is not safely idle`. Other errors, active HMS entries and reports without a job name stay blocked, and no error-reset command is sent.
+- Verified against two complete Bambu Studio 02.09.02.65 slices of a PETG + TPU plate and a live H3C still showing the canceled-job notice, plus full `npm test`.
 
 ## [1.1.141] – 2026-12-28
 
