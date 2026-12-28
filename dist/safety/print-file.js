@@ -566,7 +566,6 @@ export async function inspectPrintFile(filePath, options) {
     let nozzleTarget = 0;
     let selectsAms = false;
     let pending;
-    let previous;
     let maxNozzleTemperature = 0, maxBedTemperature = 0, maxChamberTemperature = 0, commandCount = 0;
     let depositionStarted = false, commonFlushUsed = false, startupM62010Used = false;
     let startupM62010Pair;
@@ -891,13 +890,11 @@ export async function inspectPrintFile(filePath, options) {
                 if (model === 'h3c')
                     rackSelected.add(position);
                 if (NON_FILAMENT_TOOLS.has(position)) {
-                    previous = active;
                     active = undefined;
                 }
                 else {
                     validateTemperature('nozzle', nozzleTarget, model, [materials[requirePosition(position)]]);
                     selectsAms = true;
-                    previous = active;
                     active = position;
                 }
                 continue;
@@ -1030,7 +1027,6 @@ export async function inspectPrintFile(filePath, options) {
                     const position = args.get('S');
                     if ([254, 255, 65279, 65535].includes(position)) {
                         if (code === 'M621') {
-                            previous = active;
                             active = undefined;
                         }
                         pending = undefined;
@@ -1042,7 +1038,6 @@ export async function inspectPrintFile(filePath, options) {
                             pending = position;
                         else {
                             validateTemperature('nozzle', nozzleTarget, model, [materials[position]]);
-                            previous = active;
                             active = position;
                             pending = undefined;
                         }
