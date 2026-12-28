@@ -113,6 +113,8 @@ test('H3C recognizes the observed named cancellation and binds it through dispat
     subtask_name: 'previous', gcode_file: 'previous.3mf', task_id: '1',
   });
   assert.equal(validatePrinterState(status, job).model, 'h3c');
+  // The same report while the printer still shows "The task was canceled."
+  assert.equal(validatePrinterState({...status, raw: {...status.raw, print_error: 50348044}}, job).model, 'h3c');
   const printer = new BambuImplementation();
   const preflight = await printer.confirmPrintPreflight(status.serial, status, job);
   printer.assertPrintPreflight(status, preflight);
@@ -125,7 +127,8 @@ test('H3C recognizes the observed named cancellation and binds it through dispat
   tray.tray_color = '3F231CFF';
   printer.assertPrintPreflight(status, preflight);
   for (const change of [
-    {fail_reason: undefined}, {fail_reason: 0}, {fail_reason: 50348045}, {print_error: 50348044},
+    {fail_reason: undefined}, {fail_reason: 0}, {fail_reason: 50348045}, {print_error: 50348045},
+    {print_error: 50348044, fail_reason: 0}, {print_error: 50348044, hms: [{}]}, {print_error: 50348044, subtask_name: '', gcode_file: ''},
     {print_error: null}, {subtask_name: '', gcode_file: ''}, {hms: [{}]}, {queue_total: 1},
     {mc_print_error_code: '1'}, {gcode_state: 'RUNNING'},
   ]) {

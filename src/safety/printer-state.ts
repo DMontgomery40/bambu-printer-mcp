@@ -171,7 +171,8 @@ export const TASK_CANCELLED = 0x0300400c;
 /** Models observed retaining FAILED with fail_reason 0300400C ("The task was canceled.")
  * after a user-canceled job, mapped to the print_error values observed for that state:
  * - X2D, H2C (FAILED, print_error 0, fail_reason "50348044", named job)
- * - H3C (01.01.03.00, 32X: FAILED, local, print_error 0, fail_reason "50348044", named job)
+ * - H3C (01.01.03.00, 32X: FAILED, local, print_error 0, fail_reason "50348044", named job;
+ *   print_error 50348044 / 0x0300400C with the same fail_reason while the notice is still shown)
  * - H2D (firmware 01.03.00.00, #200: FAILED, print_error 0, fail_reason 50348044, named job)
  * - P2S (#210: FAILED, print_error 50348044 / 0x0300400C, fail_reason "50348044", named job;
  *   also accepts print_error 0 when fail_reason is still 0300400C)
@@ -180,7 +181,7 @@ const CANCELLED_JOB_PRINT_ERRORS: Readonly<Record<string, readonly number[]>> = 
   x2d: [0],
   h2c: [0],
   h2d: [0],
-  h3c: [0],
+  h3c: [0, TASK_CANCELLED],
   p2s: [0, TASK_CANCELLED],
 };
 export const CANCELLED_JOB_MODELS: ReadonlySet<string> = new Set(Object.keys(CANCELLED_JOB_PRINT_ERRORS));

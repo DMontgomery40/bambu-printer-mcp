@@ -174,6 +174,19 @@ test('H3C setup, probing and hotend changes retain independent heater and filame
   ]) await assert.rejects(inspect(job.replace(from,to)),/temperature|target|parameter|position|unsupported|contradict|nozzle|limit/i,to);
 });
 
+// Studio 02.09.02.65 WipeTower.cpp format_line_M109, written where two neighbouring prime tower layers differ in material.
+test('H3C accepts the prime tower interface wait only for the filament that is printing',async()=>{
+  const enter=' ;Wipe tower interface layer enter\n', wait='M109 I1 S240 N0'+enter;
+  assert.equal((await inspect(job+wait+'M104 I1 S220 N0 C ;Wipe tower interface layer leave restore\n')).maxNozzleTemperature,240);
+  assert.equal((await inspect(job+wait.replace('S240','S255'))).maxNozzleTemperature,255);
+  for(const change of ['M109 I0 S240 N0','M109 I2 S240 N0','M109 I1 S261 N0','M109 I1 S400 N0','M109 I1 N0','M109 I1 S240',
+    'M109 I1 S240 N1','M109 I1 S240 N-0','M109 I1 S240 N0.0','M109 I1 S240 N0 W','M109 I1 S240 N0 C','M109 I1 S240 N0 T0',
+    'M109 I1 R240 N0','M109 I1 S240 R240 N0','M109 I S240 N0'])
+    await assert.rejects(inspect(job+change+enter),/unsupported|position|temperature|limit|parameter/i,change);
+  await assert.rejects(inspect(header+'M109 I1 S240 N0'+enter),/unsupported/i,'no filament is selected yet');
+  await assert.rejects(inspect(header.replace('H3C','P1S')+wait,undefined,'p1s'),/unsupported|parameter/i);
+});
+
 test('H3C startup forms cannot be replayed after deposition, outside the block or on another printer',async()=>{
   for(const prefix of ['; EXECUTABLE_BLOCK_START\n','; LAYER_CHANGE\n','G1 X2 Y3 E1\n'])
     await assert.rejects(inspect(header+prefix+startup),/unsupported|multiple/i);
