@@ -21,7 +21,7 @@ const NATIVE = ["sharp"];
 /** Patches bambu-node in the checkout, before it is bundled. The server never loads it. */
 const BUILD_ONLY = ["patch-package"];
 /** CadEngine.fingerprint() reads these bytes. Shipping them unchanged keeps existing CAD setups valid. */
-const FINGERPRINTED = ["dist/cad-engine.js", ...["process", "storage", "serial", "refusal", "contracts"].map(name => `dist/cad/${name}.js`)];
+const FINGERPRINTED = ["dist/cad-engine.js", ...["process", "storage", "serial", "refusal", "contracts", "trim"].map(name => `dist/cad/${name}.js`)];
 const COPIED = ["src", "patches", "README.md", "CONTRIBUTORS.md", "LICENSE", "scripts/build-bambu-native.sh",
   "dist/safety/hms-messages.json.gz", ...FINGERPRINTED];
 const NATIVE_SOURCES = ["native/bambu-native-print.cpp", "native/bambu-native-mac.cpp"];

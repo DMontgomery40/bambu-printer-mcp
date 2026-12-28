@@ -93,7 +93,7 @@ MCP_HTTP_STATEFUL=true
 MCP_HTTP_JSON_RESPONSE=true
 MCP_HTTP_ALLOWED_ORIGINS=http://localhost
 
-# --- Optional standard Blender MCP server ---
+# --- Bridge to a Blender MCP server you already run (this server never needs Blender) ---
 BLENDER_MCP_COMMAND=uvx          # Executable or full path; no shell command string
 BLENDER_MCP_ARGS='["blender-mcp"]'
 BLENDER_MCP_TIMEOUT_MS=120000

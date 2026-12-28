@@ -160,7 +160,7 @@ const BAMBU_WRITE_TOOLS = new Set([
 ]);
 /** Tools that declare an outputSchema: they always return structuredContent, and errors carry none. */
 const OUTPUT_SCHEMA_TOOLS = new Set([
-    "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_examples",
+    "cad_status", "cad_setup", "cad_run", "cad_check_fit", "cad_view", "cad_examples",
     "counterpart_printer_info", "counterpart_self_check", "counterpart_diagnostics", "counterpart_print_progress", "counterpart_make_3mf", "counterpart_part_meshes",
     "counterpart_discover_printers", "counterpart_setup_fields", "counterpart_propose_filaments", "counterpart_filament_presets", "counterpart_design_context",
     "fusion_mcp_status", "fusion_mcp_new_design", "fusion_mcp_export",
@@ -5757,7 +5757,8 @@ class BambuPrinterMCPServer {
                         break;
                     case "cad_setup":
                     case "cad_run":
-                    case "cad_check_fit": {
+                    case "cad_check_fit":
+                    case "cad_view": {
                         const started = Date.now();
                         let sequence = 0;
                         const heartbeat = progressToken === undefined ? undefined : setInterval(() => {
@@ -5768,11 +5769,17 @@ class BambuPrinterMCPServer {
                         try {
                             result = name === "cad_setup" ? await this.cad.setup(args ?? {}, extra.signal)
                                 : name === "cad_run" ? await this.cad.run(args ?? {}, extra.signal)
-                                    : await this.cad.checkFit(args ?? {}, extra.signal);
+                                    : name === "cad_view" ? await this.cad.view(args ?? {}, extra.signal)
+                                        : await this.cad.checkFit(args ?? {}, extra.signal);
                         }
                         finally {
                             if (heartbeat)
                                 clearInterval(heartbeat);
+                        }
+                        if (name === "cad_view") {
+                            await progressNotifications;
+                            const { receipt, jpeg } = result;
+                            return { content: [{ type: "text", text: JSON.stringify(receipt, null, 2) }, { type: "image", data: jpeg, mimeType: "image/jpeg" }], structuredContent: receipt };
                         }
                         break;
                     }

@@ -1,10 +1,15 @@
 import { type CadStorage } from "./cad/storage.js";
 import { type CadSystem } from "./cad/process.js";
+import { type Fetch } from "./cad/uv.js";
 export type CadArguments = Record<string, unknown>;
 export interface CadOptions {
     dataDir?: string;
     outputRoots: string[];
     system?: CadSystem;
+    /** Downloads uv when the computer has none (tests replace it). */
+    fetch?: Fetch;
+    /** Free bytes on the engine's disk (tests replace it). */
+    freeBytes?: (folder: string) => Promise<number>;
 }
 export interface CadStatus {
     configured: boolean;
@@ -14,6 +19,8 @@ export interface CadStatus {
     platform: string;
     storage: CadStorage;
     error?: string;
+    /** The person took the engine out: nothing installs it again until cad_setup with install: true. */
+    removed?: true;
     /** Set when this call re-verified the installed runtime without changing its packages. */
     reverified?: string;
 }
@@ -43,6 +50,19 @@ export declare class CadEngine {
     private exclusive;
     private confined;
     setup(args: CadArguments, signal?: AbortSignal): Promise<Record<string, unknown>>;
+    /** Installs the pinned packages and proves them. The caller holds the engine. */
+    private install;
+    /** Linux may lack bubblewrap, or block it: say so before downloading an engine that could not run. */
+    private requireConfinement;
+    /** uv for a computer without it: the pinned release, beside the package cache and removed with it. */
+    private fetchUv;
+    /** Takes the engine out: its Python, packages and downloads go, saved designs stay. The caller holds the engine. */
+    private remove;
+    /**
+     * The engine is in by default: the first cad_run on a computer without it installs it, once, however many calls
+     * wait for it. Returns why it isn't ready otherwise (taken out, unsupported, or a failed re-check).
+     */
+    private prepare;
     /**
      * The proof setup ends with: the runtime's imports, then the confined build, STL and STEP round trip, then the ready
      * marker with the engine fingerprint and the runtime identity it proved. Shared by cad_setup and the automatic
@@ -73,4 +93,13 @@ export declare class CadEngine {
      */
     private project3mf;
     checkFit(args: CadArguments, signal?: AbortSignal): Promise<Record<string, unknown>>;
+    /**
+     * The engine's viewer: pictures of any model file for an agent to look at. Whole or up close, from any side, cut
+     * open, or against another model with the distance between them. Returns one JPEG sheet and what was measured.
+     */
+    view(args: CadArguments, signal?: AbortSignal): Promise<{
+        receipt: Record<string, unknown>;
+        jpeg: string;
+    }>;
+    private viewable;
 }
