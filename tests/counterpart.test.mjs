@@ -130,10 +130,12 @@ test("HMS text follows the printer's own table, falls back to the shared text, a
   const entry = { attr: parseInt(hex.slice(0, 8), 16), code: parseInt(hex.slice(8), 16) };
   assert.equal(progress({ gcode_state: "IDLE", hms: [entry] }, { serial: `${prefix}TEST` }).problems[0].message, texts[prefix]);
   assert.equal(progress({ gcode_state: "IDLE", hms: [entry] }, { serial: "01PTEST" }).problems[0].message, texts["*"], "a P1S has no bundled table");
-  // X2D lists 0500-0600-0002-0070 without text; Bambu never shows it as a fault.
+  // X2D and P2S list 0500-0600-0002-0070 (and P2S lists 0500-0200-0003-000A) without text; Bambu never shows them as faults.
   const hidden = progress({ gcode_state: "IDLE", hms: [{ attr: 0x05000600, code: 0x00020070 }] }, { serial: "20PTEST", model: "x2d" }).problems[0];
   assert.equal(hidden.code, "0500_0600_0002_0070");
   assert.equal(hidden.severity, "info");
+  const p2sHidden = progress({ gcode_state: "IDLE", hms: [{ attr: 0x05000600, code: 0x00020070 }, { attr: 0x05000200, code: 0x0003000a }] }, { serial: "22ETEST", model: "p2s" }).problems;
+  assert.deepEqual(p2sHidden.map((p) => [p.code, p.severity]), [["0500_0600_0002_0070", "info"], ["0500_0200_0003_000A", "info"]]);
   // Unknown codes and malformed entries are still reported.
   const unknown = progress({ gcode_state: "IDLE", hms: [{ attr: 0x7f7f7f7f, code: 0x00027f7f }, { attr: "x" }] }).problems;
   assert.equal(unknown[0].code, "7F7F_7F7F_0002_7F7F");
@@ -825,14 +827,20 @@ test("V2 reports take the active extruder's packed temperature and loaded filame
   assert.deepEqual(progress({ gcode_state: "RUNNING", nozzle_temper: 205, nozzle_target_temper: 210, ams: { ...ams, tray_now: "1" } }).temps.nozzle, { actual: 205, target: 210 });
 });
 
-test("H3C describes a detached tool from the selected Studio installation even before its first GUI launch", (t) => {
+test("H3C describes a detached tool from bundled tables and falls back to the selected Studio installation for unbundled codes", (t) => {
+  // Bundled 32X table describes a real detached tool even without Bambu Studio installed.
+  const bundledStatus = freshH3c();
+  bundledStatus.raw.hms = [{attr: 0x1a000700, code: 0x0002005b}];
+  assert.match(progress(bundledStatus.raw, {model:"h3c", serial:bundledStatus.serial}).problems[0].message, /PrintTool 7 fell off the Rack/);
+
+  // Unbundled H3C codes still fall back to the selected Studio installation's resources before its first GUI launch.
   const dir = trackedMkdtempSync(path.join(os.tmpdir(), "studio-h3c-hms-"));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   const resources = path.join(dir, "BambuStudio.app", "Contents", "Resources");
   const hms = path.join(resources, "hms");
   fs.mkdirSync(hms, {recursive: true});
   fs.mkdirSync(path.join(resources, "profiles", "BBL", "machine"), {recursive: true});
-  const table = text => JSON.stringify({data: {device_hms: {en: [{ecode: "1A0007000002005B", intro: text}]}}});
+  const table = text => JSON.stringify({data: {device_hms: {en: [{ecode: "1A0007000002FF5B", intro: text}]}}});
   fs.writeFileSync(path.join(hms, "hms_en_32X.json"), table("Fixture: put tool 7 back in its dock."));
   fs.writeFileSync(path.join(hms, "hms_en_31B.json"), table("Other model."));
   for (const [key,value] of Object.entries({
@@ -844,16 +852,16 @@ test("H3C describes a detached tool from the selected Studio installation even b
     process.env[key] = value;
   }
   const status = freshH3c();
-  status.raw.hms = [{attr: 0x1a000700, code: 0x0002005b}];
+  status.raw.hms = [{attr: 0x1a000700, code: 0x0002ff5b}];
   const problem = () => progress(status.raw, {model:"h3c", serial:status.serial}).problems[0];
   assert.equal(problem().severity, "error");
   assert.match(problem().message, /put tool 7/);
   const verify = () => validatePrinterState(status, {model:"h3c", nozzleDiameters:[], verifyMaterials:false});
-  assert.throws(verify, /1A00-0700-0002-005B.*put tool 7/);
+  assert.throws(verify, /1A00-0700-0002-FF5B.*put tool 7/);
   // Empty or absent text is never permission to print, or to borrow another model's message.
   fs.writeFileSync(path.join(hms, "hms_en_32X.json"), table(""));
   assert.doesNotMatch(problem().message, /put tool 7|Other model/);
-  assert.throws(verify, /1A00-0700-0002-005B/);
+  assert.throws(verify, /1A00-0700-0002-FF5B/);
 });
 
 test("an HMS or print_error code missing from the bundled tables uses the user's own Bambu Studio download, by serial prefix", (t) => {
@@ -883,16 +891,16 @@ test("an HMS or print_error code missing from the bundled tables uses the user's
   // Bambu Studio 2.9+ stores server-pushed tables under hms/cloud/ and bundled copies under hms/local/.
   fs.mkdirSync(path.join(directory, "hms", "cloud"), { recursive: true });
   fs.mkdirSync(path.join(directory, "hms", "local"), { recursive: true });
-  fs.writeFileSync(path.join(directory, "hms", "hms_en_22E.json"), table([{ ecode: "050002000003000E", intro: "Legacy P2S text" }], []));
-  fs.writeFileSync(path.join(directory, "hms", "local", "hms_en_22E.json"), table([{ ecode: "050002000003000D", intro: "Local P2S wifi error" }, { ecode: "050002000003000E", intro: "Local 2.9 P2S text" }], []));
-  fs.writeFileSync(path.join(directory, "hms", "cloud", "hms_en_22E.json"), table([{ ecode: "050002000003000D", intro: "Cloud P2S wifi error" }], []));
+  fs.writeFileSync(path.join(directory, "hms", "hms_en_22E.json"), table([{ ecode: "0500FFFF0003FF0E", intro: "Legacy P2S text" }], []));
+  fs.writeFileSync(path.join(directory, "hms", "local", "hms_en_22E.json"), table([{ ecode: "0500FFFF0003FF0D", intro: "Local P2S wifi error" }, { ecode: "0500FFFF0003FF0E", intro: "Local 2.9 P2S text" }], []));
+  fs.writeFileSync(path.join(directory, "hms", "cloud", "hms_en_22E.json"), table([{ ecode: "0500FFFF0003FF0D", intro: "Cloud P2S wifi error" }], []));
   const p2sCloud = Object.fromEntries(progress({
     gcode_state: "IDLE",
     print_error: 0,
-    hms: [{ attr: 0x05000200, code: 0x0003000d }, { attr: 0x05000200, code: 0x0003000e }],
+    hms: [{ attr: 0x0500ffff, code: 0x0003ff0d }, { attr: 0x0500ffff, code: 0x0003ff0e }],
   }, { serial: "22ETEST", model: "p2s" }).problems.map((problem) => [problem.code, problem.message]));
-  assert.equal(p2sCloud["0500_0200_0003_000D"], "Cloud P2S wifi error");
-  assert.equal(p2sCloud["0500_0200_0003_000E"], "Local 2.9 P2S text");
+  assert.equal(p2sCloud["0500_FFFF_0003_FF0D"], "Cloud P2S wifi error");
+  assert.equal(p2sCloud["0500_FFFF_0003_FF0E"], "Local 2.9 P2S text");
 
   process.env.BAMBU_STUDIO_CONFIG = "";
   assert.match(progress(raw).problems.find((problem) => problem.code === "0300_0D00_0002_0001").message, /has no description/);
