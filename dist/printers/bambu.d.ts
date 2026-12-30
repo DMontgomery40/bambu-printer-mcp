@@ -135,6 +135,10 @@ export declare function defaultResumeStateDir(env?: NodeJS.ProcessEnv): string;
  * print: BAMBU_HMS_CLEAR_STATE_DIR, else bambu-printer-mcp/hms-clear in config home.
  */
 export declare function defaultHmsClearStateDir(env?: NodeJS.ProcessEnv): string;
+export type ClearedSnapshot = {
+    codes: string[];
+    tokens: string[];
+};
 /**
  * Compact summary fields for `get_printer_status({ compact: true })`:
  * HMS (including hidden notices), print_error, and loaded/active trays
@@ -153,7 +157,7 @@ export type PrintPreflight = {
     serial: string;
     model: string;
     notices: string[];
-    clearedCodes?: string[];
+    clearedTokens?: string[];
     rack?: {
         job: PrinterStateRequirements;
         spools: ReturnType<typeof rackSpools>;
@@ -206,7 +210,7 @@ export declare class BambuImplementation {
      */
     /** At the existing send-authorization boundary: record evidence even if the reply/helper is lost. */
     recordFlightDispatch(host: string, serial: string, remotePath: string, requirements: PrinterStateRequirements, file: CheckedFile): void;
-    recordCheckedJob(host: string, serial: string, remotePath: string, requirements: PrinterStateRequirements, file: CheckedFile, uploadedHere?: boolean, acknowledgedCleared?: string[]): void;
+    recordCheckedJob(host: string, serial: string, remotePath: string, requirements: PrinterStateRequirements, file: CheckedFile, uploadedHere?: boolean, acknowledgedClearedTokens?: string[]): void;
     /** Feed one merged report to the resume record (internal; the client store calls it for every report). */
     observeReport(host: string, serial: string, raw: Record<string, any> | undefined): void;
     private validateLoadedGcodeState;

@@ -24,7 +24,7 @@ import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot, type AmsSlotRequest, type ReportedFilament } from "../ams-slot.js";
 import { beginSpoolDeclaration, observeSpoolReport, stampSpoolReport, type SpoolDeclaration } from "../counterpart/manual-spool.js";
 import fs from "node:fs/promises";
-import { createReadStream, readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
+import { createReadStream, readFileSync, readdirSync, rmdirSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { inspectSafe3mfFile, type Safe3mfInspector } from "../safety/archive.js";
@@ -935,50 +935,63 @@ export function defaultHmsClearStateDir(env: NodeJS.ProcessEnv = process.env): s
 
 const UNREADABLE_HMS_CLEAR_SENTINEL = "unknown:unreadable_hms_clear_record";
 
+type ClearedOccurrence = { id: string; codes: string[] };
+export type ClearedSnapshot = { codes: string[]; tokens: string[] };
+
 /**
  * Pending hardware-error clears keyed by printer serial.
  *
- * When backed by a directory, each pending code is stored in its own atomic
- * file under `<dir>/<sha256(serial)>/<sha256(code)>.json`. This avoids
- * cross-process read-merge-write races, lets a print dispatch clear only the
- * codes acknowledged in preflight, and fails closed if the directory or any
- * record is corrupt or unreadable (or if saving fails, by keeping unsaved
- * codes in memory).
+ * When backed by a directory, each clear occurrence gets its own unique ID and
+ * atomic file `<dir>/<sha256(serial)>/<id>.json`. Preflight captures the exact
+ * occurrence tokens it presented to the person, rechecks that no newer
+ * occurrence appeared before dispatch, and acknowledges only those exact files
+ * (followed by a kernel-atomic non-recursive rmdir). Unreadable/corrupt files
+ * and unwritable directories fail closed.
  */
 class ClearedErrorRecords {
-  private readonly entries = new Map<string, Set<string>>();
-  private readonly unsaved = new Map<string, Set<string>>();
+  private readonly entries = new Map<string, ClearedOccurrence[]>();
+  private readonly unsaved = new Map<string, ClearedOccurrence[]>();
   constructor(private readonly dir?: string) {}
 
-  get(serial: string): string[] | undefined {
+  snapshot(serial: string): ClearedSnapshot | undefined {
     if (!this.dir) {
-      const existing = this.entries.get(serial);
-      return existing && existing.size ? [...existing] : undefined;
+      const list = this.entries.get(serial);
+      if (!list?.length) return undefined;
+      const codes = [...new Set(list.flatMap(item => item.codes))];
+      return codes.length ? { codes, tokens: list.map(item => `mem:${item.id}`) } : undefined;
     }
-    const merged = new Set<string>();
-    const fromDisk = this.readDir(serial);
-    for (const code of fromDisk) merged.add(code);
+    const codes = new Set<string>();
+    const tokens: string[] = [];
+    for (const item of this.readDir(serial)) {
+      for (const code of item.codes) codes.add(code);
+      tokens.push(item.token);
+    }
     const localUnsaved = this.unsaved.get(serial);
     if (localUnsaved) {
-      for (const code of localUnsaved) merged.add(code);
+      for (const item of localUnsaved) {
+        for (const code of item.codes) codes.add(code);
+        tokens.push(`mem:${item.id}`);
+      }
     }
-    if (!merged.size) {
-      this.entries.delete(serial);
-      return undefined;
-    }
-    this.entries.set(serial, merged);
-    return [...merged];
+    if (!codes.size) return undefined;
+    return { codes: [...codes], tokens };
+  }
+
+  get(serial: string): string[] | undefined {
+    return this.snapshot(serial)?.codes;
   }
 
   add(serial: string, codes: string[]): void {
     const cleaned = [...new Set(codes.filter((code): code is string => typeof code === "string" && code.length > 0))];
     if (!cleaned.length) return;
-    let mem = this.entries.get(serial);
-    if (!mem) { mem = new Set(); this.entries.set(serial, mem); }
-    for (const code of cleaned) {
-      mem.add(code);
-      if (this.dir) this.saveOne(serial, code);
+    const occurrence: ClearedOccurrence = { id: randomBytes(8).toString("hex"), codes: cleaned };
+    if (!this.dir) {
+      const list = this.entries.get(serial) ?? [];
+      list.push(occurrence);
+      this.entries.set(serial, list);
+      return;
     }
+    this.saveOccurrence(serial, occurrence);
   }
 
   set(serial: string, codes: string[]): void {
@@ -991,40 +1004,45 @@ class ClearedErrorRecords {
     this.add(serial, cleaned);
   }
 
-  /** Remove only the codes that a person acknowledged in preflight, leaving any newer codes intact. */
-  acknowledge(serial: string, acknowledged: string[]): void {
-    if (!acknowledged.length) return;
-    const ackSet = new Set(acknowledged);
-    const mem = this.entries.get(serial);
-    if (mem) {
-      for (const code of ackSet) mem.delete(code);
-      if (!mem.size) this.entries.delete(serial);
-    }
-    const localUnsaved = this.unsaved.get(serial);
-    if (localUnsaved) {
-      for (const code of ackSet) localUnsaved.delete(code);
-      if (!localUnsaved.size) this.unsaved.delete(serial);
-    }
+  /** Remove only the exact occurrence tokens acknowledged in preflight, leaving any newer occurrences intact. */
+  acknowledgeTokens(serial: string, acknowledgedTokens: string[]): void {
+    if (!acknowledgedTokens.length) return;
+    const ackSet = new Set(acknowledgedTokens);
+    const prune = (map: Map<string, ClearedOccurrence[]>) => {
+      const list = map.get(serial);
+      if (!list) return;
+      const remaining = list.filter(item => !ackSet.has(`mem:${item.id}`));
+      if (remaining.length) map.set(serial, remaining);
+      else map.delete(serial);
+    };
+    prune(this.entries);
+    prune(this.unsaved);
     if (!this.dir) return;
     const sDir = this.serialDir(serial);
-    if (ackSet.has(UNREADABLE_HMS_CLEAR_SENTINEL)) {
-      // A person explicitly acknowledged the unreadable record; remove corrupt/unreadable files for this serial.
-      try { rmSync(sDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
-      return;
+    for (const token of ackSet) {
+      if (!token.startsWith("file:")) continue;
+      const name = token.slice("file:".length);
+      // Only remove direct child files inside this serial's state directory.
+      if (!name || name.includes("/") || name.includes("\\") || name === "." || name === "..") continue;
+      try { rmSync(path.join(sDir, name), { force: true }); } catch { /* best-effort cleanup */ }
     }
-    for (const code of ackSet) {
-      try { rmSync(this.codeFile(serial, code), { force: true }); } catch { /* best-effort cleanup */ }
-    }
-    try {
-      if (readdirSync(sDir).length === 0) rmSync(sDir, { recursive: true, force: true });
-    } catch { /* directory may already be gone */ }
+    // Kernel-atomic non-recursive rmdir: succeeds only if no concurrent sibling added a file.
+    try { rmdirSync(sDir); } catch { /* non-empty or already removed */ }
   }
 
   delete(serial: string): boolean {
     const had = this.entries.delete(serial);
     this.unsaved.delete(serial);
     if (this.dir) {
-      try { rmSync(this.serialDir(serial), { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+      const sDir = this.serialDir(serial);
+      try {
+        for (const name of readdirSync(sDir)) {
+          if (name.endsWith(".json")) {
+            try { rmSync(path.join(sDir, name), { force: true }); } catch { /* best-effort */ }
+          }
+        }
+        try { rmdirSync(sDir); } catch { /* non-empty or already removed */ }
+      } catch { /* directory absent or unreadable */ }
     }
     return had;
   }
@@ -1033,58 +1051,53 @@ class ClearedErrorRecords {
     return path.join(this.dir!, createHash("sha256").update(serial).digest("hex").slice(0, 32));
   }
 
-  private codeFile(serial: string, code: string): string {
-    return path.join(this.serialDir(serial), `${createHash("sha256").update(code).digest("hex").slice(0, 32)}.json`);
-  }
-
-  private saveOne(serial: string, code: string): void {
+  private saveOccurrence(serial: string, occurrence: ClearedOccurrence): void {
     if (!this.dir) return;
     const sDir = this.serialDir(serial);
-    const file = this.codeFile(serial, code);
+    const file = path.join(sDir, `${occurrence.id}.json`);
     try {
       mkdirSync(sDir, { recursive: true, mode: 0o700 });
       const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-      writeFileSync(temporary, JSON.stringify({ version: 1, serial, code }), { mode: 0o600 });
+      writeFileSync(temporary, JSON.stringify({ version: 1, id: occurrence.id, serial, codes: occurrence.codes }), { mode: 0o600 });
       renameSync(temporary, file);
-      const localUnsaved = this.unsaved.get(serial);
-      if (localUnsaved) {
-        localUnsaved.delete(code);
-        if (!localUnsaved.size) this.unsaved.delete(serial);
-      }
     } catch (error) {
-      let localUnsaved = this.unsaved.get(serial);
-      if (!localUnsaved) { localUnsaved = new Set(); this.unsaved.set(serial, localUnsaved); }
-      localUnsaved.add(code);
+      const list = this.unsaved.get(serial) ?? [];
+      list.push(occurrence);
+      this.unsaved.set(serial, list);
       console.error(`Could not save pending HMS clear confirmation for ${serial.replace(/\s+/g, " ")}: ${(error as Error).message}. Confirmation still applies until this server restarts.`);
     }
   }
 
-  private readDir(serial: string): string[] {
+  private readDir(serial: string): Array<{ token: string; codes: string[] }> {
     if (!this.dir) return [];
     const sDir = this.serialDir(serial);
     let names: string[];
     try {
-      names = readdirSync(sDir);
+      names = readdirSync(sDir).sort();
     } catch (error: any) {
       if (error?.code === "ENOENT") return [];
       // Fail closed if the state directory exists but cannot be read.
-      return [UNREADABLE_HMS_CLEAR_SENTINEL];
+      return [{ token: "dir:unreadable", codes: [UNREADABLE_HMS_CLEAR_SENTINEL] }];
     }
-    const codes: string[] = [];
+    const items: Array<{ token: string; codes: string[] }> = [];
     for (const name of names) {
       if (!name.endsWith(".json")) continue;
+      const token = `file:${name}`;
       try {
         const saved = JSON.parse(readFileSync(path.join(sDir, name), "utf8"));
-        if (saved?.version === 1 && saved.serial === serial && typeof saved.code === "string" && saved.code.length > 0) {
-          codes.push(saved.code);
-        } else {
-          codes.push(UNREADABLE_HMS_CLEAR_SENTINEL);
+        if (saved?.version === 1 && saved.serial === serial && Array.isArray(saved.codes)) {
+          const codes = saved.codes.filter((code: unknown): code is string => typeof code === "string" && code.length > 0);
+          if (codes.length) {
+            items.push({ token, codes });
+            continue;
+          }
         }
+        items.push({ token, codes: [UNREADABLE_HMS_CLEAR_SENTINEL] });
       } catch {
-        codes.push(UNREADABLE_HMS_CLEAR_SENTINEL);
+        items.push({ token, codes: [UNREADABLE_HMS_CLEAR_SENTINEL] });
       }
     }
-    return codes;
+    return items;
   }
 }
 
@@ -1374,7 +1387,7 @@ export function checkRackSpools(fresh: ReturnType<typeof rackSpools>, expected: 
 
 export type PrintPreflight = {
   finishedJob?: string; serial: string; model: string; notices: string[];
-  clearedCodes?: string[];
+  clearedTokens?: string[];
   rack?: { job: PrinterStateRequirements; spools: ReturnType<typeof rackSpools> };
 };
 
@@ -1440,7 +1453,8 @@ export class BambuImplementation {
   async confirmPrintPreflight(serial: string, status: any, inspection: PrintFileInspection, job: PrinterStateRequirements = inspection): Promise<PrintPreflight> {
     const rack = inspection.model === "h3c" ? { job, spools: rackSpools(status.raw, job) } : undefined;
     const finishedJob = this.finishedJobIdentity(status);
-    const cleared = this.clearedErrors.get(serial);
+    const clearedSnapshot = this.clearedErrors.snapshot(serial);
+    const cleared = clearedSnapshot?.codes;
     const notices = hiddenHmsNotices(status?.raw, serial, inspection.model);
     const unchipped = unchippedNozzles(status?.raw);
     await this.confirmHardwareAction(
@@ -1455,7 +1469,7 @@ export class BambuImplementation {
         `so ${unchipped.length === 1 ? "its" : "their"} diameter and type are the printer's configured settings; confirm they match the installed ${unchipped.length === 1 ? "hotend" : "hotends"}.` : ""),
       !!cleared
     );
-    return { finishedJob, serial, model: inspection.model, notices, ...(cleared ? { clearedCodes: cleared } : {}), ...(rack ? { rack } : {}) };
+    return { finishedJob, serial, model: inspection.model, notices, ...(clearedSnapshot ? { clearedTokens: clearedSnapshot.tokens } : {}), ...(rack ? { rack } : {}) };
   }
 
   /** Recheck the finished job, selected rack spools, pending HMS clears and any hidden HMS notices before upload and dispatch. */
@@ -1469,13 +1483,12 @@ export class BambuImplementation {
       const fresh = rackSpools(status.raw, preflight.rack.job);
       checkRackSpools(fresh, preflight.rack.spools);
     }
-    const currentCleared = this.clearedErrors.get(preflight.serial);
-    if (currentCleared?.length) {
-      const acknowledged = new Set(preflight.clearedCodes ?? []);
-      const unacknowledged = currentCleared.filter(code => !acknowledged.has(code));
-      if (unacknowledged.length) {
+    const currentCleared = this.clearedErrors.snapshot(preflight.serial);
+    if (currentCleared?.tokens.length) {
+      const acknowledged = new Set(preflight.clearedTokens ?? []);
+      if (currentCleared.tokens.some(token => !acknowledged.has(token))) {
         throw new Error(
-          `New hardware error clears were recorded during preflight (${unacknowledged.map(describeHmsKey).join(", ")}). ` +
+          `New hardware error clears were recorded during preflight (${currentCleared.codes.map(describeHmsKey).join(", ")}). ` +
           "Confirm their physical causes have been resolved before starting the print."
         );
       }
@@ -1505,7 +1518,7 @@ export class BambuImplementation {
     this.flightRecords.begin(flightKey(host,serial),{sha256:file.sha256,jobName:remotePath,mapping:requirements.amsMapping,materials:file.materials,plate:file.plate,expected:file.expected});
   }
 
-  recordCheckedJob(host: string, serial: string, remotePath: string, requirements: PrinterStateRequirements, file: CheckedFile, uploadedHere = true, acknowledgedCleared?: string[]): void {
+  recordCheckedJob(host: string, serial: string, remotePath: string, requirements: PrinterStateRequirements, file: CheckedFile, uploadedHere = true, acknowledgedClearedTokens?: string[]): void {
     if (!/^[a-f0-9]{64}$/.test(file?.sha256 ?? "")) throw new Error("A started job needs the SHA-256 of its inspected bytes.");
     // A person may replace a spool that runs out, so the ones chosen at the start don't hold back a resume.
     const { expectedSpools: _spools, autoMatched: _matched, ...resumable } = requirements;
@@ -1516,8 +1529,8 @@ export class BambuImplementation {
       this.recordFlightDispatch(host,serial,remotePath,requirements,file);
       this.flightRecords.accept(flightKey(host,serial),remotePath);
     }
-    if (acknowledgedCleared?.length) {
-      this.clearedErrors.acknowledge(serial, acknowledgedCleared);
+    if (acknowledgedClearedTokens?.length) {
+      this.clearedErrors.acknowledgeTokens(serial, acknowledgedClearedTokens);
     }
   }
 
@@ -2046,7 +2059,7 @@ export class BambuImplementation {
         markPrintCommandSent();
       }});
       assertActive();
-      this.recordCheckedJob(host, serial, remoteFileName, requirements, resumeFile, false, preflight.clearedCodes ?? []);
+      this.recordCheckedJob(host, serial, remoteFileName, requirements, resumeFile, false, preflight.clearedTokens ?? []);
       return {...result, projectName: checkedName, subtaskName: checkedName, plateIndex, useAMS, amsMapping,
         timelapse: Boolean(options.timelapse),
         platePath: inspection.plateInternalPath, md5, ...(manualFeedSlots.length ? {manualFeedSlots, message: `${result.message ?? ""}${handFeedNotes(manualFeedSlots)}`.trim()} : {})};
@@ -2073,7 +2086,7 @@ export class BambuImplementation {
       this.recordFlightDispatch(host,serial,remoteProjectPath,requirements,resumeFile);
       markPrintCommandSent();
       try { await invokeWithoutAck(printer, new GCodeFileCommand({ fileName: remoteProjectPath })); } catch (error) { watcher.dispose(); throw error; }
-      this.recordCheckedJob(host, serial, remoteProjectPath, requirements, resumeFile, true, preflight.clearedCodes ?? []);
+      this.recordCheckedJob(host, serial, remoteProjectPath, requirements, resumeFile, true, preflight.clearedTokens ?? []);
       const dispatch = await watcher.settled();
       return {
         status: "success", dispatch, remoteProjectPath,
@@ -2159,7 +2172,7 @@ export class BambuImplementation {
     this.recordFlightDispatch(host,serial,remoteProjectPath,requirements,resumeFile);
     markPrintCommandSent();
     try { await printer.publish(projectFileCmd); } catch (error) { watcher.dispose(); throw error; }
-    this.recordCheckedJob(host, serial, remoteProjectPath, requirements, resumeFile, true, preflight.clearedCodes ?? []);
+    this.recordCheckedJob(host, serial, remoteProjectPath, requirements, resumeFile, true, preflight.clearedTokens ?? []);
     await new Promise((resolve) => setTimeout(resolve, 300));
     const dispatch = await watcher.settled();
 
@@ -3096,7 +3109,7 @@ export class BambuImplementation {
     this.recordFlightDispatch(host,serial,remotePath,requirements,resumeFile);
     markPrintCommandSent();
     try { await invokeWithoutAck(printer, new GCodeFileCommand({ fileName: remotePath })); } catch (error) { watcher.dispose(); throw error; }
-    this.recordCheckedJob(host, serial, remotePath, requirements, resumeFile, true, preflight.clearedCodes ?? []);
+    this.recordCheckedJob(host, serial, remotePath, requirements, resumeFile, true, preflight.clearedTokens ?? []);
     const dispatch = await watcher.settled();
     return {
       status: "success", uploaded: true, printRequested: true, dispatch, remotePath,

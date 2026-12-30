@@ -2046,7 +2046,7 @@ class BambuPrinterMCPServer {
                         markPrintCommandSent();
                     } });
                 assertActive();
-                this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false, preflight.clearedCodes ?? []);
+                this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false, preflight.clearedTokens ?? []);
                 const reply = { ...nativeResult, autoSliced, projectName, plateIndex, useAMS, amsMapping: mapping, timelapse: printTimelapse };
                 return args?.compact === true ? compactPrintResult(reply) : reply;
             }
@@ -2102,7 +2102,7 @@ class BambuPrinterMCPServer {
                 throw new Error(message);
             }
             assertActive();
-            this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false, preflight.clearedCodes ?? []);
+            this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false, preflight.clearedTokens ?? []);
             return {
                 status: "success",
                 message: `FULU BambuNetwork ${bridgeMethod.replace(/^net\./, "")} command for ${threeMfFilename} sent successfully.${firstAttempt}` +

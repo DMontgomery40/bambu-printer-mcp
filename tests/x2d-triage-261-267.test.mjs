@@ -135,9 +135,9 @@ test("#261: pending HMS clear confirmation persists across server restarts and s
     assert.equal(sessionCPrompts.length, 1);
     assert.match(sessionCPrompts[0], /0300-1A00-0002-0001/);
 
-    // A concurrent session adding a second code after preflight blocks assertPrintPreflight
-    // and is NOT wiped when sessionC only acknowledges its own preflight codes.
-    sessionB.clearedErrors.add(serial, ["print_error:99"]);
+    // A concurrent session clearing even the SAME code again after preflight blocks
+    // assertPrintPreflight and survives when sessionC acknowledges only its own occurrence.
+    sessionB.clearedErrors.add(serial, [expectedKey]);
     assert.throws(
       () => sessionC.assertPrintPreflight(cleanStatus, preflight),
       /New hardware error clears were recorded during preflight/
@@ -149,10 +149,10 @@ test("#261: pending HMS clear confirmation persists across server restarts and s
       maxBedTemperature: 55,
       maxChamberTemperature: 0,
       materials: ["PLA"],
-    }, true, preflight.clearedCodes);
-    assert.deepEqual(sessionC.clearedErrors.get(serial), ["print_error:99"]);
+    }, true, preflight.clearedTokens);
+    assert.deepEqual(sessionC.clearedErrors.get(serial), [expectedKey]);
 
-    // Calling recordCheckedJob without acknowledgedCleared must never wipe pending clears.
+    // Calling recordCheckedJob without acknowledgedClearedTokens must never wipe pending clears.
     sessionC.recordCheckedJob("127.0.0.1", serial, "raw.gcode", fakeInspection, {
       sha256: "b".repeat(64),
       model: "x2d",
@@ -161,10 +161,11 @@ test("#261: pending HMS clear confirmation persists across server restarts and s
       maxChamberTemperature: 0,
       materials: ["PLA"],
     });
-    assert.deepEqual(sessionC.clearedErrors.get(serial), ["print_error:99"]);
+    assert.deepEqual(sessionC.clearedErrors.get(serial), [expectedKey]);
 
-    // Acknowledging the remaining code removes the record cleanly.
-    sessionC.clearedErrors.acknowledge(serial, ["print_error:99"]);
+    // Acknowledging the newer occurrence removes the record cleanly.
+    const latest = sessionC.clearedErrors.snapshot(serial);
+    sessionC.clearedErrors.acknowledgeTokens(serial, latest.tokens);
     assert.equal(sessionC.clearedErrors.get(serial), undefined);
     const sessionD = new BambuImplementation(async () => true, { hmsClearStateDir: dir });
     assert.equal(sessionD.clearedErrors.get(serial), undefined);

@@ -2474,7 +2474,7 @@ class BambuPrinterMCPServer {
           markPrintCommandSent();
         } });
         assertActive();
-        this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false, preflight.clearedCodes ?? []);
+        this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false, preflight.clearedTokens ?? []);
         const reply = { ...nativeResult, autoSliced, projectName, plateIndex, useAMS, amsMapping: mapping, timelapse: printTimelapse };
         return args?.compact === true ? compactPrintResult(reply) : reply;
       }
@@ -2529,7 +2529,7 @@ class BambuPrinterMCPServer {
       }
 
       assertActive();
-      this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false, preflight.clearedCodes ?? []);
+      this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false, preflight.clearedTokens ?? []);
 
       return {
         status: "success",
