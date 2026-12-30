@@ -47,12 +47,15 @@ export async function listModelPlates(filePath, options = {}) {
         result.designer = metadata.get("Designer");
     if (metadata.get("License"))
         result.licence = metadata.get("License");
+    const XML_ATTRS = /(?:"[^"]*"|'[^']*'|[^>"'])*/;
+    const XML_METADATA_RE = /<metadata\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g;
+    const stripXmlComments = (xml) => xml.replace(/<!--[\s\S]*?-->/g, "");
     const readXmlAttr = (attrs, name) => {
         const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
         return m?.[1] ?? m?.[2];
     };
     const metadataValue = (block, keyName) => {
-        for (const m of block.matchAll(/<metadata\b([^>]*)\/?>/g)) {
+        for (const m of block.matchAll(XML_METADATA_RE)) {
             if (readXmlAttr(m[1], "key") === keyName)
                 return readXmlAttr(m[1], "value");
         }
@@ -60,7 +63,7 @@ export async function listModelPlates(filePath, options = {}) {
     };
     const metadataValues = (block, keyName) => {
         const out = [];
-        for (const m of block.matchAll(/<metadata\b([^>]*)\/?>/g)) {
+        for (const m of block.matchAll(XML_METADATA_RE)) {
             if (readXmlAttr(m[1], "key") === keyName) {
                 const val = readXmlAttr(m[1], "value");
                 if (val !== undefined)
@@ -69,8 +72,9 @@ export async function listModelPlates(filePath, options = {}) {
         }
         return out;
     };
-    const settings = await text("Metadata/model_settings.config");
-    const objects = new Map([...settings.matchAll(/<object\b([^>]*)>([\s\S]*?)<\/object>/g)].flatMap(match => {
+    void XML_ATTRS;
+    const settings = stripXmlComments(await text("Metadata/model_settings.config"));
+    const objects = new Map([...settings.matchAll(/<object\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/object>/g)].flatMap(match => {
         const id = readXmlAttr(match[1], "id");
         if (!id || !/^\d+$/.test(id))
             return [];
@@ -81,7 +85,7 @@ export async function listModelPlates(filePath, options = {}) {
     const layouts = new Map();
     // A plate number out of range is skipped, as a slicer would not show it.
     const valid = (number) => Number.isSafeInteger(number) && number >= 1 && number <= MAX_PLATES;
-    for (const match of settings.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/g)) {
+    for (const match of settings.matchAll(/<plate\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/plate>/g)) {
         const idRaw = metadataValue(match[1], "plater_id");
         if (!idRaw || !/^\d+$/.test(idRaw))
             continue;
@@ -89,7 +93,7 @@ export async function listModelPlates(filePath, options = {}) {
         if (!valid(number))
             continue;
         const name = metadataValue(match[1], "plater_name");
-        const instanceBlocks = [...match[1].matchAll(/<model_instance\b[^>]*>([\s\S]*?)<\/model_instance>/g)];
+        const instanceBlocks = [...match[1].matchAll(/<model_instance\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/model_instance>/g)];
         const instances = instanceBlocks.flatMap(instance => {
             const object = metadataValue(instance[1], "object_id");
             const identifyRaw = metadataValue(instance[1], "identify_id");
@@ -141,7 +145,7 @@ export async function listModelPlates(filePath, options = {}) {
     if (!result.plates.length) {
         result.plates.push({ index: 0, name: "Plate 1", objects: [], instances: [], sliced: false, filaments: [], filaments_complete: true, build_items: [], parts: [] });
         // Without plates every object is on the one plate.
-        layouts.set(1, { number: 1, allItems: true, objectIds: [...settings.matchAll(/<object\b[^>]*\bid="(\d+)"/g)].map(match => match[1]) });
+        layouts.set(1, { number: 1, allItems: true, objectIds: [...settings.matchAll(/<object\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/g)].flatMap(match => { const id = readXmlAttr(match[1], "id"); return id && /^\d+$/.test(id) ? [id] : []; }) });
     }
     const geometry = has("item") && (has("mesh") || has("component"));
     if (!geometry) {

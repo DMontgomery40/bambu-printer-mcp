@@ -100,12 +100,13 @@ function readXmlAttr(attrs, name) {
     return m?.[1] ?? m?.[2];
 }
 function extractUsedSlots(xml, plate) {
+    const clean = xml.replace(/<!--[\s\S]*?-->/g, "");
     let allowedIds;
     if (plate && plate > 0) {
-        for (const pm of xml.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/g)) {
+        for (const pm of clean.matchAll(/<plate\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)<\/plate>/g)) {
             let pid;
             const oids = [];
-            for (const mm of pm[1].matchAll(/<metadata\b([^>]*)\/?>/g)) {
+            for (const mm of pm[1].matchAll(/<metadata\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g)) {
                 const key = readXmlAttr(mm[1], "key");
                 const val = readXmlAttr(mm[1], "value");
                 if (key === "plater_id" && val && /^\d+$/.test(val))
@@ -120,7 +121,7 @@ function extractUsedSlots(xml, plate) {
         }
     }
     const used = new Set();
-    for (const obj of readModelObjects(xml)) {
+    for (const obj of readModelObjects(clean)) {
         if (allowedIds && allowedIds.size > 0 && !allowedIds.has(obj.id))
             continue;
         const objExt = Number(obj.settings.get("extruder"));
@@ -133,6 +134,26 @@ function extractUsedSlots(xml, plate) {
         }
     }
     return used.size ? used : undefined;
+}
+/** Reads saved per-plate prime tower coordinates even from process-only 3MFs that declare no filament arrays. */
+export async function readProjectTowerPosition(inputPath) {
+    if (!inputPath.toLowerCase().endsWith(".3mf"))
+        return undefined;
+    try {
+        const { zip } = await readSafe3mfArchive(inputPath);
+        const file = zip.file("Metadata/project_settings.config");
+        if (!file)
+            return undefined;
+        const config = JSON.parse(await file.async("string"));
+        if (!config || typeof config !== "object" || Array.isArray(config))
+            return undefined;
+        const data = config;
+        const entries = ["wipe_tower_x", "wipe_tower_y"].filter((k) => data[k] !== undefined).map((k) => [k, data[k]]);
+        return entries.length ? Object.fromEntries(entries) : undefined;
+    }
+    catch {
+        return undefined;
+    }
 }
 /** Safely inspects a 3MF's declared filament slots. Returns `undefined` for geometry-only or process-only (0-slot) 3MFs. */
 export async function inspectProjectFilaments(inputPath, plate) {

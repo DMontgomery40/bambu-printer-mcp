@@ -36,7 +36,7 @@ import * as crypto from 'crypto';
 import { spawn } from 'child_process';
 import { keepSlice, recordRemoteSliceRecipe, restoreSlice, sliceCacheKey, SliceCacheMiss } from '../slicer/slice-cache.js';
 import { listModelPlates } from '../counterpart/model-plates.js';
-import { assertSlicedMaterialsMatchProject, inspectProjectFilaments, resolveProjectFilamentPaths } from '../slicer/project-filaments.js';
+import { assertSlicedMaterialsMatchProject, inspectProjectFilaments, readProjectTowerPosition, resolveProjectFilamentPaths } from '../slicer/project-filaments.js';
 import { definedPlates, fitPlatesToBed, fittedPlateFootprints, occupiedPlates, slicedPlates } from '../slicer/prime-tower-placement.js';
 import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, resolveFilamentColoursForBundle, stripMismatchedFlushVolumes } from '../slicer/profile-flatten.js';
 import { plainSlicerError, UNKNOWN_SLICER_ERROR } from '../slicer/slicer-messages.js';
@@ -657,9 +657,11 @@ export class STLManipulator extends EventEmitter {
         if (!inputPath.toLowerCase().endsWith('.3mf') || bundle.filamentPaths.length === 0)
             return bundle;
         const info = await inspectProjectFilaments(inputPath, bambuOptions?.slicePlate);
-        // Geometry-only 3MFs have no embedded filament slots.
-        if (!info)
-            return bundle;
+        // Geometry-only or process-only 3MFs have no embedded filament slots, but may still embed saved tower coordinates.
+        if (!info) {
+            const projectTowerPosition = await readProjectTowerPosition(inputPath);
+            return projectTowerPosition ? { ...bundle, projectTowerPosition } : bundle;
+        }
         const profilesRoot = activeProfilesRoot ?? detectProfilesRoot(process.env.SLICER_PATH);
         const userRoots = configuredBambuProfileDirs();
         const resolved = resolveProjectFilamentPaths({

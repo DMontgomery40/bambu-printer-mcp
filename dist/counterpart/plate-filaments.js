@@ -22,13 +22,14 @@ const MAX_FILAMENT = 64;
 const words = (value) => value
     .replace(/&(?:amp|lt|gt|quot|apos);/g, entity => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'" }[entity]))
     .replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
+const stripXmlComments = (xml) => xml.replace(/<!--[\s\S]*?-->/g, "");
 const readXmlAttr = (attrs, name) => {
     const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
     return m?.[1] ?? m?.[2];
 };
 const metadataOf = (block) => {
     const map = new Map();
-    for (const match of block.matchAll(/<metadata\b([^>]*)\/?>/g)) {
+    for (const match of block.matchAll(/<metadata\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g)) {
         const key = readXmlAttr(match[1], "key");
         const value = readXmlAttr(match[1], "value");
         if (key !== undefined && value !== undefined)
@@ -38,14 +39,20 @@ const metadataOf = (block) => {
 };
 /** model_settings.config objects with their own settings and parts (parts never nest). */
 export function readModelObjects(settings) {
-    return [...settings.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)].map(match => {
+    const clean = stripXmlComments(settings);
+    return [...clean.matchAll(/<object\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/object>/g)].flatMap(match => {
+        const id = readXmlAttr(match[1], "id");
+        if (!id || !/^\d+$/.test(id))
+            return [];
         // A part may be self-closing (<part id="1" subtype="normal_part"/>): it has no settings of its own.
-        const parts = [...match[2].matchAll(/<part\b([^>]*?)(?:\/>|>([\s\S]*?)<\/part>)/g)].map(part => {
+        const parts = [...match[2].matchAll(/<part\b((?:"[^"]*"|'[^']*'|[^>"'])*)(?:\/>|>([\s\S]*?)<\/part>)/g)].map(part => {
             const own = metadataOf(part[2] ?? "");
-            return { id: /\bid="(\d+)"/.exec(part[1])?.[1] ?? "", subtype: /\bsubtype="([^"]+)"/.exec(part[1])?.[1] ?? "normal_part", name: words(own.get("name") ?? ""), settings: own };
+            const pid = readXmlAttr(part[1], "id");
+            const subtype = readXmlAttr(part[1], "subtype");
+            return { id: pid && /^\d+$/.test(pid) ? pid : "", subtype: subtype ?? "normal_part", name: words(own.get("name") ?? ""), settings: own };
         });
-        const own = metadataOf(match[2].replace(/<part\b[^>]*?(?:\/>|>[\s\S]*?<\/part>)/g, ""));
-        return { id: match[1], name: words(own.get("name") ?? ""), settings: own, parts };
+        const own = metadataOf(match[2].replace(/<part\b(?:"[^"]*"|'[^']*'|[^>"'])*(?:\/>|>[\s\S]*?<\/part>)/g, ""));
+        return [{ id, name: words(own.get("name") ?? ""), settings: own, parts }];
     });
 }
 /** An integer setting (Studio stores "0"/"1"/"3" strings; a project list keeps its first value). */
