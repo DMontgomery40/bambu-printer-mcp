@@ -874,8 +874,8 @@ export const FILAMENT_SLICER_SETTINGS_SCHEMA = {
     properties: {
         nozzleTempInitial: { type: "integer", minimum: 1, maximum: 350 },
         nozzleTemp: { type: "integer", minimum: 1, maximum: 350 },
-        nozzleTempMin: { type: "integer", minimum: 1, maximum: 350 },
-        nozzleTempMax: { type: "integer", minimum: 1, maximum: 350 },
+        nozzleTempMin: { type: "integer", minimum: 1, maximum: 500 },
+        nozzleTempMax: { type: "integer", minimum: 1, maximum: 500 },
         bedTempTexturedInitial: { type: "integer", minimum: 0, maximum: 150 },
         bedTempTextured: { type: "integer", minimum: 0, maximum: 150 },
         bedTempSmoothInitial: { type: "integer", minimum: 0, maximum: 150 },

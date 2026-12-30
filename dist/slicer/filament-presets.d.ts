@@ -151,12 +151,12 @@ export declare const FILAMENT_SLICER_SETTINGS_SCHEMA: {
         readonly nozzleTempMin: {
             readonly type: "integer";
             readonly minimum: 1;
-            readonly maximum: 350;
+            readonly maximum: 500;
         };
         readonly nozzleTempMax: {
             readonly type: "integer";
             readonly minimum: 1;
-            readonly maximum: 350;
+            readonly maximum: 500;
         };
         readonly bedTempTexturedInitial: {
             readonly type: "integer";
@@ -422,12 +422,12 @@ export declare const CUSTOM_FILAMENT_SPEC_SCHEMA: {
                 readonly nozzleTempMin: {
                     readonly type: "integer";
                     readonly minimum: 1;
-                    readonly maximum: 350;
+                    readonly maximum: 500;
                 };
                 readonly nozzleTempMax: {
                     readonly type: "integer";
                     readonly minimum: 1;
-                    readonly maximum: 350;
+                    readonly maximum: 500;
                 };
                 readonly bedTempTexturedInitial: {
                     readonly type: "integer";
@@ -726,12 +726,12 @@ export declare const FILAMENT_PRESETS_OUTPUT_SCHEMA: {
                             readonly nozzleTempMin: {
                                 readonly type: "integer";
                                 readonly minimum: 1;
-                                readonly maximum: 350;
+                                readonly maximum: 500;
                             };
                             readonly nozzleTempMax: {
                                 readonly type: "integer";
                                 readonly minimum: 1;
-                                readonly maximum: 350;
+                                readonly maximum: 500;
                             };
                             readonly bedTempTexturedInitial: {
                                 readonly type: "integer";
@@ -969,12 +969,12 @@ export declare const FILAMENT_PRESETS_OUTPUT_SCHEMA: {
                         readonly nozzleTempMin: {
                             readonly type: "integer";
                             readonly minimum: 1;
-                            readonly maximum: 350;
+                            readonly maximum: 500;
                         };
                         readonly nozzleTempMax: {
                             readonly type: "integer";
                             readonly minimum: 1;
-                            readonly maximum: 350;
+                            readonly maximum: 500;
                         };
                         readonly bedTempTexturedInitial: {
                             readonly type: "integer";
