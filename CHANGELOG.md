@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.147] – 2026-12-30
+
+- Accept Bambu Studio's H3C startup `G34 M7` brake/hall-sensor self-test during `inspectPrintFile` (`code === 'G34'` and `argumentsText === 'M7'` inside the validated H3C startup block, matching `G34 M4` and `G34 M6 F84000 D1` so inline comments and whitespace work while extra parameters, chained commands, lookalike codes, replay outside startup, and non-H3C models stay rejected) ([#272](https://github.com/DMontgomery40/bambu-printer-mcp/pull/272)).
+- Fix the Studio plate fixture path helper in `tests/safety/print-file.test.mjs` to use `fileURLToPath` instead of `URL.pathname` so the safety suite resolves fixture paths on Windows.
+- Validation ran offline unit, safety, package, `.mcpb`, and site checks; no physical H3C print was started.
+
 ## [1.1.146] – 2026-12-30
 
 - Add optional `BAMBU_MQTT_CA_FILE` environment variable to verify the MQTT broker's TLS certificate (`rejectUnauthorized: true`) against a PEM CA certificate bundle for the configured default printer's MQTT connection while keeping direct-to-printer connections without `BAMBU_MQTT_CA_FILE` unchanged (`rejectUnauthorized: false`) and leaving explicit other `host` overrides unaffected ([#270](https://github.com/DMontgomery40/bambu-printer-mcp/issues/270)). Unreadable, non-regular, empty, or malformed PEM files fail closed before any connection or LAN access code is sent.
