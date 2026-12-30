@@ -1,5 +1,5 @@
 import { discsCollide, discPairWrench } from "./poles.js";
-import { remanence } from "./magnets.js";
+import { remanence, temperatureIssue } from "./magnets.js";
 const num = (lo, hi) => ({ type: "number", minimum: lo, maximum: hi });
 const obj = (properties, required = []) => ({ type: "object", properties, required, additionalProperties: false });
 const xy = num(-1000, 1000), positive = num(.1, 200), gap = num(0, 200), gradePat = { type: "string", pattern: "^[Nn]\\d{2}(?:M|H|SH|UH|EH|AH)?$" };
@@ -11,14 +11,20 @@ export const couplingInput = { ...obj({ diameter_mm: positive, thickness_mm: pos
         path: { type: "array", minItems: 1, maxItems: 48,
             items: obj({ dx_mm: xy, dy_mm: xy, lift_mm: gap, turn_deg: num(-1080, 1080) }) },
         opening_n: num(0, 1e7), release_max_n: num(.001, 1e7),
+        rated_c: { ...num(-273, 1500), description: "Supplier's qualified operating limit for all sites in their installed geometry." },
         service_c: { ...num(-273, 1500), description: "Hottest use. Lowers the weak end of a named grade. br_t is taken as already at temperature." } }, ["gap_mm", "fixed"]),
     description: "Two printed members with parallel axial discs. Give the pole facing the seam at each fixed site. Sites may vary in diameter_mm, thickness_mm, signed face depth z_mm, and grade or br_t; top-level values act as defaults. By default the moving member mirrors polarity at the same XY shifted by gap_mm. Optional path of absolute moving poses from seat, positive turns CCW about local zero then translate. datum_mm is the torque origin on the moving part before that transform. Targets apply to direct axial withdrawal only." };
+const siteStock = (q, s) => ({ grade: s.grade ?? (s.br_t === undefined ? q.grade : undefined),
+    br_t: s.br_t ?? (s.grade === undefined ? q.br_t : undefined) });
+export function couplingTemperatureIssue(q) {
+    return temperatureIssue(q.service_c, q.rated_c, [...q.fixed, ...(q.moving ?? [])].map(s => siteStock(q, s)));
+}
 function resolveSites(q) {
     const build = (row, isMoving) => row.map(s => {
         const d = s.diameter_mm ?? q.diameter_mm, t = s.thickness_mm ?? q.thickness_mm;
         if (d === undefined || t === undefined || !(d > 0 && t > 0))
             throw new Error("Specify diameter_mm and thickness_mm either on the coupling or on every magnet site.");
-        const g = remanence({ grade: s.grade ?? (s.br_t === undefined ? q.grade : undefined), br_t: s.br_t ?? (s.grade === undefined ? q.br_t : undefined), service_c: q.service_c });
+        const g = remanence({ ...siteStock(q, s), service_c: q.service_c });
         const [lo, hi] = g.br;
         const zFace = s.z_mm ?? (isMoving ? q.gap_mm : 0);
         // Fixed mating face is +z (so centre is zFace - t/2; pole N on +z => polarity +1).
@@ -293,6 +299,14 @@ export function axialPull(q, pose = {}) {
     return { pull_n: [low.lb, -high.lb], conservative: !low.exact || !high.exact };
 }
 export function coupling(q) {
+    const issue = couplingTemperatureIssue(q);
+    if (issue)
+        return { status: "coupling", outside_temperature_rating: true, limits: [issue] };
+    return couplingField(q);
+}
+// Assembly inspection also needs the field to diagnose geometry and polarity
+// when the temperature check independently blocks the joint.
+export function couplingField(q) {
     const { fixed, moving } = resolveSites(q);
     const allSites = [...fixed, ...moving];
     const anyUngraded = allSites.some(s => !s.specified && !s.listed);

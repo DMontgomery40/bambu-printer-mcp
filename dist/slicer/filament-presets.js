@@ -729,10 +729,14 @@ export async function compileCustomFilamentProfile(spec, options) {
             overlay[key] = existing.map(v => String(v) === String(existing[0]) ? value : v);
         }
         else if (key === "filament_max_volumetric_speed" && first > 0 && next > 0) {
-            // A high-flow nozzle keeps its share of the new limit.
+            // A high-flow nozzle keeps its share of the new limit, bounded by the valid MVS ceiling.
             overlay[key] = existing.map(v => {
                 const own = Number.parseFloat(String(v));
-                return Number.isFinite(own) ? String(Number((own * next / first).toFixed(2))) : value;
+                if (!Number.isFinite(own))
+                    return value;
+                const scaled = Number((own * next / first).toFixed(2));
+                assertRange(scaled, "maxVolumetricSpeed (scaled nozzle variant)", 0.5, 100);
+                return String(scaled);
             });
         }
         else
@@ -849,12 +853,8 @@ export async function compileCustomFilamentProfile(spec, options) {
         : 0;
     const baseNozzleTemp = numAt(baseFlat.nozzle_temperature, variantIdx);
     const baseMaxVolumetricSpeed = numAt(baseFlat.filament_max_volumetric_speed, variantIdx);
-    const effectiveCustomNozzleTemp = s.nozzleTemp !== undefined && s.nozzleTemp !== null
-        ? s.nozzleTemp
-        : numAt(overlay.nozzle_temperature, variantIdx);
-    const effectiveCustomMaxVolumetricSpeed = s.maxVolumetricSpeed !== undefined && s.maxVolumetricSpeed !== null
-        ? s.maxVolumetricSpeed
-        : numAt(overlay.filament_max_volumetric_speed, variantIdx);
+    const effectiveCustomNozzleTemp = numAt(overlay.nozzle_temperature ?? baseFlat.nozzle_temperature, variantIdx);
+    const effectiveCustomMaxVolumetricSpeed = numAt(overlay.filament_max_volumetric_speed ?? baseFlat.filament_max_volumetric_speed, variantIdx);
     const provenance = {
         filamentIndex: options.filamentIndex ?? 0,
         name: spec.name.trim(),

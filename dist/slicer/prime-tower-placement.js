@@ -132,7 +132,28 @@ function plateInfoFromConfig(xml, plate) {
 export async function definedPlates(threeMfPath) {
     const { archive } = await inspectSafe3mfFile(threeMfPath);
     const settings = await archive.read("Metadata/model_settings.config");
-    return (settings?.toString("utf8").match(/<plate>/g) ?? []).length;
+    return (settings?.toString("utf8").match(/<plate\b/g) ?? []).length;
+}
+/** 1-based plate numbers declared in Metadata/model_settings.config that hold at least one object. */
+export async function occupiedPlates(threeMfPath) {
+    if (!/\.3mf$/i.test(threeMfPath))
+        return [];
+    const { archive } = await inspectSafe3mfFile(threeMfPath);
+    const xml = (await archive.read("Metadata/model_settings.config"))?.toString("utf8");
+    if (!xml)
+        return [];
+    const plates = [];
+    const plateRe = /<plate\b[^>]*>([\s\S]*?)<\/plate>/g;
+    let m;
+    while ((m = plateRe.exec(xml)) !== null) {
+        const body = m[1];
+        const id = Number(body.match(/<metadata\b[^>]*key\s*=\s*"plater_id"[^>]*value\s*=\s*"(\d+)"/)?.[1]);
+        if (!Number.isInteger(id) || id < 1)
+            continue;
+        if (/<model_instance\b/i.test(body))
+            plates.push(id);
+    }
+    return [...new Set(plates)].sort((a, b) => a - b);
 }
 /** The plates of a sliced 3MF that hold G-code, 1-based. */
 export async function slicedPlates(threeMfPath) {
@@ -213,17 +234,30 @@ export async function fitPlatesToBed(threeMfPath, printableArea, workDir) {
         return threeMfPath;
     const { zip } = await readSafe3mfArchive(threeMfPath);
     const read = async (name) => zip.file(name)?.async("string");
-    try {
-        if (parsePointsRect(JSON.parse(await read("Metadata/project_settings.config") ?? "{}").printable_area))
+    let projectSettings;
+    let declaredBed;
+    const rawProjectSettings = await read("Metadata/project_settings.config");
+    if (rawProjectSettings) {
+        try {
+            const parsed = JSON.parse(rawProjectSettings);
+            const rect = parsePointsRect(parsed.printable_area);
+            if (rect && rect.maxX > rect.minX && rect.maxY > rect.minY) {
+                projectSettings = parsed;
+                declaredBed = [rect.maxX - rect.minX, rect.maxY - rect.minY];
+            }
+        }
+        catch {
             return threeMfPath;
+        }
     }
-    catch {
+    const bed = [target.maxX - target.minX, target.maxY - target.minY];
+    if (declaredBed && Math.abs(declaredBed[0] - bed[0]) < 0.01 && Math.abs(declaredBed[1] - bed[1]) < 0.01) {
         return threeMfPath;
     }
     const settings = await read("Metadata/model_settings.config"), model = await read("3D/3dmodel.model");
     if (!settings || !model)
         return threeMfPath;
-    const plates = (settings.match(/<plate>/g) ?? []).length, plateOf = new Map();
+    const plates = (settings.match(/<plate\b/g) ?? []).length, plateOf = new Map();
     for (let plate = 1; plate <= plates; plate++) {
         for (const id of plateInfoFromConfig(settings, plate)?.ids ?? []) {
             if (plateOf.has(id))
@@ -241,7 +275,6 @@ export async function fitPlatesToBed(threeMfPath, printableArea, workDir) {
         centres.set(plate, [(Math.min(...own.map(r => r.minX)) + Math.max(...own.map(r => r.maxX))) / 2,
             (Math.min(...own.map(r => r.minY)) + Math.max(...own.map(r => r.maxY))) / 2]);
     }
-    const bed = [target.maxX - target.minX, target.maxY - target.minY];
     // How far the plates are off centre if the project was laid out for this bed; undefined if a part leaves its plate.
     const offCentre = (size) => {
         const off = Math.max(...[...centres].map(([plate, centre]) => {
@@ -259,13 +292,22 @@ export async function fitPlatesToBed(threeMfPath, printableArea, workDir) {
     };
     if (!placed.length)
         return threeMfPath;
-    // Our own writer centres every plate, so its bed fits exactly. Any other layout that already fits stays as it is.
-    const fits = LAYOUT_BEDS.flatMap(size => { const off = offCentre(size); return off === undefined ? [] : [{ size, off }]; })
-        .sort((a, b) => a.off - b.off);
-    const here = offCentre(bed);
-    if (!fits.length || (here !== undefined && !(fits[0].off < .01 && here > .01)))
-        return threeMfPath;
-    const from = fits[0].size;
+    let from;
+    if (declaredBed) {
+        // A saved Studio project explicitly names the bed its plates were laid out on.
+        if (offCentre(declaredBed) === undefined)
+            return threeMfPath;
+        from = declaredBed;
+    }
+    else {
+        // Our own writer centres every plate, so its bed fits exactly. Any other layout that already fits stays as it is.
+        const fits = LAYOUT_BEDS.flatMap(size => { const off = offCentre(size); return off === undefined ? [] : [{ size, off }]; })
+            .sort((a, b) => a.off - b.off);
+        const here = offCentre(bed);
+        if (!fits.length || (here !== undefined && !(fits[0].off < .01 && here > .01)))
+            return threeMfPath;
+        from = fits[0].size;
+    }
     const moved = model.replace(/<item\b[^>]*>/g, tag => {
         const plate = plateOf.get(readAttr(tag, "objectid") ?? "");
         if (!plate)
@@ -279,6 +321,10 @@ export async function fitPlatesToBed(threeMfPath, printableArea, workDir) {
             : tag.replace(/\s*\/?>$/, end => ` transform="${transform}"${end.trim()}`);
     });
     zip.file("3D/3dmodel.model", moved, { createFolders: false });
+    if (projectSettings) {
+        const updated = { ...projectSettings, printable_area: printableArea };
+        zip.file("Metadata/project_settings.config", JSON.stringify(updated, null, 2), { createFolders: false });
+    }
     await fs.mkdir(workDir, { recursive: true });
     const out = path.join(workDir, `placed-${randomUUID()}-${path.basename(threeMfPath)}`);
     await fs.writeFile(out, await reproducibleProject(zip).generateAsync({ type: "nodebuffer", compression: "STORE" }), { flag: "wx", mode: 0o600 });
@@ -309,7 +355,7 @@ async function footprintsOnPlate(zip, items, plate, printableArea) {
         if (cfgKey) {
             const cfgXml = await zip.files[cfgKey].async("string");
             const info = plateInfoFromConfig(cfgXml, plate);
-            plates = (cfgXml.match(/<plate>/g) ?? []).length;
+            plates = (cfgXml.match(/<plate\b/g) ?? []).length;
             if (info) {
                 allowedIds = info.ids;
                 originX = info.originX;
@@ -342,7 +388,7 @@ async function footprintsOnPlate(zip, items, plate, printableArea) {
  * The footprints on each plate once fitPlatesToBed has placed them on this bed, plate 1 first. With one plate
  * selected the others come back empty, since nothing on them is sliced.
  */
-export async function fittedPlateFootprints(threeMfPath, plate, printableArea, workDir) {
+export async function fittedPlateFootprints(threeMfPath, plate, printableArea, workDir, fitToBed = true) {
     if (!/\.3mf$/i.test(threeMfPath))
         return [];
     let fitted = threeMfPath;
@@ -350,7 +396,8 @@ export async function fittedPlateFootprints(threeMfPath, plate, printableArea, w
         const plates = await definedPlates(threeMfPath);
         if (plates < 2)
             return [await extractPlateFootprints(threeMfPath, plate, printableArea)];
-        fitted = await fitPlatesToBed(threeMfPath, printableArea, workDir);
+        if (fitToBed)
+            fitted = await fitPlatesToBed(threeMfPath, printableArea, workDir);
         const { zip } = await readSafe3mfArchive(fitted), items = await itemBounds(zip), found = [];
         for (let n = 1; n <= plates; n++)
             found.push(plate && plate !== n ? [] : await footprintsOnPlate(zip, items, n, printableArea));
@@ -406,6 +453,62 @@ function boxSeparation(a, b) {
     const dy = Math.max(a.minY - b.maxY, b.minY - a.maxY);
     return Math.max(dx, dy);
 }
+function towerBoundsForMachine(machineFlat, processFlat) {
+    const bed = parsePointsRect(machineFlat["printable_area"]);
+    if (!bed)
+        return undefined;
+    let rawReach = { ...bed };
+    let legal = {
+        minX: bed.minX + BED_EDGE_MARGIN,
+        maxX: bed.maxX - BED_EDGE_MARGIN,
+        minY: bed.minY + BED_EDGE_MARGIN,
+        maxY: bed.maxY - BED_EDGE_MARGIN,
+    };
+    const areas = machineFlat["extruder_printable_area"];
+    if (Array.isArray(areas) && areas.length >= 2) {
+        const rects = areas.map((a) => (typeof a === "string" ? parseAreaString(a) : undefined));
+        if (rects.some((r) => !r))
+            return undefined;
+        const valid = rects;
+        const sharedMinX = Math.max(...valid.map((r) => r.minX));
+        const sharedMaxX = Math.min(...valid.map((r) => r.maxX));
+        const sharedMinY = Math.max(...valid.map((r) => r.minY));
+        const sharedMaxY = Math.min(...valid.map((r) => r.maxY));
+        rawReach = {
+            minX: Math.max(rawReach.minX, sharedMinX),
+            maxX: Math.min(rawReach.maxX, sharedMaxX),
+            minY: Math.max(rawReach.minY, sharedMinY),
+            maxY: Math.min(rawReach.maxY, sharedMaxY),
+        };
+        legal = {
+            minX: Math.max(legal.minX, sharedMinX + MULTI_NOZZLE_MARGIN),
+            maxX: Math.min(legal.maxX, sharedMaxX - MULTI_NOZZLE_MARGIN),
+            minY: Math.max(legal.minY, sharedMinY + MULTI_NOZZLE_MARGIN),
+            maxY: Math.min(legal.maxY, sharedMaxY - MULTI_NOZZLE_MARGIN),
+        };
+    }
+    const rawWidth = Number(processFlat["prime_tower_width"] ?? DEFAULT_PRIME_TOWER_WIDTH);
+    const towerW = Number.isFinite(rawWidth) && rawWidth > 0 ? Math.min(Math.max(rawWidth, 25), 65) : DEFAULT_PRIME_TOWER_WIDTH;
+    const towerD = Math.min(towerW, 45);
+    const rawBrim = Number(processFlat["prime_tower_brim_width"] ?? DEFAULT_PRIME_TOWER_BRIM);
+    const brim = Number.isFinite(rawBrim) && rawBrim >= 0 ? Math.min(rawBrim, 15) : DEFAULT_PRIME_TOWER_BRIM;
+    const excludes = parseExcludeRects(machineFlat["bed_exclude_area"]);
+    return { rawReach, legal, towerW, towerD, brim, excludes };
+}
+/** Whether a saved prime tower origin (x, y) fits inside this machine's bed and shared nozzle reach. */
+export function isTowerPositionReachable(machineFlat, processFlat, x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y))
+        return false;
+    const bounds = towerBoundsForMachine(machineFlat, processFlat);
+    if (!bounds)
+        return true;
+    const { rawReach, towerW, towerD, excludes } = bounds;
+    if (x < rawReach.minX || x + towerW > rawReach.maxX || y < rawReach.minY || y + towerD > rawReach.maxY) {
+        return false;
+    }
+    const rect = { minX: x, maxX: x + towerW, minY: y, maxY: y + towerD };
+    return excludes.every((ex) => boxSeparation(rect, ex) > 0);
+}
 /**
  * When a multi-material plate has no explicit `wipe_tower_x`/`wipe_tower_y` and Bambu Studio's
  * default prime tower position collides with a model or bed exclusion zone, deterministically
@@ -420,40 +523,16 @@ export function chooseClearPrimeTowerPosition(machineFlat, processFlat, footprin
         return undefined;
     if (["0", "false"].includes(String(processFlat["enable_prime_tower"]).toLowerCase()))
         return undefined;
-    const bed = parsePointsRect(machineFlat["printable_area"]);
-    if (!bed)
+    const bounds = towerBoundsForMachine(machineFlat, processFlat);
+    if (!bounds)
         return undefined;
-    let legal = {
-        minX: bed.minX + BED_EDGE_MARGIN,
-        maxX: bed.maxX - BED_EDGE_MARGIN,
-        minY: bed.minY + BED_EDGE_MARGIN,
-        maxY: bed.maxY - BED_EDGE_MARGIN,
-    };
-    const areas = machineFlat["extruder_printable_area"];
-    if (Array.isArray(areas) && areas.length >= 2) {
-        const rects = areas.map((a) => (typeof a === "string" ? parseAreaString(a) : undefined));
-        if (rects.some((r) => !r))
-            return undefined;
-        const valid = rects;
-        legal = {
-            minX: Math.max(legal.minX, Math.max(...valid.map((r) => r.minX)) + MULTI_NOZZLE_MARGIN),
-            maxX: Math.min(legal.maxX, Math.min(...valid.map((r) => r.maxX)) - MULTI_NOZZLE_MARGIN),
-            minY: Math.max(legal.minY, Math.max(...valid.map((r) => r.minY)) + MULTI_NOZZLE_MARGIN),
-            maxY: Math.min(legal.maxY, Math.min(...valid.map((r) => r.maxY)) - MULTI_NOZZLE_MARGIN),
-        };
-    }
-    const rawWidth = Number(processFlat["prime_tower_width"] ?? DEFAULT_PRIME_TOWER_WIDTH);
-    const towerW = Number.isFinite(rawWidth) && rawWidth > 0 ? Math.min(Math.max(rawWidth, 25), 65) : DEFAULT_PRIME_TOWER_WIDTH;
-    const towerD = Math.min(towerW, 45);
-    const rawBrim = Number(processFlat["prime_tower_brim_width"] ?? DEFAULT_PRIME_TOWER_BRIM);
-    const brim = Number.isFinite(rawBrim) && rawBrim >= 0 ? Math.min(rawBrim, 15) : DEFAULT_PRIME_TOWER_BRIM;
+    const { rawReach, legal, towerW, towerD, brim, excludes } = bounds;
     const minX = Math.ceil(legal.minX + brim);
     const maxX = Math.floor(legal.maxX - towerW - brim);
     const minY = Math.ceil(legal.minY + brim);
     const maxY = Math.floor(legal.maxY - towerD - brim);
     if (maxX < minX || maxY < minY)
         return undefined;
-    const excludes = parseExcludeRects(machineFlat["bed_exclude_area"]);
     const towerRect = (x, y) => ({
         minX: x - brim,
         maxX: x + towerW + brim,
@@ -465,11 +544,24 @@ export function chooseClearPrimeTowerPosition(machineFlat, processFlat, footprin
     const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
     const defX = clamp(DEFAULT_WIPE_TOWER_X, minX, maxX);
     const defY = clamp(DEFAULT_WIPE_TOWER_Y, minY, maxY);
-    const defRect = towerRect(defX, defY);
-    // If Studio's default position already clears all models and exclusion zones, leave it alone. On a small bed
-    // that default lies off the plate, so the nearest place inside has to be written out.
-    if (clearOfExcludes(defRect) && minObjectClearance(defRect) >= 10)
-        return DEFAULT_WIPE_TOWER_X < bed.maxX && DEFAULT_WIPE_TOWER_Y < bed.maxY ? undefined : { x: defX, y: defY };
+    const defaultFitsReach = DEFAULT_WIPE_TOWER_X >= rawReach.minX &&
+        DEFAULT_WIPE_TOWER_X + towerW <= rawReach.maxX &&
+        DEFAULT_WIPE_TOWER_Y >= rawReach.minY &&
+        DEFAULT_WIPE_TOWER_Y + towerD <= rawReach.maxY;
+    // Only leave Studio's default alone when the un-clamped default itself lies inside the
+    // machine's bed & shared nozzle reach and clears exclusion zones and models.
+    if (defaultFitsReach) {
+        const actualDefaultRect = towerRect(DEFAULT_WIPE_TOWER_X, DEFAULT_WIPE_TOWER_Y);
+        if (clearOfExcludes(actualDefaultRect) && minObjectClearance(actualDefaultRect) >= 10) {
+            return undefined;
+        }
+    }
+    else {
+        const clampedRect = towerRect(defX, defY);
+        if (clearOfExcludes(clampedRect) && minObjectClearance(clampedRect) >= 10) {
+            return { x: defX, y: defY };
+        }
+    }
     for (const requiredClearance of [10, 6]) {
         let best;
         const xs = new Set([minX, maxX, Math.round((minX + maxX) / 2)]);

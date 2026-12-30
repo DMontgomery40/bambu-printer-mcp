@@ -597,96 +597,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         per_site_opening_n: number;
         per_site_slide_n: number;
     } | undefined;
-    outside_temperature_rating: boolean;
-    per_site_n: number[];
-    steel_allowance_mm?: number | undefined;
-    ideal_contact_n?: number[] | undefined;
-    br_t: readonly [number, number];
-    source: string;
-    status: string;
-    mate: "identical" | "steel";
-    sites: number;
-    parts: number;
-    gap_mm: number;
-    basis: string;
-    schema: string;
-} | {
-    polarity: string;
-    limits: string[];
-    pocket?: {
-        depth_mm: number;
-        headroom_mm: number;
-        xy_allowance_mm: number;
-        method: string;
-        diameter_mm: number;
-        width_mm?: undefined;
-        length_mm?: undefined;
-    } | {
-        depth_mm: number;
-        headroom_mm: number;
-        xy_allowance_mm: number;
-        method: string;
-        width_mm: number;
-        length_mm: number;
-        diameter_mm?: undefined;
-    } | undefined;
-    demand?: {
-        assumption: string;
-        shear?: string | undefined;
-        result: string;
-        minimum_mu?: number | undefined;
-        per_site_required_n?: number | undefined;
-        factor: number;
-        per_site_opening_n: number;
-        per_site_slide_n: number;
-    } | undefined;
     available_normal_n: number;
     per_site_n: number[];
     steel_allowance_mm?: number | undefined;
     ideal_contact_n?: number[] | undefined;
     br_t: readonly [number, number];
     source: string;
-    status: string;
-    mate: "identical" | "steel";
-    sites: number;
-    parts: number;
-    gap_mm: number;
-    basis: string;
-    schema: string;
-} | {
-    polarity: string;
-    limits: string[];
-    pocket?: {
-        depth_mm: number;
-        headroom_mm: number;
-        xy_allowance_mm: number;
-        method: string;
-        diameter_mm: number;
-        width_mm?: undefined;
-        length_mm?: undefined;
-    } | {
-        depth_mm: number;
-        headroom_mm: number;
-        xy_allowance_mm: number;
-        method: string;
-        width_mm: number;
-        length_mm: number;
-        diameter_mm?: undefined;
-    } | undefined;
-    demand?: {
-        assumption: string;
-        shear?: string | undefined;
-        result: string;
-        minimum_mu?: number | undefined;
-        per_site_required_n?: number | undefined;
-        factor: number;
-        per_site_opening_n: number;
-        per_site_slide_n: number;
-    } | undefined;
-    outside_temperature_rating: boolean;
-    per_site_n: number[];
-    source: string;
-    conditions: string;
     status: string;
     mate: "identical" | "steel";
     sites: number;
@@ -785,6 +701,11 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     seat_low: import("./coupling.js").FieldResult;
     seat_high: import("./coupling.js").FieldResult;
     half_turn_pull_n: number | undefined;
+    schema: string;
+} | {
+    status: string;
+    outside_temperature_rating: boolean;
+    limits: string[];
     schema: string;
 } | {
     available?: {
@@ -1988,6 +1909,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2102,6 +2024,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2216,6 +2139,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2333,6 +2257,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2447,6 +2372,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2561,6 +2487,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2699,6 +2626,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2834,6 +2762,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2969,6 +2898,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3107,6 +3037,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3242,6 +3173,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3377,6 +3309,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3516,6 +3449,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3652,6 +3586,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3788,6 +3723,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3927,6 +3863,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -4063,6 +4000,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -4199,6 +4137,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -4279,8 +4218,8 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     schema: string;
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -4322,6 +4261,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -4356,6 +4296,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -4400,8 +4341,8 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     schema: string;
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -4443,6 +4384,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -4474,6 +4416,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -4518,8 +4461,8 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     schema: string;
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -4561,6 +4504,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -4592,6 +4536,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -4636,8 +4581,8 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     schema: string;
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -4679,6 +4624,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -4713,6 +4659,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -4757,8 +4704,8 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     schema: string;
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -4800,6 +4747,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -4831,6 +4779,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -4875,8 +4824,8 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     schema: string;
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -4918,6 +4867,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -4949,6 +4899,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -5681,8 +5632,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -5737,6 +5705,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -5831,8 +5800,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -5884,6 +5870,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -5978,8 +5965,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -6031,6 +6035,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -6125,8 +6130,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -6181,6 +6203,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -6275,8 +6298,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -6328,6 +6368,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -6422,8 +6463,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -6475,6 +6533,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -6569,8 +6628,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -6626,6 +6702,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -6720,8 +6797,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -6774,6 +6868,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -6868,8 +6963,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -6922,6 +7034,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -7016,8 +7129,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -7073,6 +7203,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -7167,8 +7298,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -7221,6 +7369,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -7315,8 +7464,25 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
         relation: string;
         reason: string;
     } | undefined;
-    strength: {
+    core_strength?: {
+        status: "unknown";
+        root_stress_mpa: number;
         reason: string;
+    } | {
+        reason: string | undefined;
+        limits: string;
+        damp_low_mpa?: number | undefined;
+        status: string;
+        root_stress_mpa: number;
+        published_mpa: [number, number];
+        basis: string;
+    } | undefined;
+    strength: {
+        status: "unknown";
+        root_stress_mpa: number;
+        reason: string;
+    } | {
+        reason: string | undefined;
         limits: string;
         damp_low_mpa?: number | undefined;
         status: string;
@@ -7369,6 +7535,7 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;

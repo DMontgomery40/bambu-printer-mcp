@@ -25,7 +25,7 @@ export const magnetInput = { ...object({
         load: { ...object({ normal_n: force, tangent_n: force, moment_nmm: force, row_spacing_mm: number(.01, 1e6),
                 mu: number(0, 10, "Static friction at the exterior mating surfaces."), factor: number(1, 1000) }),
             description: "Positive separating force, in-plane force and overturning moment about the centroid. For a moment use two equally populated rigid rows, specifying their perpendicular spacing. Include all lever arms once." },
-        test: { ...object({ source: text, conditions: text, points: { type: "array", minItems: 1, maxItems: 64,
+        test: { ...object({ source: text, conditions: text, temperature_c: number(-273, 1500, "Measured specimen temperature. Match service_c to use the readings."), points: { type: "array", minItems: 1, maxItems: 64,
                     items: object({ gap_mm: distance, readings_n: { type: "array", items: force, minItems: 1, maxItems: 128 } }, ["gap_mm", "readings_n"]) } }, ["source", "conditions", "points"]), description: "Actual axial pull per site on this stock, mate and setup at zero offset, increasing total gaps. Use all repeats. Use a single point for a one-gap test." },
         install: { type: "string", enum: ["enclose", "after"] }, layer_mm: number(.02, 2),
         xy_allowance_mm: number(-5, 10, "Total added to diameter or each plan dimension. Use a matching hole calibration."),
@@ -120,6 +120,18 @@ export const nominalGradeMaxC = (grade) => {
     const suffix = name.replace(/^N\d{2}/, "");
     return { "": 80, M: 100, H: 120, SH: 150, UH: 180, EH: 200, AH: 220 }[suffix] ?? 80;
 };
+// Every site must be suitable. A low supplied remanence may describe a
+// different magnet material. Never infer a temperature rating from a pull test.
+export function temperatureIssue(service, rated, stock) {
+    if (service === undefined)
+        return;
+    const nd = stock.filter(s => s.br_t === undefined || s.br_t >= 1);
+    if (nd.length && service > 310)
+        return "Service exceeds the approximate 310 °C NdFeB Curie point. No holding force is established.";
+    const ceiling = rated ?? Math.min(...nd.map(s => nominalGradeMaxC(s.grade)));
+    if (service > ceiling)
+        return `Service at ${service} °C exceeds the ${rated === undefined ? "nominal NdFeB" : "supplied magnet"} temperature rating of ${ceiling} °C. No usable holding force is established.`;
+}
 // A real steel face never reaches the ideal image force at contact: plating,
 // roughness and saturation act like extra air. Fitted so that all twelve
 // supermagnete.de steel ratings checked, 5x3 to 30x10 mm in N42 and N45, come
@@ -153,10 +165,12 @@ export function magnet(q) {
     if (q.cover_mm === undefined && q.mate_cover_mm === undefined && q.clearance_mm === undefined)
         limits.push("Assumes bare faces in contact. Include the actual skins, seating recess and slack before sizing the joint.");
     const sample = q.test ? observed(q.test, gap) : undefined;
-    const local = dx || dy ? undefined : sample;
+    const matched = q.service_c === undefined ? (q.test?.temperature_c ?? 20) === 20 : q.test?.temperature_c === q.service_c;
+    const local = dx || dy || !matched ? undefined : sample;
     if (q.test && !local)
-        limits.push(dx || dy ? "A normal test at zero offset cannot predict this offset. Using pole estimate." :
-            "Outside the measured gaps. Using pole estimate without extrapolating the test.");
+        limits.push(!matched ? "Test temperature is missing or differs from service. Using pole estimate." :
+            dx || dy ? "A normal test at zero offset cannot predict this offset. Using pole estimate." :
+                "Outside the measured gaps. Using pole estimate without extrapolating the test.");
     // Image magnet in a plane with infinite permeability. The reflected
     // pole sits just as far behind the plane. Count one real magnet.
     const allowance = steel ? steelGap(face) : 0;
@@ -184,20 +198,11 @@ export function magnet(q) {
     }
     if (sites > 1)
         limits.push("Isolated sites. Nearby magnets and steel can redirect flux. Verify the full array.");
-    const ceilingC = q.rated_c ?? (!q.br_t && !local ? nominalGradeMaxC(q.grade) : undefined);
-    const aboveCurie = !q.br_t && !local && q.service_c !== undefined && q.service_c > 310;
-    const over = q.service_c !== undefined && (aboveCurie || (ceilingC !== undefined && q.service_c > ceilingC));
-    if (q.service_c !== undefined) {
-        if (q.rated_c === undefined) {
-            if (over)
-                limits.push(`Service ${q.service_c} °C exceeds the nominal ${ceilingC} °C NdFeB operating ceiling${aboveCurie ? " (and the ~310 °C Curie point)" : ""}. Do not rely on room-temperature pull.`);
-            else
-                limits.push("Check the temperature limit for this shape, grade and load line.");
-        }
-        else if (q.service_c > q.rated_c) {
-            limits.push("Service exceeds the supplied operating limit. Do not rely on room-temperature pull.");
-        }
-    }
+    const over = temperatureIssue(q.service_c, q.rated_c, [q]);
+    if (over)
+        limits.push(over);
+    else if (q.service_c !== undefined && q.rated_c === undefined)
+        limits.push("Check the temperature limit for this shape, grade and load line.");
     const parts = sites * (steel ? 1 : 2);
     const available = Math.max(0, per_site_n[0]);
     if (!available)

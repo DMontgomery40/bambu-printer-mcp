@@ -35,13 +35,18 @@ export async function runProcessSlice(model, slicer, plate, original, run, stage
         if (stage === "measure-pauses")
             return output;
         const index = plate && plate > 0 ? plate - 1 : undefined;
+        // Bambu Studio CLI only accepts support_threshold_angle 1..90, so 0 leaves Studio's own angle in place.
+        // Orca and Prusa still receive 0 and must keep verifying it.
+        const verifyControls = dialect === "studio" && controls.support_threshold_angle === "0"
+            ? { ...controls, support_threshold_angle: undefined }
+            : controls;
         if (!requested) {
-            const updates = await changedControls(output.path, index, controls).catch(() => [
+            const updates = await changedControls(output.path, index, verifyControls).catch(() => [
                 { kind: "advice", text: "The slice settings could not be compared with this request. Inspect the selected plate." }
             ]);
             return updates.length ? { ...output, notices: [...(output.notices ?? []), ...updates] } : output;
         }
-        const verified = await checkProcess(output.path, index, requested, controls, adjusted, limits, regional, scope)
+        const verified = await checkProcess(output.path, index, requested, verifyControls, adjusted, limits, regional, scope)
             .catch(error => { throw mismatch(output, error); });
         return { ...output, process_plan: verified };
     }, suppliedProfiles);

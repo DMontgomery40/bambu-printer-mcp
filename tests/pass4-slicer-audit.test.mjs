@@ -1,0 +1,466 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import JSZip from 'jszip';
+
+import { analyzeSlicedGcode } from '../dist/slicer/manufacturing-check.js';
+import { compileCustomFilamentProfile } from '../dist/slicer/filament-presets.js';
+import { compareControls } from '../dist/slicer/compare-controls.js';
+import { chooseClearPrimeTowerPosition, definedPlates, occupiedPlates } from '../dist/slicer/prime-tower-placement.js';
+import { flattenForCli } from '../dist/slicer/profile-flatten.js';
+import { validateRemoteSliceRequest } from '../dist/slicer/remote-slicer.js';
+import { sliceCacheKey } from '../dist/slicer/slice-cache.js';
+import { STLManipulator } from '../dist/stl/stl-manipulator.js';
+import { identityFixture } from './support/cache-executable.mjs';
+import { trackedMkdtemp } from './support/temp.mjs';
+
+function buildMultiStrandBridgeGcode(strandCount, spanMm = 30) {
+  const lines = [
+    '; nozzle_diameter = 0.4',
+    '; layer_height = 0.2',
+    '; filament_type = PLA',
+    '; enable_support = 0',
+    '; LAYER:0',
+    '; Z:0.2',
+    '; TYPE:Outer wall',
+    'G92 E0',
+  ];
+  let e = 0;
+  const maxY = 10 + strandCount * 0.42;
+  for (const x of [10, 10 + spanMm]) {
+    lines.push(`G0 X${x.toFixed(2)} Y10.00 Z0.20 F6000`);
+    e += (maxY - 10) * 0.04;
+    lines.push(`G1 X${x.toFixed(2)} Y${maxY.toFixed(2)} E${e.toFixed(4)} F1800`);
+  }
+  lines.push('; LAYER:1', '; Z:0.4', '; TYPE:Bridge');
+  for (let i = 0; i < strandCount; i++) {
+    const y = 10 + i * 0.42;
+    const x0 = i % 2 === 0 ? 10 : 10 + spanMm;
+    const x1 = i % 2 === 0 ? 10 + spanMm : 10;
+    lines.push(`G0 X${x0.toFixed(2)} Y${y.toFixed(2)} Z0.40 F6000`);
+    e += spanMm * 0.04;
+    lines.push(`G1 X${x1.toFixed(2)} Y${y.toFixed(2)} E${e.toFixed(4)} F1500`);
+  }
+  return lines.join('\n');
+}
+
+test('Pass 4: large 580-600 strand 30 mm bridges never escape review, and budget overflow marks partial coverage', () => {
+  for (const count of [580, 600]) {
+    const report = analyzeSlicedGcode(buildMultiStrandBridgeGcode(count, 30));
+    assert.equal(report.verdict, 'review_required', `expected review_required for ${count} strands`);
+    const bridge = report.findings.find(f => f.code === 'unsupported_external_bridge' || f.code === 'unsupported_bridge_or_roof');
+    assert.ok(bridge, `expected bridge finding for ${count} strands`);
+    assert.ok(bridge.max_unsupported_span_mm >= 28, `expected >= 28 mm span, got ${bridge.max_unsupported_span_mm}`);
+  }
+
+  const huge = analyzeSlicedGcode(buildMultiStrandBridgeGcode(2500, 30));
+  assert.equal(huge.coverage, 'partial');
+  assert.ok(huge.findings.some(f => f.code === 'verification_incomplete'));
+  assert.equal(huge.verdict, 'review_required');
+});
+
+test('Pass 4: effect_plate_temp is extracted from CONFIG_BLOCK even past the 128 KiB header/tail fallback', () => {
+  const filler = '; '.padEnd(140_000, 'x') + '\n';
+  const gcode = [
+    '; HEADER_BLOCK_START',
+    '; nozzle_diameter = 0.4',
+    '; HEADER_BLOCK_END',
+    '; LAYER:0',
+    '; Z:0.2',
+    '; TYPE:Outer wall',
+    'G0 X10 Y10 Z0.2',
+    'G1 X30 Y10 E1.0 F1800',
+    filler,
+    '; CONFIG_BLOCK_START',
+    '; curr_bed_type = 3D Effect Plate',
+    '; effect_plate_temp = 55',
+    '; textured_plate_temp = 65',
+    '; filament_type = PLA',
+    '; nozzle_diameter = 0.4',
+    '; CONFIG_BLOCK_END',
+    filler,
+  ].join('\n');
+  const report = analyzeSlicedGcode(gcode);
+  assert.equal(report.resolved_process.bed_temp_c, 55);
+});
+
+test('Pass 4: H3C High Flow custom filament provenance uses compiled variant value and validates scaled MVS bounds', async () => {
+  const root = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-hf-prov-'));
+  const profilesRoot = path.join(root, 'profiles');
+  const filDir = path.join(profilesRoot, 'BBL', 'filament');
+  await fs.mkdir(filDir, { recursive: true });
+  await fs.writeFile(
+    path.join(filDir, 'Bambu PLA Basic @BBL H3C.json'),
+    JSON.stringify({
+      type: 'filament',
+      from: 'system',
+      instantiation: 'true',
+      name: 'Bambu PLA Basic @BBL H3C',
+      filament_id: 'GFA00',
+      filament_type: ['PLA'],
+      filament_vendor: ['Bambu Lab'],
+      compatible_printers: ['Bambu Lab H3C 0.4 nozzle'],
+      filament_extruder_variant: ['Direct Drive Standard', 'Direct Drive High Flow'],
+      nozzle_temperature: ['220', '220'],
+      nozzle_temperature_initial_layer: ['220', '220'],
+      filament_max_volumetric_speed: ['25', '40'],
+      filament_diameter: ['1.75', '1.75'],
+    }),
+  );
+
+  const compiled = await compileCustomFilamentProfile(
+    {
+      name: 'Cool PLA HF',
+      material: 'PLA',
+      basePreset: 'Bambu PLA Basic @BBL H3C',
+      settings: { nozzleTemp: 200, maxVolumetricSpeed: 25 },
+    },
+    {
+      slicerType: 'bambustudio',
+      profilesRoot,
+      model: 'h3c',
+      nozzle: { diameter: 0.4, flow: 'high_flow' },
+      tempDir: path.join(root, 'out'),
+      filamentIndex: 0,
+    },
+  );
+  assert.equal(compiled.provenance.baseMaxVolumetricSpeed, 40);
+  assert.equal(compiled.provenance.customMaxVolumetricSpeed, 40);
+  assert.equal(compiled.provenance.customNozzleTemp, 200);
+
+  const gcode = [
+    '; nozzle_diameter = 0.4',
+    '; layer_height = 0.2',
+    '; filament_type = PLA',
+    'M83',
+    '; LAYER:0',
+    '; Z:0.2',
+    '; TYPE:Outer wall',
+    'G0 X10 Y10 Z0.2 F6000',
+    'G1 X110 Y10 E3.3 F1800',
+    '; LAYER:1',
+    '; Z:0.4',
+    '; TYPE:Outer wall',
+    'G0 X10 Y10 Z0.4 F6000',
+    'G1 X110 Y10 E3.46 F9000',
+  ].join('\n');
+  const report = analyzeSlicedGcode(gcode, { filamentProvenance: [compiled.provenance] });
+  assert.equal(report.verdict, 'review_required');
+  assert.ok(report.findings.some(f => f.code === 'unverified_custom_filament_envelope'));
+
+  await assert.rejects(
+    compileCustomFilamentProfile(
+      {
+        name: 'Too Fast PLA',
+        material: 'PLA',
+        basePreset: 'Bambu PLA Basic @BBL H3C',
+        settings: { maxVolumetricSpeed: 100 },
+      },
+      {
+        slicerType: 'bambustudio',
+        profilesRoot,
+        model: 'h3c',
+        nozzle: { diameter: 0.4, flow: 'high_flow' },
+        tempDir: path.join(root, 'out'),
+      },
+    ),
+    /maxVolumetricSpeed.*100/,
+  );
+});
+
+test('Pass 4: definedPlates and occupiedPlates handle <plate> attributes', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-plates-'));
+  const zip = new JSZip();
+  zip.file('Metadata/model_settings.config', `<config>
+    <plate id="1"><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/></model_instance></plate>
+    <plate id="2"><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/></model_instance></plate>
+    <plate id="3"><metadata key="plater_id" value="3"/></plate>
+  </config>`);
+  const file = path.join(dir, 'three.3mf');
+  await fs.writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
+  assert.equal(await definedPlates(file), 3);
+  assert.deepEqual(await occupiedPlates(file), [1, 2]);
+});
+
+test('Pass 4: compareControls still enforces support_threshold_angle = 0 for Orca and Prusa', () => {
+  const orcaDiff = compareControls(
+    { enable_support: '1', support_type: 'normal(auto)', support_threshold_angle: '30' },
+    false, 0, { enable_support: '1', support_threshold_angle: '0' },
+  );
+  assert.ok(orcaDiff.some(d => d.includes('support_threshold_angle')));
+
+  const prusaDiff = compareControls(
+    { support_material: '1', support_material_threshold: '45' },
+    true, 0, { enable_support: '1', support_threshold_angle: '0' },
+  );
+  assert.ok(prusaDiff.some(d => d.includes('support_material_threshold')));
+});
+
+test('Pass 4: saved X1C (15,220) prime tower is recomputed per plate for H2D while valid saved coordinates survive', async () => {
+  const root = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-h2d-tower-'));
+  const profiles = path.join(root, 'profiles');
+  for (const kind of ['machine', 'process', 'filament']) {
+    await fs.mkdir(path.join(profiles, 'BBL', kind), { recursive: true });
+  }
+  await fs.writeFile(path.join(profiles, 'BBL', 'cli_config.json'), JSON.stringify({
+    printer: { 'Bambu Lab H2D': { downward_check: { 'Bambu Lab H2D 0.4 nozzle': ['Bambu Lab H2D 0.4 nozzle'] } } },
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'machine', 'Bambu Lab H2D 0.4 nozzle.json'), JSON.stringify({
+    type: 'machine', from: 'system', instantiation: 'true',
+    name: 'Bambu Lab H2D 0.4 nozzle', printer_model: 'Bambu Lab H2D',
+    nozzle_diameter: ['0.4', '0.4'], default_nozzle_volume_type: ['Standard', 'Standard'],
+    printable_area: ['0x0', '350x0', '350x320', '0x320'],
+    extruder_printable_area: ['0x0,325x0,325x320,0x320', '25x0,350x0,350x320,25x320'],
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'process', '0.20mm Standard @BBL H2D.json'), JSON.stringify({
+    type: 'process', from: 'system', instantiation: 'true',
+    name: '0.20mm Standard @BBL H2D', compatible_printers: ['Bambu Lab H2D 0.4 nozzle'],
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'filament', 'Generic PLA @BBL H2D.json'), JSON.stringify({
+    type: 'filament', from: 'system', instantiation: 'true',
+    name: 'Generic PLA @BBL H2D', filament_type: ['PLA'],
+    compatible_printers: ['Bambu Lab H2D 0.4 nozzle'],
+  }));
+
+  const part = { minX: 120, maxX: 220, minY: 110, maxY: 210 };
+  const recomputed = await flattenForCli({
+    machineLeaf: 'Bambu Lab H2D 0.4 nozzle',
+    processLeaf: '0.20mm Standard @BBL H2D',
+    filamentLeaves: ['Generic PLA @BBL H2D', 'Generic PLA @BBL H2D'],
+    profilesRoot: profiles,
+    tempDir: path.join(root, 'out-recomputed'),
+    projectTowerPosition: { wipe_tower_x: ['15'], wipe_tower_y: ['220'] },
+    plateFootprints: async () => [[part], [part]],
+  });
+  const p = JSON.parse(await fs.readFile(recomputed.processPath, 'utf8'));
+  assert.equal(p.wipe_tower_x.length, 2);
+  assert.equal(p.wipe_tower_y.length, 2);
+  for (const x of p.wipe_tower_x) assert.ok(Number(x) >= 40, `expected H2D tower x >= 40, got ${x}`);
+
+  const partial = await flattenForCli({
+    machineLeaf: 'Bambu Lab H2D 0.4 nozzle',
+    processLeaf: '0.20mm Standard @BBL H2D',
+    filamentLeaves: ['Generic PLA @BBL H2D', 'Generic PLA @BBL H2D'],
+    profilesRoot: profiles,
+    tempDir: path.join(root, 'out-partial'),
+    projectTowerPosition: { wipe_tower_x: ['160'], wipe_tower_y: ['100'] },
+    plateFootprints: async () => [[part], [part]],
+  });
+  const p2 = JSON.parse(await fs.readFile(partial.processPath, 'utf8'));
+  assert.equal(p2.wipe_tower_x[0], '160');
+  assert.equal(p2.wipe_tower_y[0], '100');
+  assert.ok(Number(p2.wipe_tower_x[1]) >= 40);
+
+  const h2dMachine = {
+    printable_area: ['0x0', '350x0', '350x320', '0x320'],
+    extruder_printable_area: ['0x0,325x0,325x320,0x320', '25x0,350x0,350x320,25x320'],
+  };
+  const pos = chooseClearPrimeTowerPosition(h2dMachine, { prime_tower_width: '35' }, [part], 2);
+  assert.ok(pos && pos.x >= 40, `expected explicit H2D tower x >= 40, got ${JSON.stringify(pos)}`);
+});
+
+test('Pass 4: sliceCacheKey never collides on --slice 1 vs --slice 2 when matching files exist in CWD', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-cache-scalar-'));
+  const exec = await identityFixture(dir);
+  const model = path.join(dir, 'part.3mf');
+  await fs.writeFile(model, 'model-bytes');
+  await fs.writeFile(path.join(dir, '1'), 'same-content');
+  await fs.writeFile(path.join(dir, '2'), 'same-content');
+
+  const prevCwd = process.cwd();
+  process.chdir(dir);
+  try {
+    const k1 = await sliceCacheKey({ command: exec, args: ['--slice', '1', model], outputs: [] });
+    const k2 = await sliceCacheKey({ command: exec, args: ['--slice', '2', model], outputs: [] });
+    assert.ok(k1 && k2);
+    assert.notEqual(k1, k2);
+  } finally {
+    process.chdir(prevCwd);
+  }
+});
+
+test('Pass 4: validateRemoteSliceRequest rejects unsupported SuperTack, 3D Effect, multi-slot, and multi-plate layouts before recipe recording', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-remote-'));
+  const machinePath = path.join(dir, 'machine.json');
+  const processPath = path.join(dir, 'process.json');
+  const filamentPath = path.join(dir, 'filament.json');
+  const stlPath = path.join(dir, 'part.stl');
+  await fs.writeFile(machinePath, JSON.stringify({ printer_model: 'Bambu Lab X1 Carbon', nozzle_diameter: ['0.4'] }));
+  await fs.writeFile(processPath, JSON.stringify({ curr_bed_type: 'Textured PEI Plate' }));
+  await fs.writeFile(filamentPath, JSON.stringify({ filament_type: ['PLA'] }));
+  await fs.writeFile(stlPath, 'solid s\nendsolid s\n');
+
+  const ok = await validateRemoteSliceRequest({
+    inputPath: stlPath, machinePath, processPath, filamentPaths: [filamentPath], options: {},
+  });
+  assert.equal(ok.plate, 1);
+  assert.equal(ok.bedType, 'Textured PEI Plate');
+
+  for (const badBed of ['supertack_plate', '3d_effect_plate']) {
+    await assert.rejects(
+      validateRemoteSliceRequest({
+        inputPath: stlPath, machinePath, processPath, filamentPaths: [filamentPath],
+        options: { bedType: badBed },
+      }),
+      /Unsupported remote bed type/i,
+    );
+  }
+
+  await assert.rejects(
+    validateRemoteSliceRequest({
+      inputPath: stlPath, machinePath, processPath, filamentPaths: [filamentPath, filamentPath], options: {},
+    }),
+    /exactly one filament slot/i,
+  );
+
+  // Multi-plate 3MF without arrange=true must fail cleanly on remote slicer.
+  const zip = new JSZip();
+  zip.file('Metadata/model_settings.config', '<config><plate><metadata key="plater_id" value="1"/></plate><plate><metadata key="plater_id" value="2"/></plate></config>');
+  const twoPlate = path.join(dir, 'two.3mf');
+  await fs.writeFile(twoPlate, await zip.generateAsync({ type: 'nodebuffer' }));
+  await assert.rejects(
+    validateRemoteSliceRequest({
+      inputPath: twoPlate, machinePath, processPath, filamentPaths: [filamentPath], options: {},
+    }),
+    /multi-plate/i,
+  );
+});
+
+test('Pass 4: standalone process keeps curr_bed_type override across Textured, Hot, and 3D Effect plates', async () => {
+  const root = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-bambu-bed-'));
+  const profiles = path.join(root, 'profiles');
+  for (const kind of ['machine', 'process', 'filament']) {
+    await fs.mkdir(path.join(profiles, 'BBL', kind), { recursive: true });
+  }
+  await fs.writeFile(path.join(profiles, 'BBL', 'cli_config.json'), JSON.stringify({
+    printer: { 'Bambu Lab X1 Carbon': { downward_check: { 'Bambu Lab X1 Carbon 0.4 nozzle': ['Bambu Lab X1 Carbon 0.4 nozzle'] } } },
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'machine', 'Bambu Lab X1 Carbon 0.4 nozzle.json'), JSON.stringify({
+    type: 'machine', from: 'system', instantiation: 'true',
+    name: 'Bambu Lab X1 Carbon 0.4 nozzle', printer_model: 'Bambu Lab X1 Carbon',
+    nozzle_diameter: ['0.4'], default_nozzle_volume_type: ['Standard'],
+    printable_area: ['0x0', '256x0', '256x256', '0x256'],
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'process', '0.20mm Standard @BBL X1C.json'), JSON.stringify({
+    type: 'process', from: 'system', instantiation: 'true',
+    name: '0.20mm Standard @BBL X1C', compatible_printers: ['Bambu Lab X1 Carbon 0.4 nozzle'],
+  }));
+  const filPath = path.join(profiles, 'BBL', 'filament', 'Generic PLA @BBL X1C.json');
+  await fs.writeFile(filPath, JSON.stringify({
+    type: 'filament', from: 'system', instantiation: 'true',
+    name: 'Generic PLA @BBL X1C', filament_type: ['PLA'],
+    compatible_printers: ['Bambu Lab X1 Carbon 0.4 nozzle'],
+  }));
+  const standaloneProcess = path.join(root, 'cool-standalone.json');
+  await fs.writeFile(standaloneProcess, JSON.stringify({
+    type: 'process', from: 'User', inherits: '', name: 'Cool Standalone',
+    curr_bed_type: 'Cool Plate', layer_height: '0.2',
+  }));
+  const stl = path.join(root, 'part.stl');
+  await fs.writeFile(stl, 'solid s\nendsolid s\n');
+
+  const manip = new STLManipulator(path.join(root, 'work'));
+  const results = {};
+  for (const bedType of ['textured_plate', 'hot_plate', '3d_effect_plate']) {
+    const bundle = await manip.maybeFlattenBundle(
+      { settingsArg: `${path.join(profiles, 'BBL', 'machine', 'Bambu Lab X1 Carbon 0.4 nozzle.json')};${standaloneProcess}`, filamentPaths: [filPath] },
+      { bedType },
+      profiles,
+      stl,
+    );
+    const procPath = bundle.settingsArg.split(';')[1];
+    results[bedType] = { curr_bed_type: JSON.parse(await fs.readFile(procPath, 'utf8')).curr_bed_type, procPath };
+  }
+  assert.equal(results.textured_plate.curr_bed_type, 'Textured PEI Plate');
+  assert.equal(results.hot_plate.curr_bed_type, 'High Temp Plate');
+  assert.equal(results['3d_effect_plate'].curr_bed_type, '3D Effect Plate');
+  assert.equal(new Set(Object.values(results).map(r => r.procPath)).size, 3);
+});
+
+test('Pass 4: incomplete multi-plate and zero-gcode slices fail before entering the slice cache, and explicit arrange:false fits beds', async () => {
+  const root = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-bambu-plates-'));
+  const profiles = path.join(root, 'BambuStudio.app', 'Contents', 'Resources', 'profiles');
+  for (const kind of ['machine', 'process', 'filament']) {
+    await fs.mkdir(path.join(profiles, 'BBL', kind), { recursive: true });
+  }
+  await fs.writeFile(path.join(profiles, 'BBL', 'cli_config.json'), JSON.stringify({
+    printer: { 'Bambu Lab A1 mini': { downward_check: { 'Bambu Lab A1 mini 0.4 nozzle': ['Bambu Lab A1 mini 0.4 nozzle'] } } },
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'machine', 'Bambu Lab A1 mini 0.4 nozzle.json'), JSON.stringify({
+    type: 'machine', from: 'system', instantiation: 'true',
+    name: 'Bambu Lab A1 mini 0.4 nozzle', printer_model: 'Bambu Lab A1 mini',
+    nozzle_diameter: ['0.4'], default_nozzle_volume_type: ['Standard'],
+    printable_area: ['0x0', '180x0', '180x180', '0x180'],
+    default_print_profile: '0.20mm Standard @BBL A1M',
+    default_filament_profile: ['Generic PLA @BBL A1M'],
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'process', '0.20mm Standard @BBL A1M.json'), JSON.stringify({
+    type: 'process', from: 'system', instantiation: 'true',
+    name: '0.20mm Standard @BBL A1M', compatible_printers: ['Bambu Lab A1 mini 0.4 nozzle'],
+  }));
+  await fs.writeFile(path.join(profiles, 'BBL', 'filament', 'Generic PLA @BBL A1M.json'), JSON.stringify({
+    type: 'filament', from: 'system', instantiation: 'true',
+    name: 'Generic PLA @BBL A1M', filament_type: ['PLA'],
+    compatible_printers: ['Bambu Lab A1 mini 0.4 nozzle'],
+  }));
+
+  // Two-plate 3MF laid out for 256x256 (plate 1 at 118,118; plate 2 at 425.2,118).
+  const make2PlateInput = async (file) => {
+    const zip = new JSZip();
+    const box = (id) => `<object id="${id}" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="10"/><vertex x="20" y="0" z="10"/><vertex x="20" y="20" z="10"/><vertex x="0" y="20" z="10"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="4" v2="5" v3="6"/></triangles></mesh></object>`;
+    zip.file('3D/3dmodel.model', `<model unit="millimeter"><resources>${box(1)}${box(2)}</resources><build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 118 118 0"/><item objectid="2" transform="1 0 0 0 1 0 0 0 1 425.2 118 0"/></build></model>`);
+    zip.file('Metadata/model_settings.config', `<config><plate><metadata key="plater_id" value="1"/><model_instance><metadata key="object_id" value="1"/></model_instance></plate><plate><metadata key="plater_id" value="2"/><model_instance><metadata key="object_id" value="2"/></model_instance></plate></config>`);
+    await fs.writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
+  };
+  const input3mf = path.join(root, 'two.3mf');
+  await make2PlateInput(input3mf);
+
+  const exe = path.join(root, 'BambuStudio.app', 'Contents', 'MacOS', 'BambuStudio');
+  await fs.mkdir(path.dirname(exe), { recursive: true });
+  const captureInput = path.join(root, 'captured-input.3mf');
+  const cannedOut = path.join(root, 'canned-out.3mf');
+  await fs.writeFile(exe, `#!${process.execPath}\nconst fs=require('fs'),path=require('path'),a=process.argv.slice(2);fs.copyFileSync(a[a.length-1],${JSON.stringify(captureInput)});fs.copyFileSync(${JSON.stringify(cannedOut)},path.join(a[a.indexOf('--outputdir')+1],a[a.indexOf('--export-3mf')+1]));\n`, { mode: 0o755 });
+
+  const cacheDir = path.join(root, 'cache');
+  const prevCache = process.env.SLICE_CACHE;
+  const prevCacheDir = process.env.SLICE_CACHE_DIR;
+  const prevRoot = process.env.BAMBU_PROFILES_ROOT;
+  process.env.SLICE_CACHE = 'on';
+  process.env.SLICE_CACHE_DIR = cacheDir;
+  process.env.BAMBU_PROFILES_ROOT = profiles;
+  try {
+    const manip = new STLManipulator(path.join(root, 'work'));
+    // 1. Canned output has ONLY plate 1 G-code (plate 2 missing): must throw and NEVER cache.
+    const partialZip = new JSZip();
+    partialZip.file('Metadata/plate_1.gcode', '; plate 1\nG1 X10 Y10 E1\n');
+    await fs.writeFile(cannedOut, await partialZip.generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(
+      manip.sliceSTL(input3mf, 'bambustudio', exe, undefined, undefined, 'Bambu Lab A1 mini 0.4 nozzle', { arrange: false }),
+      /plate 2/i,
+    );
+    // Verify explicit arrange:false STILL fitted plate 2 from X=425.2 to X=296 for A1 mini!
+    const movedXml = await (await JSZip.loadAsync(await fs.readFile(captureInput))).file('3D/3dmodel.model').async('string');
+    const xs = [...movedXml.matchAll(/transform="([^"]*)"/g)].map(m => Number(m[1].split(' ')[9]));
+    assert.deepEqual(xs, [80, 296]);
+    // Cache must remain empty after failed incomplete slice.
+    const cachedAfterPartial = await fs.readdir(cacheDir).catch(() => []);
+    assert.equal(cachedAfterPartial.length, 0);
+
+    // 2. Canned output has ZERO G-code (no plate metadata): must throw and NEVER cache.
+    const emptyZip = new JSZip();
+    emptyZip.file('3D/3dmodel.model', '<model/>');
+    await fs.writeFile(cannedOut, await emptyZip.generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(
+      manip.sliceSTL(input3mf, 'bambustudio', exe, undefined, undefined, 'Bambu Lab A1 mini 0.4 nozzle', { slicePlate: 1 }),
+      /no G-code/i,
+    );
+    const cachedAfterEmpty = await fs.readdir(cacheDir).catch(() => []);
+    assert.equal(cachedAfterEmpty.length, 0);
+  } finally {
+    if (prevCache === undefined) delete process.env.SLICE_CACHE; else process.env.SLICE_CACHE = prevCache;
+    if (prevCacheDir === undefined) delete process.env.SLICE_CACHE_DIR; else process.env.SLICE_CACHE_DIR = prevCacheDir;
+    if (prevRoot === undefined) delete process.env.BAMBU_PROFILES_ROOT; else process.env.BAMBU_PROFILES_ROOT = prevRoot;
+  }
+});

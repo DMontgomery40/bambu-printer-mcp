@@ -10,6 +10,7 @@ type Load = {
 type PullTest = {
     source: string;
     conditions: string;
+    temperature_c?: number;
     points: {
         gap_mm: number;
         readings_n: number[];
@@ -43,6 +44,10 @@ export declare const magnetInput: {
     additionalProperties: boolean;
 };
 export declare const nominalGradeMaxC: (grade?: string) => number;
+export declare function temperatureIssue(service: number | undefined, rated: number | undefined, stock: {
+    grade?: string;
+    br_t?: number;
+}[]): string | undefined;
 export declare function remanence(q: {
     grade?: string;
     br_t?: number;

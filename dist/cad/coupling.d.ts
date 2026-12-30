@@ -33,6 +33,7 @@ export type Coupling = {
     opening_n?: number;
     release_max_n?: number;
     service_c?: number;
+    rated_c?: number;
 };
 export declare const couplingInput: {
     description: string;
@@ -41,6 +42,7 @@ export declare const couplingInput: {
     required: string[];
     additionalProperties: boolean;
 };
+export declare function couplingTemperatureIssue(q: Coupling): string | undefined;
 export type FieldSiteResult = {
     x_n: number;
     y_n: number;
@@ -96,6 +98,61 @@ export declare function axialPull(q: Coupling, pose?: Pose): {
     conservative: boolean;
 };
 export declare function coupling(q: Coupling): {
+    limits: string[];
+    path?: ({
+        pose: Pose;
+        collision: true;
+    } | {
+        axial_pull_n?: [number, number] | undefined;
+        pull_basis?: string | undefined;
+        x_n: number;
+        y_n: number;
+        pull_n: number;
+        mx_nmm: number;
+        my_nmm: number;
+        yaw_nmm: number;
+        collision?: boolean;
+        pose: Pose;
+    })[] | undefined;
+    sampled_peaks?: {
+        collision_count?: number | undefined;
+        pull_n: number;
+        lateral_n: number;
+        abs_yaw_nmm: number;
+        abs_tilt_nmm: number;
+    } | undefined;
+    registration: {
+        at_equilibrium: boolean;
+        planar_response: "constrained-by-geometry";
+        rim_mm: number;
+        scope: string;
+        xy_yaw_stiffness_n_mm?: undefined;
+    } | {
+        at_equilibrium: boolean;
+        planar_response: string;
+        rim_mm: number;
+        xy_yaw_stiffness_n_mm: number[][];
+        scope: string;
+    };
+    half_turn_collision?: boolean | undefined;
+    status: string;
+    fixed_count: number;
+    moving_count: number;
+    assumption: string;
+    nominal_br_t: number;
+    br_t: [number, number];
+    pull_n: [number, number];
+    pull_basis: string;
+    seat: FieldResult;
+    seat_low: FieldResult;
+    seat_high: FieldResult;
+    half_turn_pull_n: number | undefined;
+} | {
+    status: string;
+    outside_temperature_rating: boolean;
+    limits: string[];
+};
+export declare function couplingField(q: Coupling): {
     limits: string[];
     path?: ({
         pose: Pose;

@@ -315,6 +315,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -428,6 +429,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -541,6 +543,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -657,6 +660,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -770,6 +774,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -883,411 +888,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
-    width_mm: number;
-    thickness_mm: number;
-    span_mm: number;
-    fixture: "cantilever" | "three_point";
-    printed: {
-        check?: string | undefined;
-        assumptions?: string[] | undefined;
-        profile_note?: string | undefined;
-        orientation?: string | undefined;
-        solid_by_shell?: boolean | undefined;
-        gross_i_mm4: number;
-        effective_i_mm4: number;
-        neutral_axis_mm: number;
-        relative_ei: number;
-        relative_mass: number;
-        shear_area_mm2: number;
-        scenarios: {
-            shell: number;
-            quadratic: number;
-            linear: number;
-        };
-        pattern?: string | undefined;
-        measured_core?: ({
-            source: string;
-            conditions: string;
-            exposure?: Exposure;
-            treatment?: Treatment;
-        } & {
-            fraction: number;
-        }) | undefined;
-        nominal_relative_ei?: number | undefined;
-        core_basis?: string | undefined;
-        basis: string;
-        skins_mm: {
-            wall: number;
-            top: number;
-            bottom: number;
-        };
-        axis: Axis;
-        infill_percent: number;
-    };
-    evidence: (({
-        source: string;
-        conditions: string;
-        exposure?: Exposure;
-        treatment?: Treatment;
-    } & {
-        status: "dense_control";
-        grade: string;
-        axis: Axis;
-        modulus_mpa: number;
-        low: number;
-        high: number;
-    }) | {
-        status: "estimate";
-        grade: string;
-        axis: Axis;
-        low: number;
-        high: number;
-        coverage: "multiple_formulations" | "single_point" | "one_formulation" | undefined;
-        modulus_mpa: number;
-        evidence: import("./estimate.js").Estimate;
-    } | {
-        note?: string | undefined;
-        exposure: Exposure;
-        room_humidity?: "not_measured" | undefined;
-        status: "reference";
-        grade: string;
-        axis: Axis;
-        modulus_mpa: number;
-        low: number;
-        high: number;
-        url: string;
-        sheet_sha256: string;
-        conditioning: string;
-        treatment: string;
-    })[];
-} | {
-    comparison?: {
-        basis: string;
-        sizing_basis?: string | undefined;
-        width_at_limit_mm?: number[] | undefined;
-        minimum_bending_modulus_mpa?: number | undefined;
-        required_ei_n_mm2?: number | undefined;
-        optional_test?: string | undefined;
-        reason?: string | undefined;
-        humidity?: string | undefined;
-        limit_mm: number;
-        relation: string;
-    } | undefined;
-    shear_mm: number[];
-    travel_mm: [number, number];
-    core_sensitivity_mm: (number | null)[];
-    sensitivity_mm?: [number, number] | undefined;
-    components: {
-        travel_mm: number;
-        bending_mm: number;
-        shear_mm: number;
-    }[];
-    bending_range_mm: number[];
-    outer_strain_range?: [number, number] | undefined;
-    nominal_skin_stress_range_mpa?: number[] | undefined;
-    bending_only_mm?: number | undefined;
-    outer_strain?: number | undefined;
-    nominal_skin_stress_mpa?: number | undefined;
-    limits: string;
-    shear: {
-        source: string;
-        conditions: string;
-        exposure?: Exposure;
-        treatment?: Treatment;
-    } & {
-        rigidity_n: [number, number];
-    };
-    finite_rotation?: {
-        status: string;
-        bounds: {
-            force_n: number;
-            travel_mm: number;
-            shear_mm: number;
-            root_strain: number;
-        }[];
-        force_n: [number, number];
-        travel_mm: [number, number];
-        max_root_strain: number;
-        limits: string;
-    } | undefined;
-    status: "estimate";
-    rigidity_n_mm2: number;
-    rigidity_range_n_mm2: [number, number];
-    stiffness_n_mm: [number, number];
-    model_check?: string | undefined;
-    open_end: string;
-    sensitivity: string;
-    assumption?: string | undefined;
-    condition_review?: string[] | undefined;
-    force_n?: number | undefined;
-    width_mm: number;
-    thickness_mm: number;
-    span_mm: number;
-    fixture: "cantilever" | "three_point";
-    printed: {
-        check?: string | undefined;
-        assumptions?: string[] | undefined;
-        profile_note?: string | undefined;
-        orientation?: string | undefined;
-        solid_by_shell?: boolean | undefined;
-        gross_i_mm4: number;
-        effective_i_mm4: number;
-        neutral_axis_mm: number;
-        relative_ei: number;
-        relative_mass: number;
-        shear_area_mm2: number;
-        scenarios: {
-            shell: number;
-            quadratic: number;
-            linear: number;
-        };
-        pattern?: string | undefined;
-        measured_core?: ({
-            source: string;
-            conditions: string;
-            exposure?: Exposure;
-            treatment?: Treatment;
-        } & {
-            fraction: number;
-        }) | undefined;
-        nominal_relative_ei?: number | undefined;
-        core_basis?: string | undefined;
-        basis: string;
-        skins_mm: {
-            wall: number;
-            top: number;
-            bottom: number;
-        };
-        axis: Axis;
-        infill_percent: number;
-    };
-    evidence: (({
-        source: string;
-        conditions: string;
-        exposure?: Exposure;
-        treatment?: Treatment;
-    } & {
-        status: "dense_control";
-        grade: string;
-        axis: Axis;
-        modulus_mpa: number;
-        low: number;
-        high: number;
-    }) | {
-        status: "estimate";
-        grade: string;
-        axis: Axis;
-        low: number;
-        high: number;
-        coverage: "multiple_formulations" | "single_point" | "one_formulation" | undefined;
-        modulus_mpa: number;
-        evidence: import("./estimate.js").Estimate;
-    } | {
-        note?: string | undefined;
-        exposure: Exposure;
-        room_humidity?: "not_measured" | undefined;
-        status: "reference";
-        grade: string;
-        axis: Axis;
-        modulus_mpa: number;
-        low: number;
-        high: number;
-        url: string;
-        sheet_sha256: string;
-        conditioning: string;
-        treatment: string;
-    })[];
-} | {
-    comparison?: {
-        basis: string;
-        sizing_basis?: string | undefined;
-        width_at_limit_mm?: number[] | undefined;
-        minimum_bending_modulus_mpa?: number | undefined;
-        required_ei_n_mm2?: number | undefined;
-        optional_test?: string | undefined;
-        reason?: string | undefined;
-        humidity?: string | undefined;
-        limit_mm: number;
-        relation: string;
-    } | undefined;
-    shear_mm: number[];
-    travel_mm: [number, number];
-    core_sensitivity_mm: (number | null)[];
-    sensitivity_mm?: [number, number] | undefined;
-    components: {
-        travel_mm: number;
-        bending_mm: number;
-        shear_mm: number;
-    }[];
-    bending_range_mm: number[];
-    outer_strain_range?: [number, number] | undefined;
-    nominal_skin_stress_range_mpa?: number[] | undefined;
-    bending_only_mm?: number | undefined;
-    outer_strain?: number | undefined;
-    nominal_skin_stress_mpa?: number | undefined;
-    limits: string;
-    shear_scenario: {
-        kga_n: [number, number];
-        basis: string;
-        g_over_e?: undefined;
-    };
-    finite_rotation?: {
-        status: string;
-        bounds: {
-            force_n: number;
-            travel_mm: number;
-            shear_mm: number;
-            root_strain: number;
-        }[];
-        force_n: [number, number];
-        travel_mm: [number, number];
-        max_root_strain: number;
-        limits: string;
-    } | undefined;
-    status: "estimate";
-    rigidity_n_mm2: number;
-    rigidity_range_n_mm2: [number, number];
-    stiffness_n_mm: [number, number];
-    model_check?: string | undefined;
-    open_end: string;
-    sensitivity: string;
-    assumption?: string | undefined;
-    condition_review?: string[] | undefined;
-    force_n?: number | undefined;
-    width_mm: number;
-    thickness_mm: number;
-    span_mm: number;
-    fixture: "cantilever" | "three_point";
-    printed: {
-        check?: string | undefined;
-        assumptions?: string[] | undefined;
-        profile_note?: string | undefined;
-        orientation?: string | undefined;
-        solid_by_shell?: boolean | undefined;
-        gross_i_mm4: number;
-        effective_i_mm4: number;
-        neutral_axis_mm: number;
-        relative_ei: number;
-        relative_mass: number;
-        shear_area_mm2: number;
-        scenarios: {
-            shell: number;
-            quadratic: number;
-            linear: number;
-        };
-        pattern?: string | undefined;
-        measured_core?: ({
-            source: string;
-            conditions: string;
-            exposure?: Exposure;
-            treatment?: Treatment;
-        } & {
-            fraction: number;
-        }) | undefined;
-        nominal_relative_ei?: number | undefined;
-        core_basis?: string | undefined;
-        basis: string;
-        skins_mm: {
-            wall: number;
-            top: number;
-            bottom: number;
-        };
-        axis: Axis;
-        infill_percent: number;
-    };
-    evidence: (({
-        source: string;
-        conditions: string;
-        exposure?: Exposure;
-        treatment?: Treatment;
-    } & {
-        status: "dense_control";
-        grade: string;
-        axis: Axis;
-        modulus_mpa: number;
-        low: number;
-        high: number;
-    }) | {
-        status: "estimate";
-        grade: string;
-        axis: Axis;
-        low: number;
-        high: number;
-        coverage: "multiple_formulations" | "single_point" | "one_formulation" | undefined;
-        modulus_mpa: number;
-        evidence: import("./estimate.js").Estimate;
-    } | {
-        note?: string | undefined;
-        exposure: Exposure;
-        room_humidity?: "not_measured" | undefined;
-        status: "reference";
-        grade: string;
-        axis: Axis;
-        modulus_mpa: number;
-        low: number;
-        high: number;
-        url: string;
-        sheet_sha256: string;
-        conditioning: string;
-        treatment: string;
-    })[];
-} | {
-    comparison?: {
-        basis: string;
-        sizing_basis?: string | undefined;
-        width_at_limit_mm?: number[] | undefined;
-        minimum_bending_modulus_mpa?: number | undefined;
-        required_ei_n_mm2?: number | undefined;
-        optional_test?: string | undefined;
-        reason?: string | undefined;
-        humidity?: string | undefined;
-        limit_mm: number;
-        relation: string;
-    } | undefined;
-    shear_mm: number[];
-    travel_mm: [number, number];
-    core_sensitivity_mm: (number | null)[];
-    sensitivity_mm?: [number, number] | undefined;
-    components: {
-        travel_mm: number;
-        bending_mm: number;
-        shear_mm: number;
-    }[];
-    bending_range_mm: number[];
-    outer_strain_range?: [number, number] | undefined;
-    nominal_skin_stress_range_mpa?: number[] | undefined;
-    bending_only_mm?: number | undefined;
-    outer_strain?: number | undefined;
-    nominal_skin_stress_mpa?: number | undefined;
-    limits: string;
-    shear_scenario: {
-        g_over_e: [number, number];
-        kga_n: [number, number];
-        basis: string;
-    };
-    finite_rotation?: {
-        status: string;
-        bounds: {
-            force_n: number;
-            travel_mm: number;
-            shear_mm: number;
-            root_strain: number;
-        }[];
-        force_n: [number, number];
-        travel_mm: [number, number];
-        max_root_strain: number;
-        limits: string;
-    } | undefined;
-    status: "estimate";
-    rigidity_n_mm2: number;
-    rigidity_range_n_mm2: [number, number];
-    stiffness_n_mm: [number, number];
-    model_check?: string | undefined;
-    open_end: string;
-    sensitivity: string;
-    assumption?: string | undefined;
-    condition_review?: string[] | undefined;
-    force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -1420,11 +1021,420 @@ export declare function beam(q: PrintedLoad & Stock & {
     rigidity_range_n_mm2: [number, number];
     stiffness_n_mm: [number, number];
     model_check?: string | undefined;
+    open_end: string;
+    sensitivity: string;
+    assumption?: string | undefined;
+    condition_review?: string[] | undefined;
+    force_n?: number | undefined;
+    humidity?: string | undefined;
+    width_mm: number;
+    thickness_mm: number;
+    span_mm: number;
+    fixture: "cantilever" | "three_point";
+    printed: {
+        check?: string | undefined;
+        assumptions?: string[] | undefined;
+        profile_note?: string | undefined;
+        orientation?: string | undefined;
+        solid_by_shell?: boolean | undefined;
+        gross_i_mm4: number;
+        effective_i_mm4: number;
+        neutral_axis_mm: number;
+        relative_ei: number;
+        relative_mass: number;
+        shear_area_mm2: number;
+        scenarios: {
+            shell: number;
+            quadratic: number;
+            linear: number;
+        };
+        pattern?: string | undefined;
+        measured_core?: ({
+            source: string;
+            conditions: string;
+            exposure?: Exposure;
+            treatment?: Treatment;
+        } & {
+            fraction: number;
+        }) | undefined;
+        nominal_relative_ei?: number | undefined;
+        core_basis?: string | undefined;
+        basis: string;
+        skins_mm: {
+            wall: number;
+            top: number;
+            bottom: number;
+        };
+        axis: Axis;
+        infill_percent: number;
+    };
+    evidence: (({
+        source: string;
+        conditions: string;
+        exposure?: Exposure;
+        treatment?: Treatment;
+    } & {
+        status: "dense_control";
+        grade: string;
+        axis: Axis;
+        modulus_mpa: number;
+        low: number;
+        high: number;
+    }) | {
+        status: "estimate";
+        grade: string;
+        axis: Axis;
+        low: number;
+        high: number;
+        coverage: "multiple_formulations" | "single_point" | "one_formulation" | undefined;
+        modulus_mpa: number;
+        evidence: import("./estimate.js").Estimate;
+    } | {
+        note?: string | undefined;
+        exposure: Exposure;
+        room_humidity?: "not_measured" | undefined;
+        status: "reference";
+        grade: string;
+        axis: Axis;
+        modulus_mpa: number;
+        low: number;
+        high: number;
+        url: string;
+        sheet_sha256: string;
+        conditioning: string;
+        treatment: string;
+    })[];
+} | {
+    comparison?: {
+        basis: string;
+        sizing_basis?: string | undefined;
+        width_at_limit_mm?: number[] | undefined;
+        minimum_bending_modulus_mpa?: number | undefined;
+        required_ei_n_mm2?: number | undefined;
+        optional_test?: string | undefined;
+        reason?: string | undefined;
+        humidity?: string | undefined;
+        limit_mm: number;
+        relation: string;
+    } | undefined;
+    shear_mm: number[];
+    travel_mm: [number, number];
+    core_sensitivity_mm: (number | null)[];
+    sensitivity_mm?: [number, number] | undefined;
+    components: {
+        travel_mm: number;
+        bending_mm: number;
+        shear_mm: number;
+    }[];
+    bending_range_mm: number[];
+    outer_strain_range?: [number, number] | undefined;
+    nominal_skin_stress_range_mpa?: number[] | undefined;
+    bending_only_mm?: number | undefined;
+    outer_strain?: number | undefined;
+    nominal_skin_stress_mpa?: number | undefined;
+    limits: string;
+    shear_scenario: {
+        kga_n: [number, number];
+        basis: string;
+        g_over_e?: undefined;
+    };
+    finite_rotation?: {
+        status: string;
+        bounds: {
+            force_n: number;
+            travel_mm: number;
+            shear_mm: number;
+            root_strain: number;
+        }[];
+        force_n: [number, number];
+        travel_mm: [number, number];
+        max_root_strain: number;
+        limits: string;
+    } | undefined;
+    status: "estimate";
+    rigidity_n_mm2: number;
+    rigidity_range_n_mm2: [number, number];
+    stiffness_n_mm: [number, number];
+    model_check?: string | undefined;
+    open_end: string;
+    sensitivity: string;
+    assumption?: string | undefined;
+    condition_review?: string[] | undefined;
+    force_n?: number | undefined;
+    humidity?: string | undefined;
+    width_mm: number;
+    thickness_mm: number;
+    span_mm: number;
+    fixture: "cantilever" | "three_point";
+    printed: {
+        check?: string | undefined;
+        assumptions?: string[] | undefined;
+        profile_note?: string | undefined;
+        orientation?: string | undefined;
+        solid_by_shell?: boolean | undefined;
+        gross_i_mm4: number;
+        effective_i_mm4: number;
+        neutral_axis_mm: number;
+        relative_ei: number;
+        relative_mass: number;
+        shear_area_mm2: number;
+        scenarios: {
+            shell: number;
+            quadratic: number;
+            linear: number;
+        };
+        pattern?: string | undefined;
+        measured_core?: ({
+            source: string;
+            conditions: string;
+            exposure?: Exposure;
+            treatment?: Treatment;
+        } & {
+            fraction: number;
+        }) | undefined;
+        nominal_relative_ei?: number | undefined;
+        core_basis?: string | undefined;
+        basis: string;
+        skins_mm: {
+            wall: number;
+            top: number;
+            bottom: number;
+        };
+        axis: Axis;
+        infill_percent: number;
+    };
+    evidence: (({
+        source: string;
+        conditions: string;
+        exposure?: Exposure;
+        treatment?: Treatment;
+    } & {
+        status: "dense_control";
+        grade: string;
+        axis: Axis;
+        modulus_mpa: number;
+        low: number;
+        high: number;
+    }) | {
+        status: "estimate";
+        grade: string;
+        axis: Axis;
+        low: number;
+        high: number;
+        coverage: "multiple_formulations" | "single_point" | "one_formulation" | undefined;
+        modulus_mpa: number;
+        evidence: import("./estimate.js").Estimate;
+    } | {
+        note?: string | undefined;
+        exposure: Exposure;
+        room_humidity?: "not_measured" | undefined;
+        status: "reference";
+        grade: string;
+        axis: Axis;
+        modulus_mpa: number;
+        low: number;
+        high: number;
+        url: string;
+        sheet_sha256: string;
+        conditioning: string;
+        treatment: string;
+    })[];
+} | {
+    comparison?: {
+        basis: string;
+        sizing_basis?: string | undefined;
+        width_at_limit_mm?: number[] | undefined;
+        minimum_bending_modulus_mpa?: number | undefined;
+        required_ei_n_mm2?: number | undefined;
+        optional_test?: string | undefined;
+        reason?: string | undefined;
+        humidity?: string | undefined;
+        limit_mm: number;
+        relation: string;
+    } | undefined;
+    shear_mm: number[];
+    travel_mm: [number, number];
+    core_sensitivity_mm: (number | null)[];
+    sensitivity_mm?: [number, number] | undefined;
+    components: {
+        travel_mm: number;
+        bending_mm: number;
+        shear_mm: number;
+    }[];
+    bending_range_mm: number[];
+    outer_strain_range?: [number, number] | undefined;
+    nominal_skin_stress_range_mpa?: number[] | undefined;
+    bending_only_mm?: number | undefined;
+    outer_strain?: number | undefined;
+    nominal_skin_stress_mpa?: number | undefined;
+    limits: string;
+    shear_scenario: {
+        g_over_e: [number, number];
+        kga_n: [number, number];
+        basis: string;
+    };
+    finite_rotation?: {
+        status: string;
+        bounds: {
+            force_n: number;
+            travel_mm: number;
+            shear_mm: number;
+            root_strain: number;
+        }[];
+        force_n: [number, number];
+        travel_mm: [number, number];
+        max_root_strain: number;
+        limits: string;
+    } | undefined;
+    status: "estimate";
+    rigidity_n_mm2: number;
+    rigidity_range_n_mm2: [number, number];
+    stiffness_n_mm: [number, number];
+    model_check?: string | undefined;
+    open_end: string;
+    sensitivity: string;
+    assumption?: string | undefined;
+    condition_review?: string[] | undefined;
+    force_n?: number | undefined;
+    humidity?: string | undefined;
+    width_mm: number;
+    thickness_mm: number;
+    span_mm: number;
+    fixture: "cantilever" | "three_point";
+    printed: {
+        check?: string | undefined;
+        assumptions?: string[] | undefined;
+        profile_note?: string | undefined;
+        orientation?: string | undefined;
+        solid_by_shell?: boolean | undefined;
+        gross_i_mm4: number;
+        effective_i_mm4: number;
+        neutral_axis_mm: number;
+        relative_ei: number;
+        relative_mass: number;
+        shear_area_mm2: number;
+        scenarios: {
+            shell: number;
+            quadratic: number;
+            linear: number;
+        };
+        pattern?: string | undefined;
+        measured_core?: ({
+            source: string;
+            conditions: string;
+            exposure?: Exposure;
+            treatment?: Treatment;
+        } & {
+            fraction: number;
+        }) | undefined;
+        nominal_relative_ei?: number | undefined;
+        core_basis?: string | undefined;
+        basis: string;
+        skins_mm: {
+            wall: number;
+            top: number;
+            bottom: number;
+        };
+        axis: Axis;
+        infill_percent: number;
+    };
+    evidence: (({
+        source: string;
+        conditions: string;
+        exposure?: Exposure;
+        treatment?: Treatment;
+    } & {
+        status: "dense_control";
+        grade: string;
+        axis: Axis;
+        modulus_mpa: number;
+        low: number;
+        high: number;
+    }) | {
+        status: "estimate";
+        grade: string;
+        axis: Axis;
+        low: number;
+        high: number;
+        coverage: "multiple_formulations" | "single_point" | "one_formulation" | undefined;
+        modulus_mpa: number;
+        evidence: import("./estimate.js").Estimate;
+    } | {
+        note?: string | undefined;
+        exposure: Exposure;
+        room_humidity?: "not_measured" | undefined;
+        status: "reference";
+        grade: string;
+        axis: Axis;
+        modulus_mpa: number;
+        low: number;
+        high: number;
+        url: string;
+        sheet_sha256: string;
+        conditioning: string;
+        treatment: string;
+    })[];
+} | {
+    comparison?: {
+        basis: string;
+        sizing_basis?: string | undefined;
+        width_at_limit_mm?: number[] | undefined;
+        minimum_bending_modulus_mpa?: number | undefined;
+        required_ei_n_mm2?: number | undefined;
+        optional_test?: string | undefined;
+        reason?: string | undefined;
+        humidity?: string | undefined;
+        limit_mm: number;
+        relation: string;
+    } | undefined;
+    shear_mm: number[];
+    travel_mm: [number, number];
+    core_sensitivity_mm: (number | null)[];
+    sensitivity_mm?: [number, number] | undefined;
+    components: {
+        travel_mm: number;
+        bending_mm: number;
+        shear_mm: number;
+    }[];
+    bending_range_mm: number[];
+    outer_strain_range?: [number, number] | undefined;
+    nominal_skin_stress_range_mpa?: number[] | undefined;
+    bending_only_mm?: number | undefined;
+    outer_strain?: number | undefined;
+    nominal_skin_stress_mpa?: number | undefined;
+    limits: string;
+    shear: {
+        source: string;
+        conditions: string;
+        exposure?: Exposure;
+        treatment?: Treatment;
+    } & {
+        rigidity_n: [number, number];
+    };
+    finite_rotation?: {
+        status: string;
+        bounds: {
+            force_n: number;
+            travel_mm: number;
+            shear_mm: number;
+            root_strain: number;
+        }[];
+        force_n: [number, number];
+        travel_mm: [number, number];
+        max_root_strain: number;
+        limits: string;
+    } | undefined;
+    status: "estimate";
+    rigidity_n_mm2: number;
+    rigidity_range_n_mm2: [number, number];
+    stiffness_n_mm: [number, number];
+    model_check?: string | undefined;
     open_end?: undefined;
     sensitivity: string;
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -1559,6 +1569,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -1693,6 +1704,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2109,6 +2121,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2244,6 +2257,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2379,6 +2393,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2517,6 +2532,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2652,6 +2668,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2787,6 +2804,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2905,8 +2923,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     next: string;
 } | {
     interface: string;
-    nominal_skin_stress_mpa?: number | undefined;
     nominal_skin_stress_range_mpa?: number[] | undefined;
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -2953,6 +2971,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -2996,8 +3015,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -3039,6 +3058,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -3073,6 +3093,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3116,8 +3137,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -3159,6 +3180,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -3190,6 +3212,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3233,8 +3256,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -3276,6 +3299,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -3307,6 +3331,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3350,8 +3375,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -3393,6 +3418,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -3427,6 +3453,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3470,8 +3497,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -3513,6 +3540,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -3544,6 +3572,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3587,8 +3616,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa: number;
     nominal_skin_stress_range_mpa: number[];
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -3630,6 +3659,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     core_inertia_fraction: number;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
     travel_mm: (number | undefined)[];
     force_at_travel_n: [number, number];
     limits: string;
@@ -3661,6 +3691,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3704,8 +3735,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa?: number | undefined;
     nominal_skin_stress_range_mpa?: number[] | undefined;
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -3770,6 +3801,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     outer_strain_range?: [number, number] | undefined;
     bending_only_mm?: number | undefined;
     outer_strain?: number | undefined;
+    nominal_skin_stress_mpa?: number | undefined;
     limits: string;
     shear: {
         source: string;
@@ -3802,6 +3834,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3845,8 +3878,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa?: number | undefined;
     nominal_skin_stress_range_mpa?: number[] | undefined;
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -3911,6 +3944,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     outer_strain_range?: [number, number] | undefined;
     bending_only_mm?: number | undefined;
     outer_strain?: number | undefined;
+    nominal_skin_stress_mpa?: number | undefined;
     limits: string;
     shear_scenario: {
         kga_n: [number, number];
@@ -3940,6 +3974,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -3983,8 +4018,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa?: number | undefined;
     nominal_skin_stress_range_mpa?: number[] | undefined;
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -4049,6 +4084,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     outer_strain_range?: [number, number] | undefined;
     bending_only_mm?: number | undefined;
     outer_strain?: number | undefined;
+    nominal_skin_stress_mpa?: number | undefined;
     limits: string;
     shear_scenario: {
         g_over_e: [number, number];
@@ -4078,6 +4114,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -4121,8 +4158,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa?: number | undefined;
     nominal_skin_stress_range_mpa?: number[] | undefined;
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -4187,6 +4224,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     outer_strain_range?: [number, number] | undefined;
     bending_only_mm?: number | undefined;
     outer_strain?: number | undefined;
+    nominal_skin_stress_mpa?: number | undefined;
     limits: string;
     shear: {
         source: string;
@@ -4219,6 +4257,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -4262,8 +4301,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa?: number | undefined;
     nominal_skin_stress_range_mpa?: number[] | undefined;
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -4328,6 +4367,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     outer_strain_range?: [number, number] | undefined;
     bending_only_mm?: number | undefined;
     outer_strain?: number | undefined;
+    nominal_skin_stress_mpa?: number | undefined;
     limits: string;
     shear_scenario: {
         kga_n: [number, number];
@@ -4357,6 +4397,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;
@@ -4400,8 +4441,8 @@ export declare function beam(q: PrintedLoad & Stock & {
     };
 } | {
     interface: string;
-    nominal_skin_stress_mpa?: number | undefined;
     nominal_skin_stress_range_mpa?: number[] | undefined;
+    core_stress_range_mpa?: number[] | undefined;
     evidence: (({
         source: string;
         conditions: string;
@@ -4466,6 +4507,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     outer_strain_range?: [number, number] | undefined;
     bending_only_mm?: number | undefined;
     outer_strain?: number | undefined;
+    nominal_skin_stress_mpa?: number | undefined;
     limits: string;
     shear_scenario: {
         g_over_e: [number, number];
@@ -4495,6 +4537,7 @@ export declare function beam(q: PrintedLoad & Stock & {
     assumption?: string | undefined;
     condition_review?: string[] | undefined;
     force_n?: number | undefined;
+    humidity?: string | undefined;
     width_mm: number;
     thickness_mm: number;
     span_mm: number;

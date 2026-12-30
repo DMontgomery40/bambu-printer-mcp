@@ -4,6 +4,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inspectPrintFile } from '../safety/print-file.js';
 import { normalizeMaterial, normalizeModel } from '../safety/limits.js';
+import { definedPlates } from './prime-tower-placement.js';
 const MAX_BYTES = 100000000;
 const SUPPORTED_OPTIONS = new Set([
     'arrange', 'orient', 'loadFilaments', 'filamentColours', 'bedType',
@@ -71,9 +72,37 @@ function remoteBedType(value) {
         hot_plate: 'High Temp Plate', high_temp_plate: 'High Temp Plate',
     };
     const key = typeof value === 'string' ? value.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
-    if (typeof names[key] !== 'string')
-        throw new Error('Unsupported remote bed type; use textured_plate, cool_plate, engineering_plate, or hot_plate.');
+    if (typeof names[key] !== 'string') {
+        throw new Error(`Unsupported remote bed type${key ? ` "${key}"` : ''}; orca-slicer-api supports textured_plate, cool_plate, engineering_plate, or hot_plate (use a local slicer for SuperTack or 3D Effect plates).`);
+    }
     return names[key];
+}
+/** Validate remote slicing capabilities, profiles, bed type, and layout before recording recipes or uploading. */
+export async function validateRemoteSliceRequest(input) {
+    const options = input.options ?? {};
+    const plate = validateRemoteSliceOptions(options);
+    if (input.filamentPaths.length !== 1 || (options.filamentColours && options.filamentColours.length !== 1)) {
+        throw new Error('orca-slicer-api supports exactly one filament slot; multi-slot projects require a local slicer.');
+    }
+    const ext = path.extname(input.inputPath).toLowerCase();
+    if (!['.stl', '.3mf'].includes(ext))
+        throw new Error('Remote slicing supports only STL or 3MF input.');
+    if (ext === '.3mf' && options.arrange !== true && await definedPlates(input.inputPath) > 1) {
+        throw new Error('Remote slicing cannot preserve multi-plate layouts without rearranging; use a local slicer for multi-plate 3MF projects.');
+    }
+    const machine = JSON.parse(await fs.readFile(input.machinePath, 'utf8'));
+    const filament = JSON.parse(await fs.readFile(input.filamentPaths[0], 'utf8'));
+    const processProfile = JSON.parse(await fs.readFile(input.processPath, 'utf8'));
+    const bedType = remoteBedType(options.bedType ?? processProfile.curr_bed_type ?? 'textured_plate');
+    const model = normalizeModel(machine.printer_model);
+    const nozzles = Array.isArray(machine.nozzle_diameter) ? machine.nozzle_diameter.map(Number) : [];
+    const materialValues = Array.isArray(filament.filament_type) ? filament.filament_type : [];
+    const materials = materialValues.map(normalizeMaterial);
+    if (!model || !nozzles.length || nozzles.some((n) => ![0.2, 0.4, 0.6, 0.8].includes(n)) ||
+        materials.length !== 1 || !materials[0]) {
+        throw new Error('Remote slicing requires explicit model, nozzle and single-material metadata in the prepared profiles.');
+    }
+    return { plate, bedType, model, nozzles, materials: materials, ext };
 }
 async function readResponse(response, limit) {
     const size = Number(response.headers.get('content-length'));
@@ -114,23 +143,8 @@ async function readJob(response) {
 /** Upload only locally prepared profiles, then inspect the exact downloaded 3MF. */
 export async function sliceWithOrcaApi(input) {
     const options = input.options ?? {};
-    const plate = validateRemoteSliceOptions(options);
-    if (input.filamentPaths.length !== 1 || (options.filamentColours && options.filamentColours.length !== 1)) {
-        throw new Error('orca-slicer-api supports exactly one filament slot; multi-slot projects require a local slicer.');
-    }
+    const { plate, bedType, model, nozzles, materials, ext } = await validateRemoteSliceRequest(input);
     const config = configuration();
-    const machine = JSON.parse(await fs.readFile(input.machinePath, 'utf8'));
-    const filament = JSON.parse(await fs.readFile(input.filamentPaths[0], 'utf8'));
-    const processProfile = JSON.parse(await fs.readFile(input.processPath, 'utf8'));
-    const bedType = remoteBedType(options.bedType ?? processProfile.curr_bed_type ?? 'textured_plate');
-    const model = normalizeModel(machine.printer_model);
-    const nozzles = Array.isArray(machine.nozzle_diameter) ? machine.nozzle_diameter.map(Number) : [];
-    const materialValues = Array.isArray(filament.filament_type) ? filament.filament_type : [];
-    const materials = materialValues.map(normalizeMaterial);
-    if (!model || !nozzles.length || nozzles.some((n) => ![0.2, 0.4, 0.6, 0.8].includes(n)) ||
-        materials.length !== 1 || !materials[0]) {
-        throw new Error('Remote slicing requires explicit model, nozzle and single-material metadata in the prepared profiles.');
-    }
     const controller = new AbortController();
     let timedOut = false;
     const deadline = setTimeout(() => { timedOut = true; controller.abort(); }, config.timeout);
@@ -159,9 +173,6 @@ export async function sliceWithOrcaApi(input) {
         return response;
     };
     try {
-        const ext = path.extname(input.inputPath).toLowerCase();
-        if (!['.stl', '.3mf'].includes(ext))
-            throw new Error('Remote slicing supports only STL or 3MF input.');
         const bytes = await fs.readFile(input.inputPath);
         if (bytes.length > MAX_BYTES)
             throw new Error('Remote slicing input exceeds the 100 MB upstream limit.');

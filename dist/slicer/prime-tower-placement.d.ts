@@ -6,6 +6,8 @@ export interface PlateRect {
 }
 /** How many build plates a 3MF lays its objects out on; 0 when it does not say. */
 export declare function definedPlates(threeMfPath: string): Promise<number>;
+/** 1-based plate numbers declared in Metadata/model_settings.config that hold at least one object. */
+export declare function occupiedPlates(threeMfPath: string): Promise<number[]>;
 /** The plates of a sliced 3MF that hold G-code, 1-based. */
 export declare function slicedPlates(threeMfPath: string): Promise<number[]>;
 /**
@@ -24,7 +26,9 @@ export declare function extractPlateFootprints(threeMfPath: string, plate?: numb
  * The footprints on each plate once fitPlatesToBed has placed them on this bed, plate 1 first. With one plate
  * selected the others come back empty, since nothing on them is sliced.
  */
-export declare function fittedPlateFootprints(threeMfPath: string, plate: number | undefined, printableArea: unknown, workDir: string): Promise<PlateRect[][]>;
+export declare function fittedPlateFootprints(threeMfPath: string, plate: number | undefined, printableArea: unknown, workDir: string, fitToBed?: boolean): Promise<PlateRect[][]>;
+/** Whether a saved prime tower origin (x, y) fits inside this machine's bed and shared nozzle reach. */
+export declare function isTowerPositionReachable(machineFlat: Record<string, unknown>, processFlat: Record<string, unknown>, x: number, y: number): boolean;
 /**
  * When a multi-material plate has no explicit `wipe_tower_x`/`wipe_tower_y` and Bambu Studio's
  * default prime tower position collides with a model or bed exclusion zone, deterministically

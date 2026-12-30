@@ -2678,7 +2678,7 @@ function writeTemplateJsonFixture(
 // `behaviour` "stall" logs a line and then waits at 0% CPU, as Bambu Studio does behind AppKit's modal alert;
 // "busy" computes silently for 2.5 s before writing its output. Each run records its CFFIXED_USER_HOME.
 async function createFakeBambuSlicer({ result, exitCode = 0, machine = {}, behaviour } = {}) {
-  const fixtureZip=await new JSZip().file('fixture.txt','fake sliced 3mf').generateAsync({type:'base64'});
+  const fixtureZip=await new JSZip().file('fixture.txt','fake sliced 3mf').file('Metadata/plate_1.gcode','; fixture\n').generateAsync({type:'base64'});
   const tempDir = trackedMkdtempSync(path.join(os.tmpdir(), "bambu-mcp-template-slicer-"));
   const fakeSlicerPath = path.join(tempDir, "fake-slicer.mjs");
   const argsOutPath = path.join(tempDir, "args.json");
@@ -2976,7 +2976,7 @@ if (${JSON.stringify(helper)} === "group") {
 await new Promise(resolve => setTimeout(resolve, ${holdMs} || 400));
 if (refused) process.exit(156);
 const {default:JSZip}=await import(${JSON.stringify(new URL('../node_modules/jszip/lib/index.js',import.meta.url).href)});
-fs.writeFileSync(path.join(outputDir,args[args.indexOf("--export-3mf")+1]),await new JSZip().file('fixture.txt','sliced '+input).generateAsync({type:'nodebuffer'}));
+fs.writeFileSync(path.join(outputDir,args[args.indexOf("--export-3mf")+1]),await new JSZip().file('fixture.txt','sliced '+input).file('Metadata/plate_1.gcode','; fixture\n').generateAsync({type:'nodebuffer'}));
 `);
   if (native) await nativeFixture(fakeSlicer.fakeSlicerPath);
   const transport = new StdioClientTransport({

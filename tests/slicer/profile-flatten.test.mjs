@@ -137,7 +137,7 @@ test("STLManipulator flattening uses the active slicer_path profile root", async
   });
 
   const fixturePath=path.join(tempDir,"fixture.3mf");
-  await fs.writeFile(fixturePath,await new JSZip().file("fixture.txt","fake 3mf").generateAsync({type:"nodebuffer"}));
+  await fs.writeFile(fixturePath,await new JSZip().file("fixture.txt","fake 3mf").file("Metadata/plate_1.gcode","; fixture\n").generateAsync({type:"nodebuffer"}));
   await fs.writeFile(
     activeSlicerPath,
     [
