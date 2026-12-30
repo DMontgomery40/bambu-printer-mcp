@@ -101,6 +101,8 @@ export interface PaintLimits {
     totalBytes: number;
 }
 export declare const PAINT_LIMITS: PaintLimits;
+/** Total filament slots declared across all Bambu Studio / OrcaSlicer project_settings.config arrays. */
+export declare function declaredFilamentCount(config: Record<string, unknown>): number;
 export interface PlateLayout {
     /** 1-based plate number. */
     number: number;

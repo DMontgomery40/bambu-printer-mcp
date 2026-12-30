@@ -180,9 +180,15 @@ async function readPainting(zip, paths, limits) {
     }
     return { painting: result, unread };
 }
+/** Total filament slots declared across all Bambu Studio / OrcaSlicer project_settings.config arrays. */
+export function declaredFilamentCount(config) {
+    const len = (key) => (Array.isArray(config[key]) ? config[key].length : 0);
+    return Math.max(0, len("filament_settings_id"), len("filament_type"), len("filament_ids"), len("filament_id"), len("filament_diameter"), len("filament_colour"));
+}
 function projectFilaments(config) {
     const list = (key) => Array.isArray(config[key]) ? config[key].map(String) : [];
-    return { colours: list("filament_colour"), materials: list("filament_type"), ids: list("filament_ids"), config };
+    const ids = list("filament_ids");
+    return { colours: list("filament_colour"), materials: list("filament_type"), ids: ids.length ? ids : list("filament_id"), config };
 }
 function describe(index, project, name) {
     const colour = /^#?([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?$/.exec(project.colours[index - 1]?.trim() ?? "");
@@ -236,8 +242,9 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
     const parsedModel = typeof model === "string" || Buffer.isBuffer(model) ? parse3mfModel(model) : model;
     const { config, studioProject } = await studioSettings(zip, parsedModel, options.projectConfig);
     const project = projectFilaments(config);
-    const declared = Math.min(MAX_FILAMENT, Math.max(project.colours.length, project.materials.length, project.ids.length, options.declaredCount ?? 0));
+    const declared = Math.min(MAX_FILAMENT, Math.max(declaredFilamentCount(config), options.declaredCount ?? 0));
     const valid = (index) => index !== undefined && Number.isInteger(index) && index >= 1 && index <= MAX_FILAMENT && (!declared || index <= declared);
+    const orderedPlates = [...plates].sort((a, b) => a.number - b.number);
     const objects = new Map(readModelObjects(settings).map(object => [object.id, object]));
     const componentRefs = parsedModel.componentRefs;
     const rootMeshes = parsedModel.rootMeshes;
@@ -272,11 +279,13 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
         else
             printableItems.set(objectId, [printable]);
     });
-    // Resolve explicit instance_id ownership across all plates before assigning unspecified copies so a plate
-    // omitting instance_id never steals copies explicitly owned by another plate or duplicates copies across plates.
+    // Resolve explicit instance_id ownership across all plates (in deterministic numeric plate order) before assigning
+    // unspecified copies. For build_items/mesh export, unclaimed copies are allocated disjointly so no copy exports twice;
+    // for filament safety, when multiple plates omit instance_id for the same object, every ambiguous plate conservatively
+    // considers all unclaimed copies of that object so plate ordering can never drop a printable material slot.
     const claimedInstances = new Map();
     const unspecifiedPlateCount = new Map();
-    for (const plate of plates) {
+    for (const plate of orderedPlates) {
         const plateUnspecified = new Set();
         for (const copy of plate.instances ?? []) {
             if (copy.instanceId !== undefined) {
@@ -295,31 +304,43 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
             unspecifiedPlateCount.set(oid, (unspecifiedPlateCount.get(oid) ?? 0) + 1);
         }
     }
+    const unclaimedSnapshot = new Map();
     const unclaimedPools = new Map();
     for (const [oid, indices] of objectItems) {
         const claimed = claimedInstances.get(oid);
-        unclaimedPools.set(oid, indices.map((_, k) => k).filter(k => !claimed?.has(k)));
+        const unclaimed = indices.map((_, k) => k).filter(k => !claimed?.has(k));
+        unclaimedSnapshot.set(oid, unclaimed);
+        unclaimedPools.set(oid, [...unclaimed]);
     }
     const resolvedPlateInstances = new Map();
-    for (const plate of plates) {
+    for (const plate of orderedPlates) {
         if (!plate.instances?.length)
             continue;
         const resolved = [];
         for (const copy of plate.instances) {
             if (copy.instanceId !== undefined) {
-                resolved.push({ objectId: copy.objectId, resolvedCopyIndices: [copy.instanceId] });
+                resolved.push({ objectId: copy.objectId, itemCopyIndices: [copy.instanceId], filamentCopyIndices: [copy.instanceId] });
             }
             else if (!objectItems.has(copy.objectId)) {
                 resolved.push({ objectId: copy.objectId });
             }
             else {
+                const allUnclaimed = unclaimedSnapshot.get(copy.objectId) ?? [];
                 const pool = unclaimedPools.get(copy.objectId) ?? [];
                 if ((unspecifiedPlateCount.get(copy.objectId) ?? 0) > 1) {
                     const next = pool.shift();
-                    resolved.push({ objectId: copy.objectId, resolvedCopyIndices: next !== undefined ? [next] : [] });
+                    resolved.push({
+                        objectId: copy.objectId,
+                        itemCopyIndices: next !== undefined ? [next] : [],
+                        filamentCopyIndices: [...allUnclaimed],
+                    });
                 }
                 else {
-                    resolved.push({ objectId: copy.objectId, resolvedCopyIndices: [...pool] });
+                    resolved.push({
+                        objectId: copy.objectId,
+                        itemCopyIndices: [...allUnclaimed],
+                        filamentCopyIndices: [...allUnclaimed],
+                    });
                 }
             }
         }
@@ -335,9 +356,9 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
         const flags = printableItems.get(copy.objectId);
         if (!flags)
             return true;
-        if (copy.resolvedCopyIndices === undefined)
+        if (copy.filamentCopyIndices === undefined)
             return flags.some(Boolean);
-        return copy.resolvedCopyIndices.some(idx => flags[idx] !== false);
+        return copy.filamentCopyIndices.some(idx => flags[idx] !== false);
     };
     const rangeExtruders = new Map();
     const ranges = await configText(zip, "Metadata/layer_config_ranges.xml");
@@ -348,7 +369,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
     }
     const toolChanges = parseCustomGcodePerLayer(await configText(zip, "Metadata/custom_gcode_per_layer.xml"));
     // Bounded recursive component resolver so nested components (root-only or external sub-models) discover every leaf
-    // mesh file for paint scanning and fail closed (marking the plate incomplete) on unread/deep/cyclic assemblies.
+    // mesh file for paint scanning and fail closed (marking the plate incomplete) on missing/empty/wrong-ID/unread/deep/cyclic assemblies.
     const ROOT_MODEL = "3D/3dmodel.model";
     const loadedModels = new Map([[ROOT_MODEL, parsedModel]]);
     let modelBytesTotal = 0;
@@ -373,10 +394,6 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
         if (bytes.length > limits.meshBytes || (modelBytesTotal += bytes.length) > limits.totalBytes) {
             loadedModels.set(modelPath, "unread");
             return "unread";
-        }
-        if (!bytes.includes("component")) {
-            loadedModels.set(modelPath, "leaf_only");
-            return "leaf_only";
         }
         try {
             const parsed = parse3mfModel(bytes, modelPath);
@@ -409,22 +426,20 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                 return;
             }
             const loaded = await loadModelForComponents(modelPath);
-            if (loaded === "unread") {
+            if (loaded === "unread" || loaded === "missing") {
                 unresolved = true;
                 return;
             }
-            if (loaded === "leaf_only" || loaded === "missing") {
-                if (!seenLeaves.has(nodeKey)) {
-                    seenLeaves.add(nodeKey);
-                    leaves.push({ path: modelPath, objectId });
-                }
+            const hasMesh = loaded.rootMeshes.has(objectId);
+            const children = loaded.componentRefs.get(objectId);
+            if (!hasMesh && !children?.length) {
+                unresolved = true;
                 return;
             }
-            if (loaded.rootMeshes.has(objectId) && !seenLeaves.has(nodeKey)) {
+            if (hasMesh && !seenLeaves.has(nodeKey)) {
                 seenLeaves.add(nodeKey);
                 leaves.push({ path: modelPath, objectId });
             }
-            const children = loaded.componentRefs.get(objectId);
             if (children?.length) {
                 ancestors.add(nodeKey);
                 for (const child of children) {
@@ -455,7 +470,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
         }
     };
     for (const sliced of [false, true])
-        for (const plate of plates)
+        for (const plate of orderedPlates)
             if (!!plate.slicedFilamentIds === sliced) {
                 for (const objectId of plate.objectIds)
                     await collectObjectPaintPaths(objectId);
@@ -490,8 +505,8 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                 const indices = objectItems.get(copy.objectId);
                 if (!indices)
                     continue;
-                if (copy.resolvedCopyIndices !== undefined) {
-                    for (const k of copy.resolvedCopyIndices) {
+                if (copy.itemCopyIndices !== undefined) {
+                    for (const k of copy.itemCopyIndices) {
                         const itemIndex = indices[k];
                         if (itemIndex !== undefined)
                             items.add(itemIndex);
@@ -507,7 +522,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                 items.add(index); });
         return items;
     };
-    for (const plate of plates) {
+    for (const plate of orderedPlates) {
         const items = plateItemsOf(plate);
         plateItems.set(plate.number, [...items].sort((a, b) => a - b));
         // Each model part of the plate's objects once, in its own filament: what a client colours when it draws the plate.
@@ -706,9 +721,19 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
         // each mesh uses project feature filaments (else filament 1) unless completely painted over,
         // plus any painted states and the unread-mesh fallback.
         const unconfiguredHandled = new Set();
+        const unconfiguredCandidateIds = new Set();
         for (const index of items) {
             const objectId = itemObject[index];
-            if (!objectId || buildItems[index]?.printable === false || objects.has(objectId) || unconfiguredHandled.has(objectId))
+            if (objectId && buildItems[index]?.printable !== false && !objects.has(objectId))
+                unconfiguredCandidateIds.add(objectId);
+        }
+        for (const copy of resolvedCopies ?? []) {
+            if (!objects.has(copy.objectId) && objectItems.has(copy.objectId) && printableResolvedCopy(copy)) {
+                unconfiguredCandidateIds.add(copy.objectId);
+            }
+        }
+        for (const objectId of unconfiguredCandidateIds) {
+            if (unconfiguredHandled.has(objectId))
                 continue;
             unconfiguredHandled.add(objectId);
             const objRefs = componentRefs.get(objectId);

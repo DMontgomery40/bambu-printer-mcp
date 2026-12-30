@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readSafe3mfArchive } from "../safety/archive.js";
-import { PAINT_LIMITS, plateFilaments } from "../counterpart/plate-filaments.js";
+import { declaredFilamentCount, PAINT_LIMITS, plateFilaments } from "../counterpart/plate-filaments.js";
 import { parse3mfModel, parseModelSettingsConfig } from "./xml-scan.js";
 import { catalog } from "../cad/grade-book.js";
 import { expandedResin, familyIncludes, key, proposalMaterial } from "../cad/grade-labels.js";
@@ -124,6 +124,7 @@ async function extractUsedSlots(zip, settingsXml, parsedModel, plate, slotCount,
         });
         allLayouts.push({ number, objectIds, ...(instances.length ? { instances } : {}) });
     }
+    allLayouts.sort((a, b) => a.number - b.number);
     let targetPlateNumbers;
     if (!allLayouts.length) {
         if (parsedSettings.plates.length > 0 && plate && plate > 0)
@@ -196,7 +197,7 @@ export async function inspectProjectFilaments(inputPath, plate) {
     const ids = arr("filament_settings_id"), types = arr("filament_type");
     const filIdsPlural = arr("filament_ids"), filIdsSingle = arr("filament_id");
     const diams = arr("filament_diameter"), cols = arr("filament_colour");
-    const count = Math.max(0, ids.length, types.length, filIdsPlural.length, filIdsSingle.length, diams.length, cols.length);
+    const count = declaredFilamentCount(data);
     // Process-only project_settings.config (no filament arrays): keep saved process choices without failing.
     if (count === 0)
         return undefined;
