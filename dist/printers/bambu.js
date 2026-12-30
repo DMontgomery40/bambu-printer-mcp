@@ -800,7 +800,6 @@ class ClearedErrorRecords {
     constructor(dir) {
         this.dir = dir;
         this.entries = new Map();
-        this.unsaved = new Map();
     }
     snapshot(serial) {
         if (!this.dir) {
@@ -816,14 +815,6 @@ class ClearedErrorRecords {
             for (const code of item.codes)
                 codes.add(code);
             tokens.push(item.token);
-        }
-        const localUnsaved = this.unsaved.get(serial);
-        if (localUnsaved) {
-            for (const item of localUnsaved) {
-                for (const code of item.codes)
-                    codes.add(code);
-                tokens.push(`mem:${item.id}`);
-            }
         }
         if (!codes.size)
             return undefined;
@@ -859,18 +850,14 @@ class ClearedErrorRecords {
         if (!acknowledgedTokens.length)
             return;
         const ackSet = new Set(acknowledgedTokens);
-        const prune = (map) => {
-            const list = map.get(serial);
-            if (!list)
-                return;
+        const list = this.entries.get(serial);
+        if (list) {
             const remaining = list.filter(item => !ackSet.has(`mem:${item.id}`));
             if (remaining.length)
-                map.set(serial, remaining);
+                this.entries.set(serial, remaining);
             else
-                map.delete(serial);
-        };
-        prune(this.entries);
-        prune(this.unsaved);
+                this.entries.delete(serial);
+        }
         if (!this.dir)
             return;
         const sDir = this.serialDir(serial);
@@ -894,7 +881,6 @@ class ClearedErrorRecords {
     }
     delete(serial) {
         const had = this.entries.delete(serial);
-        this.unsaved.delete(serial);
         if (this.dir) {
             const sDir = this.serialDir(serial);
             try {
@@ -923,17 +909,19 @@ class ClearedErrorRecords {
             return;
         const sDir = this.serialDir(serial);
         const file = path.join(sDir, `${occurrence.id}.json`);
+        const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
         try {
             mkdirSync(sDir, { recursive: true, mode: 0o700 });
-            const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
             writeFileSync(temporary, JSON.stringify({ version: 1, id: occurrence.id, serial, codes: occurrence.codes }), { mode: 0o600 });
             renameSync(temporary, file);
         }
         catch (error) {
-            const list = this.unsaved.get(serial) ?? [];
-            list.push(occurrence);
-            this.unsaved.set(serial, list);
-            console.error(`Could not save pending HMS clear confirmation for ${serial.replace(/\s+/g, " ")}: ${error.message}. Confirmation still applies until this server restarts.`);
+            try {
+                rmSync(temporary, { force: true });
+            }
+            catch { /* ignore cleanup error */ }
+            throw new Error(`Could not persist pending HMS clear confirmation for ${serial.replace(/\s+/g, " ")} (${error.message}). ` +
+                "No clear command was sent; fix permissions or BAMBU_HMS_CLEAR_STATE_DIR and retry.");
         }
     }
     readDir(serial) {

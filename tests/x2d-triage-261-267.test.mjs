@@ -172,25 +172,28 @@ test("#261: pending HMS clear confirmation persists across server restarts and s
   });
 });
 
-test("#261: ClearedErrorRecords fails closed on unwritable directory and corrupt JSON", async () => {
+test("#261: ClearedErrorRecords aborts clear dispatch on unwritable directory and fails closed on corrupt JSON", async () => {
   await withTempDir(async dir => {
     const serial = "20PTEST00000002";
-    // Point hmsClearStateDir under a regular file so mkdir/save fails with ENOTDIR.
-    const blockerFile = path.join(dir, "not-a-dir");
-    fs.writeFileSync(blockerFile, "x");
-    const unwritable = new BambuImplementation(async () => true, { hmsClearStateDir: path.join(blockerFile, "sub") });
-    unwritable.clearedErrors.add(serial, ["print_error:42"]);
-    const unwritablePending = unwritable.clearedErrors.get(serial);
-    assert.ok(unwritablePending?.includes("print_error:42"), `expected in-memory code kept, got ${JSON.stringify(unwritablePending)}`);
-
-    // Read-only parent directory (readdir sees ENOENT for serial subdir, mkdir fails EACCES):
-    // must still keep the unsaved code in memory instead of returning undefined.
+    // Read-only parent directory must refuse clearHmsErrors before sending any command.
     const roDir = path.join(dir, "ro-dir");
     fs.mkdirSync(roDir, { mode: 0o500 });
     try {
       const roPrinter = new BambuImplementation(async () => true, { hmsClearStateDir: roDir });
-      roPrinter.clearedErrors.add(serial, ["print_error:43"]);
-      assert.deepEqual(roPrinter.clearedErrors.get(serial), ["print_error:43"]);
+      let published = 0;
+      roPrinter.getSafetyStatus = async () => ({
+        connected: true,
+        serial,
+        observedSerial: serial,
+        model: "x2d",
+        raw: { gcode_state: "FAILED", task_id: "9", subtask_name: "part", print_error: 43, hms: [] },
+      });
+      roPrinter.getPrinter = async () => ({ publish: async () => { published++; } });
+      await assert.rejects(
+        roPrinter.clearHmsErrors("127.0.0.1", serial, "DUMMY"),
+        /Could not persist pending HMS clear confirmation.*No clear command was sent/
+      );
+      assert.equal(published, 0, "no clear command may be sent if persistence fails");
     } finally {
       fs.chmodSync(roDir, 0o700);
     }
