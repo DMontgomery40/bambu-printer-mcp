@@ -1420,7 +1420,7 @@ When `slicer_type` is `bambustudio` (the default), these additional parameters a
 | `uptodate` | boolean | Update 3MF configs to latest BambuStudio presets |
 | `repetitions` | number | Total STL copies, using the CLI's `--clone-objects`; do not also pass `clone_objects`. Copies may span plates, and `print_3mf` prints one selected plate per call. For 3MF repetitions, choose `slice_plate` explicitly. |
 | `orient` | boolean | Auto-orient model for optimal printability |
-| `arrange` | boolean | Auto-arrange objects on the build plate |
+| `arrange` | boolean | Auto-arrange objects on the build plate. A 3MF with several plates keeps its layout unless this is `true` |
 | `ensure_on_bed` | boolean | Lift floating models onto the bed |
 | `clone_objects` | string | Clone counts per object, comma-separated (e.g. `"1,3,1,10"`) |
 | `skip_objects` | string | `identify_id`s of the object copies to skip, comma-separated (e.g. `"78,92"`); `list_3mf_plates` gives them per plate as `instances` |
