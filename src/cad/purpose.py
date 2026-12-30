@@ -215,7 +215,9 @@ TOY = re.compile(r'\b(model|toy|rc|r/c|die-?cast|matchbox|hot wheels|slot|lego)\
 SCREEN = re.compile(r'\b(phones?|iphones?|smartphones?|tablets?|ipads?|screens?|displays?|monitors?|kindles?|e-?readers?)\b', re.I)
 HANDHELD = re.compile(r'\b(phones?|iphones?|smartphones?|tablets?|ipads?|kindles?|e-?readers?)\b', re.I)
 # 3M VHB 5930, "Tape Usage", p. 4. The static rule sizes bonded area
-# per supported weight. A timed shear test is not a sustained peel rating.
+# per supported weight. Turning peel and shear from an off-centre load into
+# one equivalent weight is this engine's own cautious rule, not 3M's.
+# A timed shear test is not a sustained peel rating.
 TAPE_SOURCE = 'https://multimedia.3m.com/mws/media/2366476O/3m-vhb-tape-5930.pdf#page=4'
 TAPE_AREA_MM2_KG = 5700.0
 TAPE_SHORT_KPA = 85.0   # dynamic screening factor only, not a product or joint capacity
