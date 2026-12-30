@@ -29,6 +29,8 @@ export interface Parsed3mfModel {
     objectNames: Map<string, string>;
     /** Root `<object>` IDs containing a direct `<mesh>` under `<model>/<resources>`. */
     rootMeshes: Set<string>;
+    /** `<object>` IDs whose direct `<mesh>` contains at least one core `<triangle>`. */
+    nonEmptyMeshes: Set<string>;
     /** Per root `<object>` ID: component `objectid` -> normalized model path. */
     components: Map<string, Map<string, string>>;
     /** Per root `<object>` ID: distinct `(path, objectid)` component references with placement counts, preserving cross-file ID collisions. */

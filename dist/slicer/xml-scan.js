@@ -176,6 +176,7 @@ export function parse3mfModel(input, defaultPath = "3D/3dmodel.model") {
     const metadata = new Map();
     const objectNames = new Map();
     const rootMeshes = new Set();
+    const nonEmptyMeshes = new Set();
     const components = new Map();
     const componentRefs = new Map();
     const componentRefIndex = new Map();
@@ -186,7 +187,7 @@ export function parse3mfModel(input, defaultPath = "3D/3dmodel.model") {
     let hasBuildItem = false;
     let buildItems = [];
     if (!input || (typeof input === "string" ? !input.length : !input.length)) {
-        return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, components, componentRefs, componentCounts, buildItems };
+        return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, nonEmptyMeshes, components, componentRefs, componentCounts, buildItems };
     }
     const stack = [];
     let rootNs;
@@ -297,6 +298,18 @@ export function parse3mfModel(input, defaultPath = "3D/3dmodel.model") {
                 counts.set(cid, (counts.get(cid) ?? 0) + 1);
             }
         }
+        else if (depth === 5 &&
+            currentObjectId &&
+            core &&
+            tag.local === "triangle" &&
+            parent?.core &&
+            parent.local === "triangles" &&
+            stack[3].core &&
+            stack[3].local === "mesh" &&
+            stack[2].core &&
+            stack[2].local === "object") {
+            nonEmptyMeshes.add(currentObjectId);
+        }
         stack.push({ local: tag.local, core, declaresP });
     });
     const appendMeta = (chunk) => {
@@ -324,7 +337,7 @@ export function parse3mfModel(input, defaultPath = "3D/3dmodel.model") {
             pBoundCount--;
     });
     feedXml(parser, input);
-    return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, components, componentRefs, componentCounts, buildItems };
+    return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, nonEmptyMeshes, components, componentRefs, componentCounts, buildItems };
 }
 /** Parses mesh vertex coordinates, component references, and printable core `<build>` items from a 3MF model file. */
 export function parse3mfModelGeometry(xml) {
