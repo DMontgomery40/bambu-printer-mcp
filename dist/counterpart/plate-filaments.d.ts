@@ -66,7 +66,8 @@ interface ObjectEntry {
     settings: Settings;
     parts: Part[];
 }
-/** model_settings.config objects with their own settings and parts (parts never nest). */
+import { type Parsed3mfModel } from "../slicer/xml-scan.js";
+/** model_settings.config objects with their own settings and parts (single-pass O(n) XML parse). */
 export declare function readModelObjects(settings: string): ObjectEntry[];
 /**
  * The filament states a painted facet string holds (0 is "the volume's own filament"). Studio's string is hex,
@@ -96,15 +97,15 @@ export interface PlateLayout {
     /** The file has no plate metadata: this one plate holds every build item. */
     allItems?: boolean;
 }
-export declare function studioSettings(zip: ArchiveReader, model: string): Promise<{
+export declare function studioSettings(zip: ArchiveReader, model: string | Buffer | Parsed3mfModel): Promise<{
     config: Record<string, unknown>;
     studioProject: boolean;
 }>;
 /**
  * The filaments each plate prints with, keyed by plate number. `settings` is model_settings.config, `model` the root
- * 3D/3dmodel.model text.
+ * 3D/3dmodel.model text, Buffer, or already-streamed `Parsed3mfModel`.
  */
-export declare function plateFilaments(zip: ArchiveReader, settings: string, model: string, plates: PlateLayout[], limits?: PaintLimits): Promise<{
+export declare function plateFilaments(zip: ArchiveReader, settings: string, model: string | Buffer | Parsed3mfModel, plates: PlateLayout[], limits?: PaintLimits): Promise<{
     plates: Map<number, PlateFilament[]>;
     incomplete: Set<number>;
     project: PlateFilament[];

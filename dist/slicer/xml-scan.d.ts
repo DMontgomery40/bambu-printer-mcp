@@ -1,74 +1,115 @@
-/**
- * Lightweight, comment-aware, quote-aware, DTD-aware XML lexical scanner for 3MF metadata files.
- * Avoids regex pitfalls such as `>` inside attribute values, single-quoted attributes,
- * commented-out elements (`<!-- </plate> -->`, `<!-- </resources><build> -->`), DTD internal
- * subsets (`<!DOCTYPE ... [ <!ENTITY ...> ]>`), namespaced attribute shadowing, and self-closing
- * sibling tags (`<part/>` followed by `<part>...</part>`).
- */
-export interface XmlTag {
-    kind: "open" | "self-close" | "close";
-    name: string;
-    localName: string;
-    attrsText: string;
-    start: number;
-    end: number;
-}
-export interface XmlElement {
-    name: string;
-    localName: string;
-    attrsText: string;
-    body: string;
-    bodyStart: number;
-    selfClosing: boolean;
-    start: number;
-    end: number;
-}
+import { type SaxesAttributeNS } from "saxes";
+export declare const CORE_3MF_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
+export declare const PRODUCTION_3MF_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
 export interface XmlSplice {
     start: number;
     end: number;
     text: string;
 }
-export interface ParseXmlAttrsOptions {
-    caseInsensitive?: boolean;
-    /**
-     * Local attribute names allowed to fall back to a namespace-prefixed attribute (e.g. `p:path` -> `path`)
-     * ONLY when no exact unprefixed attribute is present. Exact attributes always take precedence.
-     */
-    namespaceFallback?: readonly string[];
+export interface Parsed3mfBuildItem {
+    objectId: string;
+    printable: boolean;
+    transform?: string;
 }
-export interface ModelBufferScan {
+export interface Parsed3mfModel {
     hasModel: boolean;
     hasMesh: boolean;
     hasComponent: boolean;
     hasBuildItem: boolean;
-    /** The last real (uncommented) top-level `<build>` element in the model buffer. */
-    lastBuild?: XmlElement;
+    /** First direct-child `<metadata name="...">text</metadata>` values under root `<model>`. */
+    metadata: Map<string, string>;
+    /** Root `<object>` `name` attributes under `<model>/<resources>`. */
+    objectNames: Map<string, string>;
+    /** Root `<object>` IDs containing a direct `<mesh>` under `<model>/<resources>`. */
+    rootMeshes: Set<string>;
+    /** Per root `<object>` ID: component `objectid` -> normalized model path. */
+    components: Map<string, Map<string, string>>;
+    /** Per root `<object>` ID: component `objectid` -> occurrence count. */
+    componentCounts: Map<string, Map<string, number>>;
+    /** Direct `<item>` children from the last real direct-child core-3MF `<build>` under root `<model>`. */
+    buildItems: Parsed3mfBuildItem[];
 }
-export declare function stripXmlComments(xml: string): string;
-/** Applies non-overlapping string splices in O(n) time by collecting retained spans and joining once. */
+export interface Parsed3mfGeometry {
+    meshes: Map<string, number[]>;
+    components: Map<string, Array<{
+        objectId: string;
+        path?: string;
+        transform?: string;
+    }>>;
+    buildItems: Array<{
+        objectId: string;
+        transform?: string;
+    }>;
+}
+export interface ParsedModelSettingsPart {
+    id: string;
+    subtype: string;
+    settings: Map<string, string>;
+}
+export interface ParsedModelSettingsObject {
+    id: string;
+    settings: Map<string, string>;
+    parts: ParsedModelSettingsPart[];
+}
+export interface ParsedModelSettingsPlate {
+    metadata: Map<string, string>;
+    instances: Map<string, string>[];
+}
+export interface ParsedModelSettings {
+    objects: ParsedModelSettingsObject[];
+    plates: ParsedModelSettingsPlate[];
+}
+export interface ParsedSliceInfoPlate {
+    metadata: Map<string, string>;
+    activeObjectCount: number;
+}
+export interface LocatedBuildItem {
+    start: number;
+    end: number;
+    objectId?: string;
+    transform?: string;
+    hasTransform: boolean;
+}
+export interface LocatedPlateOrigin {
+    platerId: number;
+    key: "plate_origin_x" | "plate_origin_y";
+    start: number;
+    end: number;
+}
+/** Reads ONLY an exact unprefixed XML attribute (never shadowed by `ns:*` or Unicode-prefixed names). */
+export declare function exactAttr(attrs: Record<string, SaxesAttributeNS>, name: string, caseInsensitive?: boolean): string | undefined;
+/**
+ * Resolves a 3MF Production extension `<component>` `path` attribute strictly:
+ * 1. Any attribute bound to the 3MF Production namespace (`http://schemas.microsoft.com/3dmanufacturing/production/2015/06`) with local name `path`.
+ * 2. An exact unprefixed `path` attribute.
+ * 3. Legacy unbound `p:path` ONLY when prefix `p` is undeclared (never `xmlns:path`, never a prefix bound to another URI).
+ */
+export declare function productionPathAttr(attrs: Record<string, SaxesAttributeNS>): string | undefined;
+/** Applies non-overlapping string splices in O(n) time when already ordered, collecting retained spans and joining once. */
 export declare function applyXmlSplices(xml: string, splices: readonly XmlSplice[]): string;
-/** Scans real XML open, self-closing, and close tags, skipping comments, CDATA, PIs, and declarations/DTD subsets. */
-export declare function scanXmlTags(xml: string): XmlTag[];
 /**
- * Lexically parses an XML attribute string into exact-name lookups (handles single/double quotes,
- * arbitrary whitespace around `=`, and `>` inside values).
- * Exact attribute names ALWAYS take precedence over namespace-prefixed attributes, and local-name
- * namespace fallback is opt-in per attribute via `namespaceFallback` (e.g. `p:path` -> `path`).
+ * Replaces the quoted value of an exact unprefixed attribute inside an opening or self-closing XML tag,
+ * preserving full Unicode attribute names, quote style, and tag structure (paired or self-closing).
  */
-export declare function parseXmlAttrs(attrsText: string, options?: boolean | ParseXmlAttrsOptions): Map<string, string>;
-export declare function readXmlAttr(attrsText: string, name: string, options?: boolean | ParseXmlAttrsOptions): string | undefined;
-/** Replaces the quoted value of an exact attribute in an opening or self-closing XML tag while preserving tag structure and quote style. */
 export declare function replaceXmlAttrValue(tagText: string, attrName: string, newValue: string): string;
-/** Extracts top-level (non-nested) elements matching `localName`, handling both self-closing and paired forms while ignoring comments and DTDs. */
-export declare function extractXmlElements(xml: string, localName: string, caseInsensitive?: boolean): XmlElement[];
-/** Collects `<metadata key="..." value="..."/>` values inside an XML block, skipping comments/DTDs and handling arbitrary attribute order and `>` in values. */
-export declare function readMetadataMap(block: string, caseInsensitive?: boolean): Map<string, string>;
-/** Collects all values for a repeated `<metadata key="..." value="..."/>` key inside an XML block. */
-export declare function readMetadataValues(block: string, keyName: string, caseInsensitive?: boolean): string[];
 /**
- * Lexically scans a raw 3MF `3D/3dmodel.model` UTF-8 buffer from byte 0 in O(n) time without
- * converting huge meshes to JS strings, preserving exact comment, CDATA, and DTD lexical state.
+ * Streams a 3MF `3D/3dmodel.model` (Buffer of any size or string) through `SaxesParser({ xmlns: true })`
+ * without truncation, extracting model metadata, resource objects/components, and direct-child core `<build>` items.
  */
-export declare function scan3mfModelBuffer(modelBytes: Buffer | undefined): ModelBufferScan;
-/** Extracts the last real (uncommented) `<build>...</build>` element from a 3MF model buffer while preserving full lexical context. */
-export declare function extractBuildElementFromModelBytes(modelBytes: Buffer | undefined): XmlElement | undefined;
+export declare function parse3mfModel(input: Buffer | string | undefined): Parsed3mfModel;
+/** Parses mesh vertex coordinates, component references, and printable core `<build>` items from a 3MF model file. */
+export declare function parse3mfModelGeometry(xml: string): Parsed3mfGeometry;
+/** Streams a 3MF mesh file and visits each `<triangle>` under `<model>/<resources>/<object>/<mesh>/<triangles>`. */
+export declare function scan3mfMeshTriangles(input: Buffer | string, onTriangle: (objectId: string, paintColor: string | undefined) => void): void;
+/** Single-pass O(n) parser for Bambu Studio / OrcaSlicer `Metadata/model_settings.config`. */
+export declare function parseModelSettingsConfig(xml: string | undefined): ParsedModelSettings;
+/** Single-pass parser for Bambu Studio / OrcaSlicer `Metadata/slice_info.config`. */
+export declare function parseSliceInfoPlates(xml: string | undefined): ParsedSliceInfoPlate[];
+/** Parses `Metadata/layer_config_ranges.xml` object range extruder options. */
+export declare function parseLayerConfigRanges(xml: string): Map<number, number[]>;
+/** Parses `Metadata/custom_gcode_per_layer.xml` per-plate tool changes (`type="2"`). */
+export declare function parseCustomGcodePerLayer(xml: string): Map<number, number[]>;
+/** Locates exact UTF-16 tag spans for direct-child `<item>` elements inside the last real core-3MF `<build>` under `<model>`. */
+export declare function locate3mfBuildItems(xml: string): LocatedBuildItem[];
+/** Locates exact UTF-16 tag spans for direct-child `plate_origin_x` / `plate_origin_y` `<metadata>` tags inside `<config>/<plate>`. */
+export declare function locateModelSettingsOrigins(xml: string): LocatedPlateOrigin[];

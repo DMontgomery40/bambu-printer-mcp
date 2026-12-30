@@ -19,29 +19,20 @@ const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 const MAX_MESH_BYTES = 128 * 1024 * 1024;
 const MAX_MESH_TOTAL = 256 * 1024 * 1024;
 const MAX_FILAMENT = 64;
-const words = (value) => value
-    .replace(/&(?:amp|lt|gt|quot|apos);/g, entity => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'" }[entity]))
-    .replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
-import { applyXmlSplices, extractXmlElements, parseXmlAttrs, readMetadataMap, readXmlAttr, scanXmlTags } from "../slicer/xml-scan.js";
-const metadataOf = (block) => readMetadataMap(block);
-/** model_settings.config objects with their own settings and parts (parts never nest). */
+const words = (value) => value.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
+import { parse3mfModel, parseCustomGcodePerLayer, parseLayerConfigRanges, parseModelSettingsConfig, scan3mfMeshTriangles, } from "../slicer/xml-scan.js";
+/** model_settings.config objects with their own settings and parts (single-pass O(n) XML parse). */
 export function readModelObjects(settings) {
-    return extractXmlElements(settings, "object").flatMap(obj => {
-        const id = readXmlAttr(obj.attrsText, "id");
-        if (!id || !/^\d+$/.test(id))
+    return parseModelSettingsConfig(settings).objects.flatMap(obj => {
+        if (!obj.id || !/^\d+$/.test(obj.id))
             return [];
-        const partEls = extractXmlElements(obj.body, "part");
-        const parts = partEls.map(part => {
-            const own = metadataOf(part.body);
-            const attrs = parseXmlAttrs(part.attrsText);
-            const pid = attrs.get("id");
-            const subtype = attrs.get("subtype");
-            return { id: pid && /^\d+$/.test(pid) ? pid : "", subtype: subtype ?? "normal_part", name: words(own.get("name") ?? ""), settings: own };
-        });
-        // Strip part spans in O(n) before reading object-level metadata so part metadata never leaks to the object.
-        const ownXml = applyXmlSplices(obj.body, partEls.map(part => ({ start: part.start, end: part.end, text: "" })));
-        const own = metadataOf(ownXml);
-        return [{ id, name: words(own.get("name") ?? ""), settings: own, parts }];
+        const parts = obj.parts.map(part => ({
+            id: part.id && /^\d+$/.test(part.id) ? part.id : "",
+            subtype: part.subtype || "normal_part",
+            name: words(part.settings.get("name") ?? ""),
+            settings: part.settings,
+        }));
+        return [{ id: obj.id, name: words(obj.settings.get("name") ?? ""), settings: obj.settings, parts }];
     });
 }
 /** An integer setting (Studio stores "0"/"1"/"3" strings; a project list keeps its first value). */
@@ -134,29 +125,24 @@ async function readPainting(zip, paths, limits) {
         }
         if (!bytes.includes("paint_color"))
             continue;
-        const text = bytes.toString("utf8");
-        for (const obj of extractXmlElements(text, "object")) {
-            const oid = readXmlAttr(obj.attrsText, "id");
-            if (!oid || !/^\d+$/.test(oid))
-                continue;
-            const paint = { states: new Set(), ownFilament: false };
-            for (const tag of scanXmlTags(obj.body)) {
-                if (tag.kind === "close" || tag.localName !== "triangle")
-                    continue;
-                const value = tag.attrsText.includes("paint_color") ? readXmlAttr(tag.attrsText, "paint_color") : undefined;
-                if (!value || !/^[0-9A-Fa-f]*$/.test(value)) {
-                    paint.ownFilament = true;
-                    continue;
-                }
-                for (const state of paintedStates(value)) {
-                    if (state === 0)
-                        paint.ownFilament = true;
-                    else
-                        paint.states.add(state);
-                }
+        scan3mfMeshTriangles(bytes, (oid, value) => {
+            const key = `${path}#${oid}`;
+            let paint = result.get(key);
+            if (!paint) {
+                paint = { states: new Set(), ownFilament: false };
+                result.set(key, paint);
             }
-            result.set(`${path}#${oid}`, paint);
-        }
+            if (!value || !/^[0-9A-Fa-f]*$/.test(value)) {
+                paint.ownFilament = true;
+                return;
+            }
+            for (const state of paintedStates(value)) {
+                if (state === 0)
+                    paint.ownFilament = true;
+                else
+                    paint.states.add(state);
+            }
+        });
     }
     return { painting: result, unread };
 }
@@ -194,76 +180,51 @@ export async function studioSettings(zip, model) {
     catch { /* a project without readable settings declares no filaments */ }
     // The Studio loader supplies filament 1 for an unassigned object. A simple project
     // without Studio settings can instead declare only project-wide feature colours.
-    const studioProject = Array.isArray(config.filament_settings_id) ||
-        scanXmlTags(model.slice(0, 65536)).some(tag => tag.kind !== "close" && tag.localName === "metadata" && readXmlAttr(tag.attrsText, "name") === "BambuStudio:3mfVersion");
+    let hasStudioVersion = false;
+    if (!Array.isArray(config.filament_settings_id)) {
+        if (typeof model === "string") {
+            hasStudioVersion = model.includes("BambuStudio:3mfVersion") && parse3mfModel(model).metadata.has("BambuStudio:3mfVersion");
+        }
+        else if (Buffer.isBuffer(model)) {
+            hasStudioVersion = model.includes("BambuStudio:3mfVersion") && parse3mfModel(model).metadata.has("BambuStudio:3mfVersion");
+        }
+        else {
+            hasStudioVersion = model.metadata.has("BambuStudio:3mfVersion");
+        }
+    }
+    const studioProject = Array.isArray(config.filament_settings_id) || hasStudioVersion;
     return { config, studioProject };
 }
 /**
  * The filaments each plate prints with, keyed by plate number. `settings` is model_settings.config, `model` the root
- * 3D/3dmodel.model text.
+ * 3D/3dmodel.model text, Buffer, or already-streamed `Parsed3mfModel`.
  */
 export async function plateFilaments(zip, settings, model, plates, limits = PAINT_LIMITS) {
-    const { config, studioProject } = await studioSettings(zip, model);
+    const parsedModel = typeof model === "string" || Buffer.isBuffer(model) ? parse3mfModel(model) : model;
+    const { config, studioProject } = await studioSettings(zip, parsedModel);
     const project = projectFilaments(config);
     const declared = Math.min(MAX_FILAMENT, Math.max(project.colours.length, project.materials.length, project.ids.length));
     const valid = (index) => index !== undefined && Number.isInteger(index) && index >= 1 && index <= MAX_FILAMENT && (!declared || index <= declared);
     const objects = new Map(readModelObjects(settings).map(object => [object.id, object]));
-    // Root objects' components: which sub-object mesh in which file each part is (part id = component objectid).
-    const components = new Map();
-    // Root objects that are meshes themselves (a plain 3MF): their own id is the part.
-    const rootMeshes = new Set();
-    // How often each root object places each component mesh, and the root model's own object names (a plain 3MF's).
-    const componentCounts = new Map();
+    const components = parsedModel.components;
+    const rootMeshes = parsedModel.rootMeshes;
+    const componentCounts = parsedModel.componentCounts;
     const modelNames = new Map();
-    // An <object .../> closes itself: its (empty) body never runs on into the next object's.
-    for (const obj of extractXmlElements(model, "object")) {
-        const objAttrs = parseXmlAttrs(obj.attrsText);
-        const objectId = objAttrs.get("id");
-        if (!objectId || !/^\d+$/.test(objectId))
-            continue;
-        const named = objAttrs.get("name");
-        if (named)
-            modelNames.set(objectId, words(named));
-        const parts = new Map();
-        const counts = new Map();
-        for (const tag of scanXmlTags(obj.body)) {
-            if (tag.kind === "close")
-                continue;
-            if (tag.localName === "mesh")
-                rootMeshes.add(objectId);
-            else if (tag.localName === "component") {
-                const compAttrs = parseXmlAttrs(tag.attrsText, { namespaceFallback: ["path"] });
-                const compPath = compAttrs.get("path")?.replace(/^\/+/, "");
-                const id = compAttrs.get("objectid");
-                // Studio keys a component by (path, objectid); one without p:path names a mesh object in the root model
-                // itself, keyed by the root's empty path (bbs_3mf.cpp:4131-4148, 3891).
-                if (id && /^\d+$/.test(id)) {
-                    parts.set(id, compPath || "3D/3dmodel.model");
-                    counts.set(id, (counts.get(id) ?? 0) + 1);
-                }
-            }
-        }
-        if (parts.size) {
-            components.set(objectId, parts);
-            componentCounts.set(objectId, counts);
-        }
+    for (const [oid, name] of parsedModel.objectNames) {
+        const cleaned = words(name);
+        if (cleaned)
+            modelNames.set(oid, cleaned);
     }
     // Model object order (1-based in layer_config_ranges.xml): the build items' order, as Studio creates the objects.
-    const buildEls = extractXmlElements(model, "build");
-    const buildBody = buildEls.length ? buildEls[buildEls.length - 1].body : "";
-    const buildItems = scanXmlTags(buildBody)
-        .filter(tag => tag.kind !== "close" && tag.localName === "item")
-        .map(tag => parseXmlAttrs(tag.attrsText));
-    const order = [...new Set(buildItems.flatMap(attrs => { const id = attrs.get("objectid"); return id && /^\d+$/.test(id) ? [id] : []; }))];
+    const buildItems = parsedModel.buildItems;
+    const order = [...new Set(buildItems.flatMap(item => /^\d+$/.test(item.objectId) ? [item.objectId] : []))];
     // Each build item adds its object's next instance, with its own printable flag (bbs_3mf.cpp:4183-4185, 4375-4380);
     // a plate names its copies by object_id and instance_id (bbs_3mf.cpp:4717-4719), and the CLI skips each copy that
     // isn't printable (PartPlate.cpp:1311-1322).
     const printableItems = new Map();
     for (const item of buildItems) {
-        const id = item.get("objectid");
-        const printableRaw = item.get("printable")?.toLowerCase();
-        if (id && /^\d+$/.test(id))
-            printableItems.set(id, [...(printableItems.get(id) ?? []), printableRaw !== "0" && printableRaw !== "false"]);
+        if (/^\d+$/.test(item.objectId))
+            printableItems.set(item.objectId, [...(printableItems.get(item.objectId) ?? []), item.printable]);
     }
     const printableCopy = (objectId, instanceId) => {
         const flags = printableItems.get(objectId);
@@ -273,35 +234,12 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
     };
     const rangeExtruders = new Map();
     const ranges = await configText(zip, "Metadata/layer_config_ranges.xml");
-    for (const obj of extractXmlElements(ranges, "object")) {
-        const idxRaw = readXmlAttr(obj.attrsText, "id");
-        if (!idxRaw || !/^\d+$/.test(idxRaw))
-            continue;
-        const objectId = order[Number(idxRaw) - 1];
-        if (!objectId)
-            continue;
-        // A range's extruder sets all three feature filaments; a range's own feature filament overrides one
-        // (apply_to_print_region_config and resolve_filament_value, PrintObject.cpp:3069-3079, 3134-3137).
-        rangeExtruders.set(objectId, extractXmlElements(obj.body, "option").flatMap(opt => {
-            const key = readXmlAttr(opt.attrsText, "opt_key");
-            if (!key || !["extruder", "wall_filament", "sparse_infill_filament", "solid_infill_filament"].includes(key))
-                return [];
-            const n = Number(opt.body.trim());
-            return Number.isInteger(n) && n > 0 ? [n] : [];
-        }));
+    for (const [idx, extruders] of parseLayerConfigRanges(ranges)) {
+        const objectId = order[idx - 1];
+        if (objectId)
+            rangeExtruders.set(objectId, extruders);
     }
-    const toolChanges = new Map();
-    const custom = await configText(zip, "Metadata/custom_gcode_per_layer.xml");
-    for (const plateEl of extractXmlElements(custom, "plate")) {
-        const plateTags = scanXmlTags(plateEl.body);
-        const infoTag = plateTags.find(tag => tag.kind !== "close" && tag.localName === "plate_info");
-        const id = Number(infoTag ? readXmlAttr(infoTag.attrsText, "id") : NaN);
-        if (!Number.isInteger(id))
-            continue;
-        toolChanges.set(id, plateTags
-            .filter(tag => tag.kind !== "close" && tag.localName === "layer" && readXmlAttr(tag.attrsText, "type") === "2")
-            .map(tag => Number(readXmlAttr(tag.attrsText, "extruder"))));
-    }
+    const toolChanges = parseCustomGcodePerLayer(await configText(zip, "Metadata/custom_gcode_per_layer.xml"));
     // Painting decides an unsliced plate's filaments, and marks painted parts on every plate. Unsliced plates' meshes
     // come first, so the read budget goes to the filament lists before the painted marks.
     const paintPaths = new Set();
@@ -313,7 +251,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                         paintPaths.add(path);
     // A build item whose object is itself the mesh (a plain 3MF) keeps its painting in the root model.
     const ROOT_MODEL = "3D/3dmodel.model";
-    if (buildItems.some(item => rootMeshes.has(item.get("objectid") ?? "")))
+    if (buildItems.some(item => rootMeshes.has(item.objectId)))
         paintPaths.add(ROOT_MODEL);
     const { painting, unread } = await readPainting(zip, paintPaths, limits);
     // Plates with a part whose painting couldn't be read: they list every declared filament and say they're incomplete.
@@ -345,7 +283,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
     const plateItems = new Map();
     const plateParts = new Map();
     const partsTruncated = new Map();
-    const itemObject = buildItems.map(item => { const id = item.get("objectid"); return id && /^\d+$/.test(id) ? id : undefined; });
+    const itemObject = buildItems.map(item => /^\d+$/.test(item.objectId) ? item.objectId : undefined);
     // The plate's copies as root build items (0-based, in build order): a copy is its object's instance_id-th item.
     const plateItemsOf = (plate) => {
         const items = new Set();
