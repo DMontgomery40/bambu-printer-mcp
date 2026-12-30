@@ -1,4 +1,51 @@
+export declare function liveCamera(raw: Record<string, any> | undefined): {
+    active: string;
+    available: ("main" | "birdseye")[];
+} | undefined;
 export declare const CAMERA_STREAM_TOOLS: ({
+    name: string;
+    description: string;
+    inputSchema: {
+        type: "object";
+        properties: {
+            camera: {
+                type: string;
+                enum: ("main" | "birdseye")[];
+            };
+            host: {
+                type: string;
+                description: string;
+            };
+            bambu_serial: {
+                type: string;
+                description: string;
+            };
+            bambu_token: {
+                type: string;
+                description: string;
+            };
+        };
+        required: string[];
+        additionalProperties: boolean;
+    };
+    outputSchema: {
+        type: "object";
+        properties: {
+            active: {
+                type: string;
+                enum: ("main" | "birdseye")[];
+            };
+            changed: {
+                type: string;
+            };
+            status?: undefined;
+            transport?: undefined;
+            fps?: undefined;
+            startedAt?: undefined;
+        };
+        required: string[];
+    };
+} | {
     name: string;
     description: string;
     inputSchema: {
@@ -36,6 +83,7 @@ export declare const CAMERA_STREAM_TOOLS: ({
             };
         };
         additionalProperties: boolean;
+        required?: undefined;
     };
     outputSchema: {
         type: "object";
@@ -55,6 +103,8 @@ export declare const CAMERA_STREAM_TOOLS: ({
             startedAt: {
                 type: string;
             };
+            active?: undefined;
+            changed?: undefined;
         };
         required: string[];
     };
@@ -115,6 +165,7 @@ export declare const CAMERA_STREAM_TOOLS: ({
             };
         };
         additionalProperties: boolean;
+        required?: undefined;
     };
     outputSchema: {
         type: "object";
@@ -173,6 +224,7 @@ export declare const CAMERA_STREAM_TOOLS: ({
             };
         };
         additionalProperties: boolean;
+        required?: undefined;
     };
     outputSchema: {
         type: "object";
@@ -182,6 +234,8 @@ export declare const CAMERA_STREAM_TOOLS: ({
                 const: string;
                 enum?: undefined;
             };
+            active?: undefined;
+            changed?: undefined;
             transport?: undefined;
             fps?: undefined;
             startedAt?: undefined;

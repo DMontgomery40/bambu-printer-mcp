@@ -170,7 +170,7 @@ const BAMBU_WRITE_TOOLS = new Set([
     "print_3mf", "upload_gcode", "start_print", "set_ams_slot", "pause_print", "resume_print",
     "print_3mf_bambu_network", "print_collar_charm", "upload_file", "start_print_job", "delete_printer_file",
     "clear_hms_errors", "set_print_speed", "set_airduct_mode", "reread_ams_rfid", "set_fan_speed",
-    "set_light", "skip_objects", "set_ams_drying", "x2d_native_control",
+    "camera_select", "set_light", "skip_objects", "set_ams_drying", "x2d_native_control",
 ]);
 /** Tools that declare an outputSchema: they always return structuredContent, and errors carry none. */
 const OUTPUT_SCHEMA_TOOLS = new Set([
@@ -178,7 +178,7 @@ const OUTPUT_SCHEMA_TOOLS = new Set([
     "counterpart_printer_info", "counterpart_self_check", "counterpart_diagnostics", "counterpart_print_progress", "counterpart_make_3mf", "counterpart_part_meshes",
     "counterpart_discover_printers", "counterpart_setup_fields", "counterpart_propose_filaments", "counterpart_filament_presets", "counterpart_design_context",
     "fusion_mcp_status", "fusion_mcp_new_design", "fusion_mcp_export",
-    "camera_stream_start", "camera_frame", "camera_stream_stop",
+    "camera_stream_start", "camera_frame", "camera_stream_stop", "camera_select",
 ]);
 /** Bound for each Linux X2D emergency MQTT send (BAMBU_EMERGENCY_MQTT_TIMEOUT_MS, 1–60000 ms). */
 function withEmergencyMqttTimeout(send) {
@@ -4651,6 +4651,9 @@ class BambuPrinterMCPServer {
                             maxWidth: args?.max_width, maxBytes: args?.max_bytes, changedOnly: args?.changed_only,
                             minChange: args?.min_change, signal: extra.signal,
                         });
+                        break;
+                    case "camera_select":
+                        result = await this.bambu.cameraSelect(host, bambuSerial, bambuToken, args?.camera);
                         break;
                     case "camera_stream_stop":
                         result = this.bambu.cameraStreamStop(host, bambuSerial);

@@ -67,6 +67,7 @@ export const REMOTE_SCOPES: Readonly<Record<string, RemoteScope>> = {
   // control
   bambu_connect_import_file: "control",
   camera_stream_start: "control",
+  camera_select: "control",
   camera_stream_stop: "control",
   cancel_print: "control",
   pause_print: "control",

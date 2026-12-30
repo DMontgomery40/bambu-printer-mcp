@@ -401,6 +401,10 @@ export declare class BambuImplementation {
         status: string;
         seq: number;
     }>;
+    cameraSelect(host: string, serial: string, token: string, camera: unknown): Promise<{
+        active: string;
+        changed: boolean;
+    }>;
     cameraStreamStop(host: string, serial: string): {
         status: string;
     };
