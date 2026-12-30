@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.149] – 2026-12-30
+
+- Add `camera_select` (`main` / `birdseye`, remote scope `control`, write/output-schema tool) and expose `camera: { active, available }` in full and compact `get_printer_status` for Bambu Lab H3C printers with the optional BirdsEye camera ([#275](https://github.com/DMontgomery40/bambu-printer-mcp/pull/275)). The tool requires fresh MQTT H3C telemetry reporting both lenses, skips redundant switches, closes the local cached camera stream before publishing `change_liveview_cam_idx`, confirms the active lens by readback, tolerates transient mid-switch reports during confirmation, and preserves `ipcam` camera fields across partial MQTT status deltas.
+- Contributor verified both directions and captured JPEGs from each lens on a physical H3C with a separate local implementation of the MQTT flow; maintainer validation ran offline unit, stdio MCP, package, `.mcpb`, and site checks without a physical H3C.
+
 ## [1.1.148] – 2026-12-30
 
 - Correct design and physics engine errors found in a third audit. Every fix has a regression test with an expected value from a catalogue, data sheet, real slice or hand calculation.

@@ -111,7 +111,10 @@ export function readFreshPrinterStatus(printer, serial, timeoutMs = 5000) {
                 return;
             }
             if (object(parsed.print) && parsed.print.command === "push_status") {
-                raw = { ...raw, ...parsed.print };
+                const ipcam = object(raw.ipcam) && object(parsed.print.ipcam)
+                    ? { ...raw.ipcam, ...parsed.print.ipcam }
+                    : undefined;
+                raw = { ...raw, ...parsed.print, ...(ipcam ? { ipcam } : {}) };
                 receivedAt = Date.now();
             }
             if (object(parsed.info) && parsed.info.command === "get_version" && Array.isArray(parsed.info.module)) {

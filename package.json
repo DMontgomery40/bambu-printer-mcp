@@ -1,10 +1,10 @@
 {
   "name": "bambu-printer-mcp",
-  "version": "1.1.148",
+  "version": "1.1.149",
   "description": "MCP server for Bambu Lab 3D printers with STL manipulation, slicing, and print management",
   "counterpart": {
     "contract": "counterpart/1",
-    "notes": "Fixes engineering physics, scan touch-up, multi-plate bed and prime-tower relocation, custom filament validation, and 3MF XML/cache safety.",
+    "notes": "Adds H3C main/BirdsEye live camera selection (camera_select) and reports active/available lenses in printer status.",
     "autoUpdate": true
   },
   "main": "dist/index.js",

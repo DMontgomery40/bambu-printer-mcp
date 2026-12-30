@@ -3194,8 +3194,13 @@ export class BambuImplementation {
             } });
         for (const delay of [650, 1200, 2000]) {
             await new Promise(resolve => setTimeout(resolve, delay));
-            if (await read() === camera)
-                return { active: camera, changed: true };
+            try {
+                if (await read() === camera)
+                    return { active: camera, changed: true };
+            }
+            catch {
+                // Command already published. Ignore transient mid-switch reports until the confirmation window ends.
+            }
         }
         throw new Error("Camera change unconfirmed. Check get_printer_status before retrying.");
     }
