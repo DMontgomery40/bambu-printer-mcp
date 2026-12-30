@@ -22,7 +22,20 @@ const MAX_FILAMENT = 64;
 const words = (value) => value
     .replace(/&(?:amp|lt|gt|quot|apos);/g, entity => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'" }[entity]))
     .replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
-const metadataOf = (block) => new Map([...block.matchAll(/<metadata\s+key="([^"]+)"\s+value="([^"]*)"\s*\/?>/g)].map(match => [match[1], match[2]]));
+const readXmlAttr = (attrs, name) => {
+    const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs);
+    return m?.[1] ?? m?.[2];
+};
+const metadataOf = (block) => {
+    const map = new Map();
+    for (const match of block.matchAll(/<metadata\b([^>]*)\/?>/g)) {
+        const key = readXmlAttr(match[1], "key");
+        const value = readXmlAttr(match[1], "value");
+        if (key !== undefined && value !== undefined)
+            map.set(key, value);
+    }
+    return map;
+};
 /** model_settings.config objects with their own settings and parts (parts never nest). */
 export function readModelObjects(settings) {
     return [...settings.matchAll(/<object\b[^>]*\bid="(\d+)"[^>]*>([\s\S]*?)<\/object>/g)].map(match => {

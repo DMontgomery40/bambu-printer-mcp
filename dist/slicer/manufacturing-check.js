@@ -235,10 +235,22 @@ function parseSliceInfoForPlate(xml, plateIndex) {
         return { count: 0, labelEnabled: false, supportUsed: false };
     const targetIndex = String(plateIndex + 1);
     const plateBlocks = xml.match(/<plate\b[^>]*>[\s\S]*?<\/plate>/gi) ?? [];
+    const metaValue = (block, keyName) => {
+        for (const m of block.matchAll(/<metadata\b([^>]*)\/?>/gi)) {
+            const attrs = m[1];
+            const k = /(?:^|\s)key\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+            const key = k?.[1] ?? k?.[2];
+            if (key?.toLowerCase() === keyName) {
+                const v = /(?:^|\s)value\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+                return v?.[1] ?? v?.[2];
+            }
+        }
+        return undefined;
+    };
     let chosen;
     for (const block of plateBlocks) {
-        const idxMatch = /<metadata\s+key="index"\s+value="([^"]+)"/i.exec(block);
-        if (idxMatch && idxMatch[1].trim() === targetIndex) {
+        const idxVal = metaValue(block, "index");
+        if (idxVal !== undefined && idxVal.trim() === targetIndex) {
             chosen = block;
             break;
         }
@@ -254,12 +266,12 @@ function parseSliceInfoForPlate(xml, plateIndex) {
         if (!/\bskipped="true"/i.test(tag))
             activeCount++;
     }
-    const labelMatch = /<metadata\s+key="label_object_enabled"\s+value="([^"]+)"/i.exec(chosen);
-    const supportMatch = /<metadata\s+key="support_used"\s+value="([^"]+)"/i.exec(chosen);
+    const labelVal = metaValue(chosen, "label_object_enabled");
+    const supportVal = metaValue(chosen, "support_used");
     return {
         count: activeCount,
-        labelEnabled: labelMatch?.[1]?.toLowerCase() === "true",
-        supportUsed: supportMatch?.[1]?.toLowerCase() === "true",
+        labelEnabled: labelVal?.toLowerCase() === "true",
+        supportUsed: supportVal?.toLowerCase() === "true",
     };
 }
 function parseWord(line, letter) {
