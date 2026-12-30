@@ -123,7 +123,7 @@ export declare function studioSettings(zip: ArchiveReader, model: string | Buffe
  * The filaments each plate prints with, keyed by plate number. `settings` is model_settings.config, `model` the root
  * 3D/3dmodel.model text, Buffer, or already-streamed `Parsed3mfModel`.
  */
-export declare function plateFilaments(zip: ArchiveReader, settings: string, model: string | Buffer | Parsed3mfModel, plates: PlateLayout[], limits?: PaintLimits): Promise<{
+export declare function plateFilaments(zip: ArchiveReader, settings: string, model: string | Buffer | Parsed3mfModel, plates: PlateLayout[], limits?: PaintLimits, declaredCount?: number): Promise<{
     plates: Map<number, PlateFilament[]>;
     incomplete: Set<number>;
     project: PlateFilament[];

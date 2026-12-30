@@ -56,7 +56,9 @@ export function resolvePartFilaments(object, part, opts) {
     // Preserve part assignments in plain files without Studio project metadata.
     const counts = opts.componentCounts.get(object.id);
     const single = counts ? counts.size === 1 && counts.get(part.id) === 1 : opts.rootMeshes.has(object.id);
-    const volume = opts.studioProject && single ? undefined : intOf(part.settings.get("extruder"));
+    const volume = opts.studioProject && single && (!part.subtype || part.subtype === "normal_part")
+        ? undefined
+        : intOf(part.settings.get("extruder"));
     const assigned = volume || intOf(object.settings.get("extruder")) || (opts.studioProject ? 1 : 0);
     const base = opts.valid(assigned) ? assigned : 0;
     // PrintObject::region_config_from_model_volume resolves each feature
@@ -219,11 +221,11 @@ export async function studioSettings(zip, model) {
  * The filaments each plate prints with, keyed by plate number. `settings` is model_settings.config, `model` the root
  * 3D/3dmodel.model text, Buffer, or already-streamed `Parsed3mfModel`.
  */
-export async function plateFilaments(zip, settings, model, plates, limits = PAINT_LIMITS) {
+export async function plateFilaments(zip, settings, model, plates, limits = PAINT_LIMITS, declaredCount = 0) {
     const parsedModel = typeof model === "string" || Buffer.isBuffer(model) ? parse3mfModel(model) : model;
     const { config, studioProject } = await studioSettings(zip, parsedModel);
     const project = projectFilaments(config);
-    const declared = Math.min(MAX_FILAMENT, Math.max(project.colours.length, project.materials.length, project.ids.length));
+    const declared = Math.min(MAX_FILAMENT, Math.max(project.colours.length, project.materials.length, project.ids.length, declaredCount));
     const valid = (index) => index !== undefined && Number.isInteger(index) && index >= 1 && index <= MAX_FILAMENT && (!declared || index <= declared);
     const objects = new Map(readModelObjects(settings).map(object => [object.id, object]));
     const components = parsedModel.components;
@@ -388,8 +390,14 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
             const hasRootMesh = rootMeshes.has(objectId);
             const coveredComponentIds = new Set();
             const applyPart = (part, meshPath, meshId) => {
-                const { effective, overrides } = partFilaments(object, part);
                 const label = part.name || object.name;
+                if (part.subtype === "modifier_part") {
+                    add(intOf(part.settings.get("extruder")), label);
+                    for (const key of FEATURES)
+                        add(intOf(part.settings.get(key)), label);
+                    return;
+                }
+                const { effective, overrides } = partFilaments(object, part);
                 const paint = meshPath && meshId ? painting.get(`${meshPath}#${meshId}`) : undefined;
                 // Its mesh is past the read limits: any declared filament may be painted on, so all of them are offered
                 // (a spare row, never a missing one), and the plate is marked incomplete.
@@ -409,11 +417,14 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                     add(index, label);
             };
             if (object.parts.length) {
+                let hasNormalPart = false;
                 for (const part of object.parts) {
                     if (part.id)
                         coveredComponentIds.add(part.id);
                     if (["negative_part", "support_blocker", "support_enforcer"].includes(part.subtype))
                         continue;
+                    if (!part.subtype || part.subtype === "normal_part")
+                        hasNormalPart = true;
                     const compPath = objComponents?.get(part.id);
                     const meshPath = compPath ?? (!objComponents && hasRootMesh ? ROOT_MODEL : undefined);
                     const meshId = compPath ? part.id : (!objComponents && hasRootMesh ? objectId : undefined);
@@ -425,6 +436,9 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                         if (!coveredComponentIds.has(cid))
                             applyPart({ ...noPart, id: cid }, compPath, cid);
                     }
+                }
+                else if (hasRootMesh && !hasNormalPart) {
+                    applyPart(noPart, ROOT_MODEL, objectId);
                 }
             }
             else if (objComponents?.size) {
@@ -485,11 +499,28 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                     }
                 }
             }
+            for (const extruder of rangeExtruders.get(objectId) ?? [])
+                add(extruder, baseLabel);
         }
         // Fallback when a plate references unconfigured objectIds without matching build items in 3D/3dmodel.model.
-        if (!used.size && plate.objectIds.some(id => !objects.has(id) && printableCopy(id)))
+        const unconfiguredFallback = !used.size && plate.objectIds.some(id => !objects.has(id) && printableCopy(id));
+        if (unconfiguredFallback) {
             for (const key of FEATURES)
                 add(global(key) > 0 ? global(key) : 1);
+            for (const id of plate.objectIds) {
+                if (!objects.has(id) && printableCopy(id)) {
+                    for (const extruder of rangeExtruders.get(id) ?? [])
+                        add(extruder);
+                }
+            }
+        }
+        if (unconfiguredHandled.size > 0 || unconfiguredFallback) {
+            const projSupport = (boolOf(config.enable_support) ?? false) || (intOf(config.raft_layers) ?? 0) > 0;
+            if (projSupport) {
+                add(intOf(config.support_interface_filament) || undefined);
+                add(intOf(config.support_filament) || undefined);
+            }
+        }
         // A mixed filament slot prints as its component filaments (PartPlate.cpp:1437-1449, expand_mixed_filaments in
         // FilamentMixer.cpp:460-478; components are 1-based, comma-separated, FilamentMixer.cpp:165-180).
         const mixed = Array.isArray(config.filament_is_mixed) ? config.filament_is_mixed.map(value => boolOf(value) === true) : [];
