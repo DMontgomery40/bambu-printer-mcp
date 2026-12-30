@@ -59,6 +59,7 @@ const BAMBU_CLI_BED_TYPES: Record<string, string> = {
   engineering_plate: 'Engineering Plate',
   hot_plate: 'High Temp Plate',
   supertack_plate: 'Supertack Plate',
+  '3d_effect_plate': '3D Effect Plate',
 };
 
 // Define types for progress tracking

@@ -5,13 +5,16 @@ import { geometryFromGcode, geometryFromFile } from "../counterpart/print-geomet
 import { PrinterRefusal, markPrintCommandSent } from "../refusal.js";
 import { CameraStreams } from "./camera-stream.js";
 import { openTcpCameraSource, openRtspCameraSource } from "./camera-sources.js";
-import { assertBambuToken } from "../host-credentials.js";
+import { assertBambuToken, normalizeHostIdentity } from "../host-credentials.js";
 import { cameraNumber } from "./camera-tools.js";
 import { cameraFrameParser, cameraAuth } from "./camera-wire.js";
 import { createHash, randomBytes } from "node:crypto";
 import { Writable } from "node:stream";
 import { tableText } from "../counterpart/progress.js";
-import { PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
+import { HMS_MESSAGES, PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
+import { activeFeed } from "../counterpart/active-filament.js";
+import { bambuTrayLabel } from "../counterpart/spool-identity.js";
+import { amsTrayRows, hasSpoolTag, trayIdNumber, trayReading } from "../counterpart/tray-presence.js";
 import { controlReply, refusedControlMessage } from "../control-reply.js";
 import { MODEL_IDS, SERIAL_MODELS, isFinishedIdleJob, isCancelledJob, mqttSignatureRequired, readFreshPrinterStatus, reportedExternalStorageState, internalPrintingSupported } from "../safety/printer-state.js";
 import { assertBambuNativeAvailable, interruptNativeOperations, printWithBambuNative } from "../bambu-native.js";
@@ -21,7 +24,7 @@ import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot } from "../ams-slot.js";
 import { beginSpoolDeclaration, observeSpoolReport, stampSpoolReport } from "../counterpart/manual-spool.js";
 import fs from "node:fs/promises";
-import { createReadStream, readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
+import { createReadStream, readFileSync, readdirSync, rmdirSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { inspectSafe3mfFile } from "../safety/archive.js";
@@ -31,7 +34,7 @@ import { checkedDryingStart, checkRackSlot, h3cFeeds, idleZone, rackUnit } from 
 import { rackDryingCommand, rackZones } from "../ams-3h.js";
 import { AMS_3H, h3cManualFeedNote, h3cRackSlot, h3cTrayIndex, h3cTrayLabel, isH3cExternal, isH3cFeed } from "../ams-rack.js";
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, describeAmsTrayRange, h3cUseAms, studioAmsMapping, studioAmsMappingInfo } from "../ams-mapping.js";
-import { describeHmsKey, finiteNumber, hmsCode, hiddenHmsKeys, hiddenHmsNotices, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements } from "../safety/printer-state.js";
+import { describeHmsKey, finiteNumber, hmsCode, hiddenHmsKeys, hiddenHmsNotices, isHiddenNotice, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements } from "../safety/printer-state.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRemotePath, cancelPendingPrinterOperations } from "../safety/artifact.js";
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
 import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount } from "../studio-print-options.js";
@@ -459,7 +462,13 @@ export class TolerantBambuClient extends BambuClient {
                 if (self.currentJob)
                     self.emit("job:pause", self.currentJob, true);
             });
-            client.on("message", (topic, payload) => self.emit("rawMessage", topic, payload));
+            client.on("message", (topic, payload, packet) => {
+                // Real Bambu printers stream live non-retained telemetry. Ignoring retained
+                // messages prevents a local MQTT broker/bridge from serving stale status.
+                if (packet?.retain)
+                    return;
+                self.emit("rawMessage", topic, payload);
+            });
             client.on("error", (err) => {
                 self.emit("client:error", err);
                 reject(err);
@@ -495,11 +504,75 @@ function ftpsSecureOptions(host) {
     }
     return opts;
 }
+export function resolveTimelapse(arg, env = process.env) {
+    if (arg !== undefined) {
+        if (typeof arg !== "boolean")
+            throw new Error("timelapse must be a boolean.");
+        return arg;
+    }
+    const raw = env.BAMBU_DEFAULT_TIMELAPSE?.trim();
+    if (!raw)
+        return false;
+    const normalized = raw.toLowerCase();
+    if (["1", "true", "yes", "on"].includes(normalized))
+        return true;
+    if (["0", "false", "no", "off"].includes(normalized))
+        return false;
+    throw new Error(`Invalid BAMBU_DEFAULT_TIMELAPSE "${raw}". Use true or false.`);
+}
+export function compactPrintResult(result) {
+    if (!result || typeof result !== "object" || Array.isArray(result))
+        return result;
+    const obj = result;
+    if (!Array.isArray(obj.updates))
+        return result;
+    const updates = obj.updates;
+    const tailStart = Math.max(0, updates.length - 5);
+    const important = updates.slice(0, tailStart).filter(line => typeof line === "string" && /^(?:native_error=|native_print result=|local MQTT connection)/.test(line));
+    return {
+        ...obj,
+        updateCount: updates.length,
+        updates: [...important, ...updates.slice(tailStart)],
+    };
+}
+/**
+ * Optional local MQTT broker/bridge override (BAMBU_MQTT_HOST / BAMBU_MQTT_PORT).
+ * Operator-only environment settings; callers scope this strictly to the configured
+ * default printer host so explicit multi-printer hosts are never hijacked.
+ */
+export function resolveMqttBrokerConfig(env = process.env) {
+    const rawHost = env.BAMBU_MQTT_HOST?.trim();
+    const rawPort = env.BAMBU_MQTT_PORT?.trim();
+    let host;
+    let port;
+    if (rawHost) {
+        const normalized = normalizeHostIdentity(rawHost);
+        if (!normalized || normalized.kind !== "host") {
+            throw new Error(`Invalid BAMBU_MQTT_HOST "${rawHost}". Use a hostname or IP address without a scheme, path, or credentials.`);
+        }
+        if (!normalized.host.startsWith("[") && normalized.host.includes(":")) {
+            throw new Error(`Invalid BAMBU_MQTT_HOST "${rawHost}". Set the port separately with BAMBU_MQTT_PORT.`);
+        }
+        if (normalized.host.startsWith("[") && !normalized.host.endsWith("]")) {
+            throw new Error(`Invalid BAMBU_MQTT_HOST "${rawHost}". Set the port separately with BAMBU_MQTT_PORT.`);
+        }
+        host = normalized.host;
+    }
+    if (rawPort) {
+        const parsed = Number(rawPort);
+        if (!/^\d+$/.test(rawPort) || !Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+            throw new Error(`Invalid BAMBU_MQTT_PORT "${rawPort}". Expected an integer port from 1 to 65535.`);
+        }
+        port = parsed;
+    }
+    return { ...(host ? { host } : {}), ...(port !== undefined ? { port } : {}) };
+}
 class BambuClientStore extends BambuConnections {
     /** Sees every merged report, so a resume record notices a job ending even when nobody polls. */
-    constructor(onReport) {
+    constructor(onReport, mqttTarget) {
         super();
         this.onReport = onReport;
+        this.mqttTarget = mqttTarget;
         this.reportSnapshots = new Map();
         /** When the last MQTT report for each printer arrived (ms since epoch). */
         this.reportTimes = new Map();
@@ -673,8 +746,12 @@ class BambuClientStore extends BambuConnections {
     async getPrinter(host, serial, token) {
         assertBambuToken(token);
         const key = getPrinterKey(host, serial, token);
+        const target = this.mqttTarget?.(host);
+        const mqttHost = target?.host || host;
+        const mqttPort = target?.port;
         return this.connectOnce(key, () => new TolerantBambuClient({
-            host, serialNumber: serial, accessToken: token, reconnectInterval: 0, connectTimeout: CONNECT_TIMEOUT_MS,
+            host: mqttHost, ...(mqttPort !== undefined ? { port: mqttPort } : {}),
+            serialNumber: serial, accessToken: token, reconnectInterval: 0, connectTimeout: CONNECT_TIMEOUT_MS,
         }), (printer, current) => {
             this.ensureInitialReportPromise(key);
             this.watchReports(printer, host, serial, key, current);
@@ -696,6 +773,193 @@ export function defaultResumeStateDir(env = process.env) {
         return env.BAMBU_RESUME_STATE_DIR;
     const configHome = env.XDG_CONFIG_HOME || path.join(env.HOME || os.homedir(), ".config");
     return path.join(configHome, "bambu-printer-mcp", "resume");
+}
+/**
+ * Where pending HMS-clear confirmations are stored per printer serial so a server
+ * restart or a sibling stdio session still requires a physical check on the next
+ * print: BAMBU_HMS_CLEAR_STATE_DIR, else bambu-printer-mcp/hms-clear in config home.
+ */
+export function defaultHmsClearStateDir(env = process.env) {
+    if (env.BAMBU_HMS_CLEAR_STATE_DIR)
+        return env.BAMBU_HMS_CLEAR_STATE_DIR;
+    const configHome = env.XDG_CONFIG_HOME || path.join(env.HOME || os.homedir(), ".config");
+    return path.join(configHome, "bambu-printer-mcp", "hms-clear");
+}
+const UNREADABLE_HMS_CLEAR_SENTINEL = "unknown:unreadable_hms_clear_record";
+/**
+ * Pending hardware-error clears keyed by printer serial.
+ *
+ * When backed by a directory, each clear occurrence gets its own unique ID and
+ * atomic file `<dir>/<sha256(serial)>/<id>.json`. Preflight captures the exact
+ * occurrence tokens it presented to the person, rechecks that no newer
+ * occurrence appeared before dispatch, and acknowledges only those exact files
+ * (followed by a kernel-atomic non-recursive rmdir). Unreadable/corrupt files
+ * and unwritable directories fail closed.
+ */
+class ClearedErrorRecords {
+    constructor(dir) {
+        this.dir = dir;
+        this.entries = new Map();
+    }
+    snapshot(serial) {
+        if (!this.dir) {
+            const list = this.entries.get(serial);
+            if (!list?.length)
+                return undefined;
+            const codes = [...new Set(list.flatMap(item => item.codes))];
+            return codes.length ? { codes, tokens: list.map(item => `mem:${item.id}`) } : undefined;
+        }
+        const codes = new Set();
+        const tokens = [];
+        for (const item of this.readDir(serial)) {
+            for (const code of item.codes)
+                codes.add(code);
+            tokens.push(item.token);
+        }
+        if (!codes.size)
+            return undefined;
+        return { codes: [...codes], tokens };
+    }
+    get(serial) {
+        return this.snapshot(serial)?.codes;
+    }
+    add(serial, codes) {
+        const cleaned = [...new Set(codes.filter((code) => typeof code === "string" && code.length > 0))];
+        if (!cleaned.length)
+            return;
+        const occurrence = { id: randomBytes(8).toString("hex"), codes: cleaned };
+        if (!this.dir) {
+            const list = this.entries.get(serial) ?? [];
+            list.push(occurrence);
+            this.entries.set(serial, list);
+            return;
+        }
+        this.saveOccurrence(serial, occurrence);
+    }
+    set(serial, codes) {
+        const cleaned = [...new Set(codes.filter((code) => typeof code === "string" && code.length > 0))];
+        if (!cleaned.length) {
+            this.delete(serial);
+            return;
+        }
+        this.delete(serial);
+        this.add(serial, cleaned);
+    }
+    /** Remove only the exact occurrence tokens acknowledged in preflight, leaving any newer occurrences intact. */
+    acknowledgeTokens(serial, acknowledgedTokens) {
+        if (!acknowledgedTokens.length)
+            return;
+        const ackSet = new Set(acknowledgedTokens);
+        const list = this.entries.get(serial);
+        if (list) {
+            const remaining = list.filter(item => !ackSet.has(`mem:${item.id}`));
+            if (remaining.length)
+                this.entries.set(serial, remaining);
+            else
+                this.entries.delete(serial);
+        }
+        if (!this.dir)
+            return;
+        const sDir = this.serialDir(serial);
+        for (const token of ackSet) {
+            if (!token.startsWith("file:"))
+                continue;
+            const name = token.slice("file:".length);
+            // Only remove direct child files inside this serial's state directory.
+            if (!name || name.includes("/") || name.includes("\\") || name === "." || name === "..")
+                continue;
+            try {
+                rmSync(path.join(sDir, name), { force: true });
+            }
+            catch { /* best-effort cleanup */ }
+        }
+        // Kernel-atomic non-recursive rmdir: succeeds only if no concurrent sibling added a file.
+        try {
+            rmdirSync(sDir);
+        }
+        catch { /* non-empty or already removed */ }
+    }
+    delete(serial) {
+        const had = this.entries.delete(serial);
+        if (this.dir) {
+            const sDir = this.serialDir(serial);
+            try {
+                for (const name of readdirSync(sDir)) {
+                    if (name.endsWith(".json")) {
+                        try {
+                            rmSync(path.join(sDir, name), { force: true });
+                        }
+                        catch { /* best-effort */ }
+                    }
+                }
+                try {
+                    rmdirSync(sDir);
+                }
+                catch { /* non-empty or already removed */ }
+            }
+            catch { /* directory absent or unreadable */ }
+        }
+        return had;
+    }
+    serialDir(serial) {
+        return path.join(this.dir, createHash("sha256").update(serial).digest("hex").slice(0, 32));
+    }
+    saveOccurrence(serial, occurrence) {
+        if (!this.dir)
+            return;
+        const sDir = this.serialDir(serial);
+        const file = path.join(sDir, `${occurrence.id}.json`);
+        const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+        try {
+            mkdirSync(sDir, { recursive: true, mode: 0o700 });
+            writeFileSync(temporary, JSON.stringify({ version: 1, id: occurrence.id, serial, codes: occurrence.codes }), { mode: 0o600 });
+            renameSync(temporary, file);
+        }
+        catch (error) {
+            try {
+                rmSync(temporary, { force: true });
+            }
+            catch { /* ignore cleanup error */ }
+            throw new Error(`Could not persist pending HMS clear confirmation for ${serial.replace(/\s+/g, " ")} (${error.message}). ` +
+                "No clear command was sent; fix permissions or BAMBU_HMS_CLEAR_STATE_DIR and retry.");
+        }
+    }
+    readDir(serial) {
+        if (!this.dir)
+            return [];
+        const sDir = this.serialDir(serial);
+        let names;
+        try {
+            names = readdirSync(sDir).sort();
+        }
+        catch (error) {
+            if (error?.code === "ENOENT")
+                return [];
+            // Fail closed if the state directory exists but cannot be read.
+            return [{ token: "dir:unreadable", codes: [UNREADABLE_HMS_CLEAR_SENTINEL] }];
+        }
+        const items = [];
+        for (const name of names) {
+            if (!name.endsWith(".json"))
+                continue;
+            const token = `file:${name}`;
+            try {
+                const saved = JSON.parse(readFileSync(path.join(sDir, name), "utf8"));
+                if (saved?.version === 1 && saved.serial === serial && Array.isArray(saved.codes)) {
+                    const codes = saved.codes.filter((code) => typeof code === "string" && code.length > 0);
+                    if (codes.length) {
+                        items.push({ token, codes });
+                        continue;
+                    }
+                }
+                items.push({ token, codes: [UNREADABLE_HMS_CLEAR_SENTINEL] });
+            }
+            catch {
+                items.push({ token, codes: [UNREADABLE_HMS_CLEAR_SENTINEL] });
+            }
+        }
+        return items;
+    }
 }
 function isCheckedJob(value) {
     return Boolean(value) && typeof value === "object" && /^[a-f0-9]{64}$/.test(value.sha256 ?? "") &&
@@ -776,6 +1040,120 @@ const reportedJobNames = (raw) => [raw.gcode_file, raw.subtask_name].filter((val
 /** Whether a report names the job stored at remotePath (subtask_name for projects, gcode_file for raw G-code). */
 function reportsJob(raw, remotePath) {
     return reportedJobNames(raw).some(value => jobStem(value) === jobStem(remotePath));
+}
+function lookupHmsText(entry, serial) {
+    if (!entry)
+        return undefined;
+    if (typeof entry === "string")
+        return entry;
+    const prefix = serial.trim().toUpperCase().slice(0, 3);
+    return entry[prefix] ?? entry["*"];
+}
+function formatHmsCode(hex) {
+    return `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12)}`;
+}
+function normalizeTrayColor(raw) {
+    if (typeof raw !== "string")
+        return undefined;
+    const m = /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(raw.trim());
+    return m ? `#${m[1].toUpperCase()}` : undefined;
+}
+/**
+ * Compact summary fields for `get_printer_status({ compact: true })`:
+ * HMS (including hidden notices), print_error, and loaded/active trays
+ * without the full raw MQTT payload.
+ */
+export function summarizeCompactStatusExtras(data, serial, model) {
+    const normalizedModel = normalizeModel(model) ?? "";
+    const rawPrintError = finiteNumber(data.print_error);
+    const printErrorValid = rawPrintError !== undefined && Number.isInteger(rawPrintError) && rawPrintError >= 0 && rawPrintError <= 0xffffffff;
+    const printErrorNum = printErrorValid ? rawPrintError : null;
+    const printErrorHex = printErrorNum ? printErrorNum.toString(16).toUpperCase().padStart(8, "0") : undefined;
+    const printErrorMessage = printErrorHex ? lookupHmsText(PRINT_ERROR_MESSAGES[printErrorHex], serial) : undefined;
+    const hmsKnown = Array.isArray(data.hms);
+    const hms = hmsKnown
+        ? data.hms.map((rawEntry) => {
+            const parsed = hmsCode(rawEntry);
+            if (!parsed)
+                return { raw: rawEntry };
+            const hidden = normalizedModel ? isHiddenNotice(serial, normalizedModel, parsed) : false;
+            const message = lookupHmsText(HMS_MESSAGES[parsed.hex], serial);
+            return {
+                code: formatHmsCode(parsed.hex),
+                severity: parsed.severity,
+                ...(message ? { message } : {}),
+                ...(hidden ? { hidden: true } : {}),
+            };
+        })
+        : null;
+    const active = activeFeed(data, model);
+    const dual = normalizedModel ? isDualNozzleModel(normalizedModel) : (Array.isArray(data.device?.extruder?.info) && data.device.extruder.info.length > 1);
+    const rack = normalizedModel === "h3c";
+    const trays = [];
+    for (const { amsId: unitId, trayId: localId, slot, tray, present } of amsTrayRows(data.ams, rack)) {
+        const isActive = Boolean(active && !active.external && active.slot === slot);
+        const reading = tray ? trayReading(data.ams, unitId, localId, hasSpoolTag(tray)) : false;
+        const material = !reading && typeof tray?.tray_type === "string" ? tray.tray_type.trim() : "";
+        if (!isActive && (present === false || (!material && !reading)))
+            continue;
+        const color = !reading ? normalizeTrayColor(tray?.tray_color) : undefined;
+        const remain = !reading ? finiteNumber(tray?.remain) : undefined;
+        const label = unitId === AMS_3H ? h3cTrayLabel(slot) : bambuTrayLabel(unitId, localId);
+        trays.push({
+            slot,
+            label,
+            ...(material ? { material } : {}),
+            ...(color ? { color } : {}),
+            ...(remain !== undefined && remain >= 0 ? { remain } : {}),
+            ...(reading ? { reading: true } : {}),
+            ...(isActive ? { active: true } : {}),
+        });
+    }
+    const virtualTrays = [];
+    if (Array.isArray(data.vir_slot) && data.vir_slot.length > 0) {
+        for (const vt of data.vir_slot) {
+            const id = trayIdNumber(vt?.id);
+            if (id === undefined)
+                continue;
+            if (normalizedModel === "h3c" && !isH3cExternal(id))
+                continue;
+            const slot = !dual && normalizedModel !== "h3c" && (id === 254 || id === 255) ? 254 : id;
+            const label = normalizedModel === "h3c" ? h3cTrayLabel(slot)
+                : !dual ? "External" : slot === 255 ? "Right external" : slot === 254 ? "Left external" : `External ${slot}`;
+            virtualTrays.push({ slot, label, tray: vt });
+        }
+    }
+    else if (data.vt_tray && typeof data.vt_tray === "object") {
+        const slot = dual && active?.external && (active.slot === 254 || active.slot === 255) ? active.slot : 254;
+        const label = !dual ? "External" : slot === 255 ? "Right external" : "Left external";
+        virtualTrays.push({ slot, label, tray: data.vt_tray });
+    }
+    for (const { slot, label, tray } of virtualTrays) {
+        const isActive = Boolean(active && active.external && active.slot === slot);
+        const material = typeof tray?.tray_type === "string" ? tray.tray_type.trim() : "";
+        if (!isActive && !material && !hasSpoolTag(tray))
+            continue;
+        const color = normalizeTrayColor(tray?.tray_color);
+        const remain = finiteNumber(tray?.remain);
+        trays.push({
+            slot,
+            label,
+            external: true,
+            ...(material ? { material } : {}),
+            ...(color ? { color } : {}),
+            ...(remain !== undefined && remain >= 0 ? { remain } : {}),
+            ...(isActive ? { active: true } : {}),
+        });
+    }
+    return {
+        print_error: printErrorNum,
+        ...(!printErrorValid ? { print_error_unknown: true } : {}),
+        ...(printErrorHex ? { print_error_hex: printErrorHex } : {}),
+        ...(printErrorMessage ? { print_error_message: printErrorMessage } : {}),
+        hms,
+        ...(!hmsKnown ? { hms_unknown: true } : {}),
+        trays,
+    };
 }
 /** What a resume needs to know about a started file (filePath, the inspected snapshot): its bytes, printed plate, limits and used materials. */
 export async function checkedFile(inspection, filePath, preloadedArchive) {
@@ -871,11 +1249,11 @@ export class BambuImplementation {
         this.cameraStreams = new CameraStreams();
         /** In-flight counterpart_print_progress reads, one per printer. */
         this.progressReads = new Map();
-        this.clearedErrors = new Map();
         /** FFmpeg binaries known on this host to reject `-tls_verify` on RTSPS. */
         this.ffmpegWithoutTlsVerify = new Set();
         this.checkedJobs = new ResumeRecords(options.resumeStateDir);
-        this.printerStore = new BambuClientStore((host, serial, report) => this.observeReport(host, serial, report));
+        this.clearedErrors = new ClearedErrorRecords(options.hmsClearStateDir);
+        this.printerStore = new BambuClientStore((host, serial, report) => this.observeReport(host, serial, report), options.mqttTarget);
     }
     /**
      * Ask a person through MCP elicitation, only for a physical check or a prompt with
@@ -908,7 +1286,8 @@ export class BambuImplementation {
     async confirmPrintPreflight(serial, status, inspection, job = inspection) {
         const rack = inspection.model === "h3c" ? { job, spools: rackSpools(status.raw, job) } : undefined;
         const finishedJob = this.finishedJobIdentity(status);
-        const cleared = this.clearedErrors.get(serial);
+        const clearedSnapshot = this.clearedErrors.snapshot(serial);
+        const cleared = clearedSnapshot?.codes;
         const notices = hiddenHmsNotices(status?.raw, serial, inspection.model);
         const unchipped = unchippedNozzles(status?.raw);
         await this.confirmHardwareAction(`Start a checked print on ${inspection.model.toUpperCase()} (${serial})? Nozzles: ${inspection.nozzleDiameters.join(", ")} mm. ` +
@@ -920,9 +1299,9 @@ export class BambuImplementation {
                 `${notices.length === 1 ? "it does" : "they do"} not block printing.` : "") +
             (unchipped.length ? ` Printer ${unchipped.length === 1 ? `nozzle ${unchipped[0]} reports` : `nozzles ${unchipped.join(" and ")} report`} no identity chip, ` +
                 `so ${unchipped.length === 1 ? "its" : "their"} diameter and type are the printer's configured settings; confirm they match the installed ${unchipped.length === 1 ? "hotend" : "hotends"}.` : ""), !!cleared);
-        return { finishedJob, serial, model: inspection.model, notices, ...(rack ? { rack } : {}) };
+        return { finishedJob, serial, model: inspection.model, notices, ...(clearedSnapshot ? { clearedTokens: clearedSnapshot.tokens } : {}), ...(rack ? { rack } : {}) };
     }
-    /** Recheck the finished job, selected rack spools and any hidden HMS notices before upload and dispatch. */
+    /** Recheck the finished job, selected rack spools, pending HMS clears and any hidden HMS notices before upload and dispatch. */
     assertPrintPreflight(status, preflight) {
         const current = this.finishedJobIdentity(status);
         if ((preflight.finishedJob !== undefined && printJobIdentity(status.raw) !== preflight.finishedJob)
@@ -932,6 +1311,14 @@ export class BambuImplementation {
         if (preflight.rack) {
             const fresh = rackSpools(status.raw, preflight.rack.job);
             checkRackSpools(fresh, preflight.rack.spools);
+        }
+        const currentCleared = this.clearedErrors.snapshot(preflight.serial);
+        if (currentCleared?.tokens.length) {
+            const acknowledged = new Set(preflight.clearedTokens ?? []);
+            if (currentCleared.tokens.some(token => !acknowledged.has(token))) {
+                throw new Error(`New hardware error clears were recorded during preflight (${currentCleared.codes.map(describeHmsKey).join(", ")}). ` +
+                    "Confirm their physical causes have been resolved before starting the print.");
+            }
         }
         // An X2D raises its hidden camera notice about 15 seconds after boot, so it
         // can appear after the preflight. Never pass a notice the preflight did not name.
@@ -955,7 +1342,7 @@ export class BambuImplementation {
     recordFlightDispatch(host, serial, remotePath, requirements, file) {
         this.flightRecords.begin(flightKey(host, serial), { sha256: file.sha256, jobName: remotePath, mapping: requirements.amsMapping, materials: file.materials, plate: file.plate, expected: file.expected });
     }
-    recordCheckedJob(host, serial, remotePath, requirements, file, uploadedHere = true) {
+    recordCheckedJob(host, serial, remotePath, requirements, file, uploadedHere = true, acknowledgedClearedTokens) {
         if (!/^[a-f0-9]{64}$/.test(file?.sha256 ?? ""))
             throw new Error("A started job needs the SHA-256 of its inspected bytes.");
         // A person may replace a spool that runs out, so the ones chosen at the start don't hold back a resume.
@@ -967,7 +1354,9 @@ export class BambuImplementation {
             this.recordFlightDispatch(host, serial, remotePath, requirements, file);
             this.flightRecords.accept(flightKey(host, serial), remotePath);
         }
-        this.clearedErrors.delete(serial);
+        if (acknowledgedClearedTokens?.length) {
+            this.clearedErrors.acknowledgeTokens(serial, acknowledgedClearedTokens);
+        }
     }
     /** Feed one merged report to the resume record (internal; the client store calls it for every report). */
     observeReport(host, serial, raw) {
@@ -1152,7 +1541,7 @@ export class BambuImplementation {
         }
         return this.printerStore.getCachedReportWithTime(host, serial, token);
     }
-    async getStatus(host, serial, token) {
+    async getStatus(host, serial, token, options = {}) {
         try {
             const printer = await this.getPrinter(host, serial, token);
             const beforePush = this.printerStore.getCachedReportWithTime(host, serial, token)?.receivedAt;
@@ -1165,6 +1554,8 @@ export class BambuImplementation {
             this.printerStore.assertCurrent(printer);
             const cachedData = await this.printerStore.waitForInitialReport(host, serial, token, 4000, beforePush);
             this.printerStore.assertCurrent(printer);
+            const receivedAt = this.printerStore.getCachedReportWithTime(host, serial, token)?.receivedAt;
+            const stale = beforePush !== undefined && (receivedAt === undefined || receivedAt <= beforePush);
             const data = cachedData && Object.keys(cachedData).length > 0
                 ? cachedData
                 : printer.data;
@@ -1183,8 +1574,10 @@ export class BambuImplementation {
             const activeNozzle = activeNozzleTemperature(data);
             const nozzles = nozzleTemperatures(data);
             const signatureRequired = mqttSignatureRequired(data);
-            return {
+            const base = {
                 status: data.gcode_state || "UNKNOWN",
+                ...(receivedAt !== undefined ? { observedAt: new Date(receivedAt).toISOString() } : {}),
+                ...(stale ? { stale: true } : {}),
                 connected: true,
                 temperatures: {
                     nozzle: activeNozzle ?? {
@@ -1205,11 +1598,20 @@ export class BambuImplementation {
                     currentLayer: data.layer_num || 0,
                     totalLayers: data.total_layer_num || 0,
                 },
-                ams: data.ams || null,
                 ...(toolRack ? { toolRack } : {}),
                 ...(signatureRequired !== undefined ? { mqttSignatureRequired: signatureRequired } : {}),
                 model,
                 serial,
+            };
+            if (options.compact) {
+                return {
+                    ...base,
+                    ...summarizeCompactStatusExtras(data, serial, model),
+                };
+            }
+            return {
+                ...base,
+                ams: data.ams || null,
                 raw: data,
             };
         }
@@ -1254,7 +1656,7 @@ export class BambuImplementation {
             ? `ftp:///${remoteProjectPath}`
             : `file:///sdcard/${remoteProjectPath}`;
         const inspection = await inspectPrintFile(options.filePath, {
-            model, nozzleDiameters: options.nozzleDiameters, plateIndex: options.plateIndex ?? 0, bedType: options.bedType,
+            model, nozzleDiameters: options.nozzleDiameters, plateIndex: options.plateIndex ?? 0, bedType: options.bedType, bedTypeSource: options.bedTypeSource,
         });
         if (inspection.manufacturing_report?.verdict === "refused") {
             throw new Error(inspection.manufacturing_report.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
@@ -1451,8 +1853,9 @@ export class BambuImplementation {
                     markPrintCommandSent();
                 } });
             assertActive();
-            this.recordCheckedJob(host, serial, remoteFileName, requirements, resumeFile, false);
+            this.recordCheckedJob(host, serial, remoteFileName, requirements, resumeFile, false, preflight.clearedTokens ?? []);
             return { ...result, projectName: checkedName, subtaskName: checkedName, plateIndex, useAMS, amsMapping,
+                timelapse: Boolean(options.timelapse),
                 platePath: inspection.plateInternalPath, md5, ...(manualFeedSlots.length ? { manualFeedSlots, message: `${result.message ?? ""}${handFeedNotes(manualFeedSlots)}`.trim() } : {}) };
         }
         try {
@@ -1486,10 +1889,11 @@ export class BambuImplementation {
                 watcher.dispose();
                 throw error;
             }
-            this.recordCheckedJob(host, serial, remoteProjectPath, requirements, resumeFile);
+            this.recordCheckedJob(host, serial, remoteProjectPath, requirements, resumeFile, true, preflight.clearedTokens ?? []);
             const dispatch = await watcher.settled();
             return {
                 status: "success", dispatch, remoteProjectPath,
+                timelapse: Boolean(options.timelapse),
                 calibration: directPrintOptionReport(caller, studio, {}),
                 message: dispatch === "started"
                     ? `The printer accepted and started the checked gcode.3mf print: ${options.projectName}`
@@ -1576,7 +1980,7 @@ export class BambuImplementation {
             watcher.dispose();
             throw error;
         }
-        this.recordCheckedJob(host, serial, remoteProjectPath, requirements, resumeFile);
+        this.recordCheckedJob(host, serial, remoteProjectPath, requirements, resumeFile, true, preflight.clearedTokens ?? []);
         await new Promise((resolve) => setTimeout(resolve, 300));
         const dispatch = await watcher.settled();
         return {
@@ -1593,6 +1997,7 @@ export class BambuImplementation {
             platePath: projectMetadata.plateInternalPath,
             md5,
             amsMapping,
+            timelapse: Boolean(options.timelapse),
             subtaskName,
             ...(taskId !== undefined ? { taskId } : {}),
         };
@@ -1844,17 +2249,19 @@ export class BambuImplementation {
             await beforeDispatch();
             const printer = dispatch ? undefined : await this.getPrinter(host, serial, token);
             assertActive();
-            if (dispatch)
-                await dispatch(assertActive, beforeDispatch);
-            else {
+            // Persist pending codes right before dispatch so a crash mid-send or an
+            // unconfirmed readback (#196) never drops the next-print physical check.
+            const beforeDispatchAndRecord = async () => {
                 await beforeDispatch();
+                if (codes.length)
+                    this.clearedErrors.add(serial, codes);
+            };
+            if (dispatch)
+                await dispatch(assertActive, beforeDispatchAndRecord);
+            else {
+                await beforeDispatchAndRecord();
                 await printer.publish({ print: { command: "clean_print_error", sequence_id: "0" } });
             }
-            // A command acknowledgement is not a cleared alarm (#196). Keep every
-            // confirmed code for the next physical check even if the read back fails.
-            const pending = new Set([...(this.clearedErrors.get(serial) ?? []), ...codes]);
-            if (pending.size)
-                this.clearedErrors.set(serial, [...pending]);
             await sleep(COMMAND_SETTLE_MS);
             let remaining;
             try {
@@ -2480,7 +2887,7 @@ export class BambuImplementation {
             watcher.dispose();
             throw error;
         }
-        this.recordCheckedJob(host, serial, remotePath, requirements, resumeFile);
+        this.recordCheckedJob(host, serial, remotePath, requirements, resumeFile, true, preflight.clearedTokens ?? []);
         const dispatch = await watcher.settled();
         return {
             status: "success", uploaded: true, printRequested: true, dispatch, remotePath,
@@ -2668,6 +3075,9 @@ export class BambuImplementation {
     }
     cameraStreamStop(host, serial) { this.cameraStreams.stop(JSON.stringify([host, serial])); return { status: "stopped" }; }
     async cameraSnapshot(host, serial, token, options = {}) {
+        if (options.compact && !options.savePath) {
+            throw new Error("camera_snapshot with compact: true requires save_path so the captured image is written to disk.");
+        }
         const timeoutMs = options.timeoutMs ?? 8000;
         assertSupportedTarget(serial, options.bambuModel);
         const stream = this.cameraStreams.get(JSON.stringify([host, serial]));
@@ -2678,7 +3088,9 @@ export class BambuImplementation {
             const jpeg = Buffer.from(frame.base64, "base64");
             if (options.savePath)
                 await (await import("node:fs/promises")).writeFile(options.savePath, jpeg);
-            return { status: "success", format: "image/jpeg", sizeBytes: jpeg.length, base64: jpeg.toString("base64"), transport: stream.transport, capturedAt: frame.capturedAt,
+            return { status: "success", format: "image/jpeg", sizeBytes: jpeg.length,
+                ...(options.compact ? {} : { base64: jpeg.toString("base64") }),
+                transport: stream.transport, capturedAt: frame.capturedAt,
                 ...(options.savePath ? { savedTo: options.savePath } : {}) };
         }
         const model = (options.bambuModel ?? "").toLowerCase();
@@ -2693,8 +3105,9 @@ export class BambuImplementation {
                 status: "success",
                 format: "image/jpeg",
                 sizeBytes: jpeg.length,
-                base64: jpeg.toString("base64"),
+                ...(options.compact ? {} : { base64: jpeg.toString("base64") }),
                 transport: "rtsps-322",
+                capturedAt: new Date().toISOString(),
             };
             if (options.savePath) {
                 const fsSync = await import("node:fs");
@@ -2712,8 +3125,9 @@ export class BambuImplementation {
             status: "success",
             format: "image/jpeg",
             sizeBytes: jpeg.length,
-            base64: jpeg.toString("base64"),
+            ...(options.compact ? {} : { base64: jpeg.toString("base64") }),
             transport: "tcp-6000",
+            capturedAt: new Date().toISOString(),
         };
         if (options.savePath) {
             const fsSync = await import("node:fs");

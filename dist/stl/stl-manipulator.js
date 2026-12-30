@@ -50,6 +50,7 @@ const BAMBU_CLI_BED_TYPES = {
     engineering_plate: 'Engineering Plate',
     hot_plate: 'High Temp Plate',
     supertack_plate: 'Supertack Plate',
+    '3d_effect_plate': '3D Effect Plate',
 };
 export const SLICER_TYPES = [
     'bambustudio',

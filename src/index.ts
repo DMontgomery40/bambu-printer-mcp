@@ -93,7 +93,7 @@ import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, matchDocks, nozzleWords, r
 import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, h3cUseAms, hasAmsMappingInput, normalizeAmsMappingObject, normalizeBridgeAmsTrayValue, studioAmsMapping, studioAmsMappingInfo, trayColour } from "./ams-mapping.js";
 import { analyze3MFAmsRequirements, analyze3MFPlateObjects, analyzeCollarCharm3MF, extractBambuTemplateSettings, getCollarCharmRolePolicy, hasBambuProjectSettings, hasSlicerSettingsFile, parse3MF, withExtractedSettingsCleanup } from './3mf_parser.js';
 import type { ThreeMFAmsRequirements } from "./types.js";
-import { BambuImplementation, assertDirectPrintSupported, checkedFile, checkRackSpools, defaultResumeStateDir, rackSpools } from "./printers/bambu.js";
+import { BambuImplementation, assertDirectPrintSupported, checkedFile, checkRackSpools, compactPrintResult, defaultHmsClearStateDir, defaultResumeStateDir, rackSpools, resolveMqttBrokerConfig, resolveTimelapse } from "./printers/bambu.js";
 import { resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "./studio-print-options.js";
 import { inspectPrintFile } from "./safety/print-file.js";
 import { previewPrintFile } from "./safety/print-preview.js";
@@ -205,7 +205,6 @@ function resolveConnection(args: Record<string, unknown> | undefined, model?: st
   if (!["cloud", "lan"].includes(rawType)) throw new Error('connection_type must be "cloud" or "lan".');
   return { mode, type: mode === "bambu_network" ? rawType : "lan" };
 }
-const DEFAULT_BED_TYPE = process.env.BED_TYPE?.trim().toLowerCase() || "textured_plate";
 const DEFAULT_NOZZLE_DIAMETER = process.env.NOZZLE_DIAMETER?.trim() || "0.4";
 /** MCP initialize name/version; counterpart_printer_info reports the same values. */
 const SERVER_INFO = {
@@ -350,7 +349,7 @@ function configureFilamentNozzles(args: Record<string,unknown>, model:string, sl
   options.nozzleVolumeType = studioFlow(nozzles[0]);
 }
 
-const VALID_BED_TYPES = ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"] as const;
+const VALID_BED_TYPES = ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate", "3d_effect_plate"] as const;
 const VALID_NOZZLE_TYPES = ["stainless_steel", "hardened_steel", "tungsten_carbide", "brass"] as const;
 
 /** The installed hotend material. Bambu machine presets assume the stock nozzle; the print gate compares this with the printer. */
@@ -378,7 +377,7 @@ function resolveNozzleVolumeType(value: unknown): "Standard" | "High Flow" | und
   }
   return NOZZLE_VOLUME_TYPES[normalized as keyof typeof NOZZLE_VOLUME_TYPES];
 }
-const VALID_BAMBUSTUDIO_CLI_BED_TYPES = ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"] as const;
+const VALID_BAMBUSTUDIO_CLI_BED_TYPES = ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate", "3d_effect_plate"] as const;
 
 // Map model IDs to BambuStudio --load-machine preset names
 const BAMBU_MODEL_PRESETS: Record<string, (nozzle: string) => string> = {
@@ -1228,14 +1227,21 @@ function validateBambuModel(model: string): string {
   return normalized;
 }
 
-function resolveBedType(argsBedType: string | undefined): string {
-  const bedType = (argsBedType || DEFAULT_BED_TYPE).trim().toLowerCase();
+function resolveBedTypeWithSource(argsBedType: string | undefined): { bedType: string; source: string } {
+  const explicit = argsBedType?.trim();
+  const envBed = process.env.BED_TYPE?.trim();
+  const bedType = (explicit || envBed || "textured_plate").toLowerCase();
   if (!(VALID_BED_TYPES as readonly string[]).includes(bedType)) {
     throw new Error(
       `Invalid bed_type: "${bedType}". Valid types: ${VALID_BED_TYPES.join(", ")}`
     );
   }
-  return bedType;
+  const source = explicit ? "bed_type argument" : envBed ? "BED_TYPE environment variable" : "default";
+  return { bedType, source };
+}
+
+function resolveBedType(argsBedType: string | undefined): string {
+  return resolveBedTypeWithSource(argsBedType).bedType;
 }
 
 function resolveBambuStudioCliBedType(argsBedType: string | undefined): string {
@@ -1852,6 +1858,12 @@ class BambuPrinterMCPServer {
       }
     );
 
+    const mqttBroker = resolveMqttBrokerConfig();
+    const mqttTarget = mqttBroker.host || mqttBroker.port !== undefined
+      ? (targetHost: string) => (isConfiguredDefaultHost(targetHost, DEFAULT_HOST)
+        ? { host: mqttBroker.host || targetHost, ...(mqttBroker.port !== undefined ? { port: mqttBroker.port } : {}) }
+        : undefined)
+      : undefined;
     this.bambu = new BambuImplementation(async message => {
       try {
         const response = await this.server.elicitInput({
@@ -1876,7 +1888,7 @@ class BambuPrinterMCPServer {
         }
         throw new Error(`Human hardware confirmation failed: ${error?.message ?? error}. Nothing was sent to the printer.`);
       }
-    }, { resumeStateDir: defaultResumeStateDir() });
+    }, { resumeStateDir: defaultResumeStateDir(), hmsClearStateDir: defaultHmsClearStateDir(), mqttTarget });
     this.bambuNetwork = new BambuNetworkBridge();
     this.stlManipulator = new STLManipulator(TEMP_DIR);
 
@@ -2238,7 +2250,8 @@ class BambuPrinterMCPServer {
     if (native && printModel === "h3c") throw new Error("H3C requires print_3mf with connection_mode lan_mqtt_ftps or bambu_network.");
     const rack = printModel === "h3c";
     const dualNozzle = isDualNozzleModel(printModel);
-    const printBedType = resolveBedType(args?.bed_type as string | undefined);
+    const { bedType: printBedType, source: printBedTypeSource } = resolveBedTypeWithSource(args?.bed_type as string | undefined);
+    const printTimelapse = resolveTimelapse(args?.timelapse);
     const printNozzles = requestedPrintNozzles(args);
     const printNozzle = String(printNozzles?.[0] ?? DEFAULT_NOZZLE_DIAMETER);
     const printPreset = BAMBU_MODEL_PRESETS[printModel]?.(printNozzle);
@@ -2317,7 +2330,7 @@ class BambuPrinterMCPServer {
     const clientJobId = args?.client_job_id !== undefined ? Number(args.client_job_id) : Date.now();
 
     return withPrinterOperation(devIp, devId, assertActive => withPrintSnapshot(threeMFPath, async (snapshot, retainForDispatchedUpload) => {
-      const inspection = await inspectPrintFile(snapshot, { model: printModel, nozzleDiameters: printNozzles, plateIndex, bedType: printBedType });
+      const inspection = await inspectPrintFile(snapshot, { model: printModel, nozzleDiameters: printNozzles, plateIndex, bedType: printBedType, bedTypeSource: printBedTypeSource });
       if (inspection.manufacturing_report?.verdict === "refused") {
         throw new Error(inspection.manufacturing_report.summary || "Refused to print: sliced file contains an isolated floating extrusion.");
       }
@@ -2411,7 +2424,7 @@ class BambuPrinterMCPServer {
         task_flow_cali: studio.task_flow_cali,
         task_vibration_cali: studio.task_vibration_cali,
         task_layer_inspect: studio.task_layer_inspect,
-        task_record_timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : false,
+        task_record_timelapse: printTimelapse,
         task_use_ams: wireUseAMS,
         task_bed_type: printBedType,
         extra_options: stringifyBridgeJson(args?.extra_options) || "",
@@ -2461,8 +2474,9 @@ class BambuPrinterMCPServer {
           markPrintCommandSent();
         } });
         assertActive();
-        this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false);
-        return { ...nativeResult, autoSliced, projectName, plateIndex, useAMS, amsMapping: mapping };
+        this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false, preflight.clearedTokens ?? []);
+        const reply = { ...nativeResult, autoSliced, projectName, plateIndex, useAMS, amsMapping: mapping, timelapse: printTimelapse };
+        return args?.compact === true ? compactPrintResult(reply) : reply;
       }
       let manualFeedSlots: number[] = [];
       const bridgeOptions: BambuNetworkBridgeOptions = {
@@ -2515,7 +2529,7 @@ class BambuPrinterMCPServer {
       }
 
       assertActive();
-      this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false);
+      this.bambu.recordCheckedJob(devIp, devId, remoteFileName, requirements, resumeFile, false, preflight.clearedTokens ?? []);
 
       return {
         status: "success",
@@ -2532,6 +2546,7 @@ class BambuPrinterMCPServer {
         printerJobName: checkedName,
         useAMS: wireUseAMS,
         amsMapping: mapping,
+        timelapse: printTimelapse,
         params: redactPrintParams(params),
       };
     }, bridgeSnapshotRoot()));
@@ -2621,11 +2636,11 @@ class BambuPrinterMCPServer {
     if (path.extname(String(args.file_path)).toLowerCase() !== ".3mf" && plateIndex !== 0) {
       throw new Error("plate_index is only supported for 3MF uploads.");
     }
-    const bedType = resolveBedType(args.bed_type ?? "textured_plate");
+    const { bedType, source: bedTypeSource } = resolveBedTypeWithSource(args.bed_type as string | undefined);
     return this.bambu.uploadFile(host, bambuSerial, bambuToken, String(args.file_path), String(args.filename), false, model,
       async (snapshot, destination, assertActive) => {
         if (path.extname(snapshot).toLowerCase() === ".3mf") {
-          await inspectPrintFile(snapshot, { model, plateIndex, bedType });
+          await inspectPrintFile(snapshot, { model, plateIndex, bedType, bedTypeSource });
         }
         assertActive();
         await this.bambu.disconnectAll();
@@ -3521,6 +3536,10 @@ class BambuPrinterMCPServer {
                 bambu_token: {
                   type: "string",
                   description: "Access token for the Bambu Lab printer (default: value from env)"
+                },
+                compact: {
+                  type: "boolean",
+                  description: "When true, omit the full raw MQTT report and return a concise summary with state, job, temperatures, print_error, HMS (including hidden entries), and loaded/active trays."
                 }
               }
             }
@@ -3744,7 +3763,7 @@ class BambuPrinterMCPServer {
                 nozzle_diameter: { type: "string", description: "Nozzle diameter in mm (default: 0.4)" },
                 bed_type: {
                   type: "string",
-                  enum: ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"],
+                  enum: [...VALID_BED_TYPES],
                   description: "Bed plate type for slicing (default: textured_plate)."
                 },
                 nozzle_type: {
@@ -3813,7 +3832,7 @@ class BambuPrinterMCPServer {
                 nozzle_diameter: { type: "string", description: "Nozzle diameter in mm (default: 0.4)" },
                 bed_type: {
                   type: "string",
-                  enum: ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"],
+                  enum: [...VALID_BED_TYPES],
                   description: "Bed plate type for slicing (default: textured_plate)."
                 },
                 nozzle_type: {
@@ -3970,7 +3989,7 @@ class BambuPrinterMCPServer {
                 bambu_token: { type: "string", description: "Printer access code/password for LAN/local bridge methods." },
                 username: { type: "string", description: "Printer username for LAN/local bridge methods; defaults to bblp." },
                 password: { type: "string", description: "Printer password/access code override for LAN/local bridge methods." },
-                bed_type: { type: "string", enum: ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"], description: "Bed plate type currently installed (default: textured_plate)." },
+                bed_type: { type: "string", enum: [...VALID_BED_TYPES], description: "Bed plate type currently installed (default: textured_plate)." },
                 nozzle_type: { type: "string", enum: [...VALID_NOZZLE_TYPES], description: "Installed nozzle material, used when the 3MF must be auto-sliced (default: BAMBU_NOZZLE_TYPE, else the preset's stock nozzle)." },
                 nozzle_volume_type: { type: "string", enum: [...VALID_NOZZLE_VOLUME_TYPES], description: "Installed nozzle flow type, used when the 3MF must be auto-sliced (default: BAMBU_NOZZLE_VOLUME_TYPE, else standard)." },
                 plate_index: { type: "number", description: "Zero-based plate index to print from the sliced 3MF; converted to FULU's one-based PrintParams plate_index." },
@@ -4000,7 +4019,8 @@ class BambuPrinterMCPServer {
                 flow_calibration: { type: "boolean", description: "Flow calibration task boolean. Omission resolves Studio settings (auto on P1/P1S); direct MQTT sends false for auto but does not transmit the integer auto mode. The result calibration report distinguishes resolved and transmitted options." },
                 vibration_calibration: { type: "boolean", description: "Vibration calibration (default false, as Bambu Studio sends)." },
                 layer_inspect: { type: "boolean", description: "First-layer inspection where supported (default true, as Bambu Studio sends)." },
-                timelapse: { type: "boolean", description: "Enable timelapse recording in FULU PrintParams (default: false)." },
+                timelapse: { type: "boolean", description: "Enable timelapse recording in FULU PrintParams (default: BAMBU_DEFAULT_TIMELAPSE, else false)." },
+                compact: { type: "boolean", description: "When true, return updateCount and the last few updates instead of every progress line." },
                 use_ssl_for_ftp: { type: "boolean", description: "Whether FULU local print should use SSL for FTP (default: true)." },
                 use_ssl_for_mqtt: { type: "boolean", description: "Whether FULU local print should use SSL for MQTT (default: true)." },
                 external_change_assist: { type: "boolean", description: "Enable FULU PrintParams task_ext_change_assist for external filament change assistance." },
@@ -4019,6 +4039,7 @@ class BambuPrinterMCPServer {
               type: "object",
               properties: {
                 save_path: { type: "string", description: "Optional absolute path to write the JPEG to disk. If omitted, only the base64 payload is returned." },
+                compact: { type: "boolean", description: "When true (requires save_path), omit the base64 image payload and return only path, size, format, transport, and timestamp." },
                 timeout_ms: { type: "number", description: "Max ms to wait for a live frame (default 8000). A1/P1 cameras first replay a buffered frame, which is skipped, so a live frame takes about 3 s, longer on cold start." },
                 bambu_model: { type: "string", description: "Printer model. Used to route to the correct protocol or fail fast on unsupported models. Defaults to BAMBU_MODEL." },
                 experimental: { type: "boolean", description: "Deprecated and ignored. Earlier this flag let callers probe H2 series via the A1/P1 TCP-on-6000 path; live testing on an H2S confirmed H2 uses RTSP instead, so the flag has no effect now." },
@@ -4088,7 +4109,7 @@ class BambuPrinterMCPServer {
                 },
                 project_name: { type: "string", description: "Optional project name passed to the native X2D uploader; defaults to filename." },
                 preset_name: { type: "string", description: "Optional printer preset name passed to the native X2D uploader." },
-                bed_type: { type: "string", enum: ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"], description: "Bed plate type for the native X2D uploader (default: textured_plate)." },
+                bed_type: { type: "string", enum: [...VALID_BED_TYPES], description: "Bed plate type for the native X2D uploader (default: textured_plate)." },
                 plate_index: { type: "integer", minimum: 0, description: "Zero-based plate index passed to the native X2D uploader (default: 0)." },
                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
@@ -4429,7 +4450,7 @@ class BambuPrinterMCPServer {
                 user_info: { type: "string", description: "Optional BambuNetwork user_info JSON string passed to net.change_user for the FULU bridge." },
                 bed_type: {
                   type: "string",
-                  enum: ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"],
+                  enum: [...VALID_BED_TYPES],
                   description: "Bed plate type currently installed (default: textured_plate)"
                 },
                 nozzle_type: {
@@ -4471,7 +4492,8 @@ class BambuPrinterMCPServer {
                 bed_leveling: { type: "boolean", description: "Auto bed leveling on or off. Omit to send what Bambu Studio's Send dialog would: the choice saved in BambuStudio.conf for this printer, else Studio's default." },
                                 flow_calibration: { type: "boolean", description: "Flow calibration task boolean. Omission resolves Studio settings (auto on P1/P1S); direct MQTT sends false for auto but does not transmit the integer auto mode. The result calibration report distinguishes resolved and transmitted options." },
                                 vibration_calibration: { type: "boolean", description: "Vibration calibration (default false, as Bambu Studio sends)." },
-                                timelapse: { type: "boolean", description: "Enable timelapse recording (default: false)" },
+                                timelapse: { type: "boolean", description: "Enable timelapse recording (default: BAMBU_DEFAULT_TIMELAPSE, else false)" },
+                                compact: { type: "boolean", description: "When true, return updateCount and the last few updates instead of every progress line." },
                                 slicer_profile: { type: "string", description: "Path to the slicer profile/config file for auto-slicing (optional)." },
                                 template_3mf_path: { type: "string", description: "Optional template 3MF whose embedded Bambu slicer settings should be reused when auto-slicing this print job." },
                                 template_name: { type: "string", description: "Optional named template from the local registry. Resolves to template_3mf_path automatically." },
@@ -4501,13 +4523,13 @@ class BambuPrinterMCPServer {
                 bambu_token: { type: "string", description: "Access token (default: value from env)" },
                 bed_type: {
                   type: "string",
-                  enum: ["textured_plate", "cool_plate", "engineering_plate", "hot_plate", "supertack_plate"],
+                  enum: [...VALID_BED_TYPES],
                   description: "Bed plate type currently installed (default: textured_plate)"
                 },
                 bed_leveling: { type: "boolean", description: "Auto bed leveling on or off. Omit to send what Bambu Studio's Send dialog would: the choice saved in BambuStudio.conf for this printer, else Studio's default." },
                 flow_calibration: { type: "boolean", description: "Flow calibration task boolean. Omission resolves Studio settings (auto on P1/P1S); direct MQTT sends false for auto but does not transmit the integer auto mode. The result calibration report distinguishes resolved and transmitted options." },
                 vibration_calibration: { type: "boolean", description: "Vibration calibration (default false, as Bambu Studio sends)." },
-                timelapse: { type: "boolean", description: "Enable timelapse recording (default: false)" },
+                timelapse: { type: "boolean", description: "Enable timelapse recording (default: BAMBU_DEFAULT_TIMELAPSE, else false)" },
                 slicer_profile: { type: "string", description: "Path to the slicer profile/config file for auto-slicing (optional)." },
                 nozzle_diameter: { type: "string", description: "Nozzle diameter in mm for auto-slicing (default: 0.4)" }
               },
@@ -5037,7 +5059,7 @@ class BambuPrinterMCPServer {
             break;
           }
           case "get_printer_status":
-            result = await this.bambu.getStatus(host, bambuSerial, bambuToken);
+            result = await this.bambu.getStatus(host, bambuSerial, bambuToken, { compact: args?.compact === true });
             break;
 
           case "get_printer_filaments": {
@@ -5213,6 +5235,7 @@ class BambuPrinterMCPServer {
             const snapshotModel = this.displayModel(args, bambuSerial, configuredModel);
             result = await this.bambu.cameraSnapshot(host, bambuSerial, bambuToken, {
               savePath: args?.save_path ? String(args.save_path) : undefined,
+              compact: args?.compact === true,
               timeoutMs: args?.timeout_ms !== undefined ? Number(args.timeout_ms) : undefined,
               bambuModel: snapshotModel ? String(snapshotModel) : undefined,
               experimental: Boolean(args?.experimental),
@@ -5959,7 +5982,8 @@ class BambuPrinterMCPServer {
               "print_3mf"
             );
             assertDirectPrintSupported(printModel, bambuSerial);
-            const printBedType = resolveBedType(args?.bed_type as string | undefined);
+            const { bedType: printBedType, source: printBedTypeSource } = resolveBedTypeWithSource(args?.bed_type as string | undefined);
+            const printTimelapse = resolveTimelapse(args?.timelapse);
             const printNozzles = requestedPrintNozzles(args as Record<string, any>);
             const printNozzle = String(printNozzles?.[0] ?? DEFAULT_NOZZLE_DIAMETER);
             const requestedPrintTemplate = namedTemplatePath(args, resolveTemplatePathFromName(["json", "config", "3mf"]));
@@ -6172,12 +6196,14 @@ class BambuPrinterMCPServer {
               ...(matchedRack ? { matchedRack } : {}),
               expectedSpools,
               bedType: printBedType,
+              bedTypeSource: printBedTypeSource,
               ...callerPrintOptions(args),
-              timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : undefined,
+              timelapse: printTimelapse,
               signal: extra.signal,
               onUploadProgress: reportUpload,
               onNativeUpdate: reportNativeUpdate,
             });
+            if (args?.compact === true) result = compactPrintResult(result);
             // Report what the printer did, not merely that a command was published.
             break;
           }
@@ -6198,7 +6224,8 @@ class BambuPrinterMCPServer {
             );
             const printModel = await this.resolveBambuModel(args?.bambu_model as string | undefined);
             assertDirectPrintSupported(printModel, bambuSerial);
-            const printBedType = resolveBedType(args?.bed_type as string | undefined);
+            const { bedType: printBedType, source: printBedTypeSource } = resolveBedTypeWithSource(args?.bed_type as string | undefined);
+            const printTimelapse = resolveTimelapse(args?.timelapse);
             const printNozzle = String(args?.nozzle_diameter || DEFAULT_NOZZLE_DIAMETER);
             const activeSlicerProfile = await resolveTemplateFirstSlicerProfilePath(
               args,
@@ -6242,8 +6269,9 @@ class BambuPrinterMCPServer {
               useAMS: true,
               amsSlots: collarAnalysis.amsSlots,
               bedType: printBedType,
+              bedTypeSource: printBedTypeSource,
               ...callerPrintOptions(args),
-              timelapse: args?.timelapse !== undefined ? Boolean(args.timelapse) : false,
+              timelapse: printTimelapse,
               signal: extra.signal,
               onUploadProgress: reportUpload,
             });

@@ -449,6 +449,7 @@ std::string bedTypeForNative(const std::string &bedType) {
     if (bedType == "engineering_plate" || bedType == "pe") return "pe";
     if (bedType == "hot_plate" || bedType == "pei") return "pei";
     if (bedType == "supertack_plate" || bedType == "suprtack") return "suprtack";
+    if (bedType == "3d_effect_plate" || bedType == "3deffect") return "3deffect";
     return bedType;
 }
 
