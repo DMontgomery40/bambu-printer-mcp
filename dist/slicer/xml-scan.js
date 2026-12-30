@@ -339,13 +339,22 @@ export function parse3mfModel(input, defaultPath = "3D/3dmodel.model") {
     feedXml(parser, input);
     return { hasModel, hasMesh, hasComponent, hasBuildItem, metadata, objectNames, rootMeshes, nonEmptyMeshes, components, componentRefs, componentCounts, buildItems };
 }
+const THREE_MF_UNIT_TO_MM = {
+    micron: 0.001,
+    millimeter: 1,
+    centimeter: 10,
+    inch: 25.4,
+    foot: 304.8,
+    meter: 1000,
+};
 /** Parses mesh vertex coordinates, component references, and printable core `<build>` items from a 3MF model file. */
 export function parse3mfModelGeometry(xml) {
     const meshes = new Map();
     const components = new Map();
     let buildItems = [];
+    let unitScale = 1;
     if (!xml)
-        return { meshes, components, buildItems };
+        return { unitScale, meshes, components, buildItems };
     const stack = [];
     let rootNs;
     let pBoundCount = 0;
@@ -366,6 +375,13 @@ export function parse3mfModelGeometry(xml) {
             if (is3mfCoreNs(tag.uri) && tag.local === "model") {
                 rootNs = tag.uri;
                 core = true;
+                const rawUnit = exactAttr(tag.attributes, "unit");
+                if (rawUnit !== undefined) {
+                    const key = rawUnit.trim().toLowerCase();
+                    unitScale = Object.prototype.hasOwnProperty.call(THREE_MF_UNIT_TO_MM, key)
+                        ? THREE_MF_UNIT_TO_MM[key]
+                        : Number.NaN;
+                }
             }
         }
         else {
@@ -448,7 +464,7 @@ export function parse3mfModelGeometry(xml) {
             pBoundCount--;
     });
     feedXml(parser, xml);
-    return { meshes, components, buildItems };
+    return { unitScale, meshes, components, buildItems };
 }
 /** Streams a 3MF mesh file and visits each `<triangle>` under `<model>/<resources>/<object>/<mesh>/<triangles>`. */
 export function scan3mfMeshTriangles(input, onTriangle) {

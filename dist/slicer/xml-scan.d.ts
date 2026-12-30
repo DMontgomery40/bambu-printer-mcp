@@ -41,6 +41,8 @@ export interface Parsed3mfModel {
     buildItems: Parsed3mfBuildItem[];
 }
 export interface Parsed3mfGeometry {
+    /** Scale factor from the document's declared 3MF `unit` attribute to millimetres (`NaN` if unsupported). */
+    unitScale: number;
     meshes: Map<string, number[]>;
     components: Map<string, Array<{
         objectId: string;

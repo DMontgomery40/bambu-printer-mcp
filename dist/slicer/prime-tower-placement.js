@@ -55,7 +55,7 @@ function parseModelXml(xml) {
         objectId: item.objectId,
         transform: parseTransform(item.transform),
     }));
-    return { meshes: parsed.meshes, components, buildItems };
+    return { unitScale: parsed.unitScale, meshes: parsed.meshes, components, buildItems };
 }
 function plateInfoFromConfig(xml, plate) {
     const { plates } = parseModelSettingsConfig(xml);
@@ -170,11 +170,11 @@ export async function slicedPlates(threeMfPath) {
         return match && (archive.sizeOf(name) ?? 1) > 0 ? [Number(match[1])] : [];
     }).sort((a, b) => a - b);
 }
-/** Each build item's object and its exact XY bounds in the project's own frame. */
-async function itemBounds(zip) {
+/** Each build item's object and its exact XY bounds normalized to millimetres, plus the root model's unit scale. */
+async function itemBoundsWithUnit(zip) {
     const modelEntry = Object.keys(zip.files).find((k) => k.toLowerCase() === "3d/3dmodel.model");
     if (!modelEntry)
-        return [];
+        return { bounds: [], unitScale: 1 };
     const parsedByPath = new Map();
     const loadModel = async (entryPath) => {
         const norm = entryPath.replace(/^\/+/, "").toLowerCase();
@@ -189,6 +189,9 @@ async function itemBounds(zip) {
         return parsed;
     };
     const rootModel = await loadModel(modelEntry);
+    const unitScale = rootModel?.unitScale ?? 1;
+    if (!Number.isFinite(unitScale) || unitScale <= 0)
+        return { bounds: [], unitScale: Number.NaN };
     const bounds = [];
     for (const item of rootModel?.buildItems ?? []) {
         let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -221,10 +224,17 @@ async function itemBounds(zip) {
         };
         await visit(modelEntry, item.objectId, item.transform, 0);
         if (Number.isFinite(minX) && Number.isFinite(maxX) && Number.isFinite(minY) && Number.isFinite(maxY)) {
-            bounds.push({ objectId: item.objectId, rect: { minX, maxX, minY, maxY } });
+            bounds.push({
+                objectId: item.objectId,
+                rect: { minX: minX * unitScale, maxX: maxX * unitScale, minY: minY * unitScale, maxY: maxY * unitScale },
+            });
         }
     }
-    return bounds;
+    return { bounds, unitScale };
+}
+/** Each build item's object and its exact XY bounds in millimetres. */
+async function itemBounds(zip) {
+    return (await itemBoundsWithUnit(zip)).bounds;
 }
 /** Beds a project without a printer may have been laid out for: ours, largest first. */
 const LAYOUT_BEDS = [...new Set(["256x256", ...Object.values(MACHINE_LIMITS).map(m => `${m.volume[0]}x${m.volume[1]}`)])]
@@ -282,7 +292,10 @@ export async function fitPlatesToBed(threeMfPath, printableArea, workDir) {
         const exp = explicitOrigins.get(plate);
         return [exp?.x ?? gx, exp?.y ?? gy];
     };
-    const placed = (await itemBounds(zip)).flatMap(({ objectId, rect }) => {
+    const { bounds: allItemBounds, unitScale } = await itemBoundsWithUnit(zip);
+    if (!Number.isFinite(unitScale) || unitScale <= 0)
+        return threeMfPath;
+    const placed = allItemBounds.flatMap(({ objectId, rect }) => {
         const plate = plateOf.get(objectId);
         return plate ? [{ plate, rect }] : [];
     });
@@ -332,8 +345,8 @@ export async function fitPlatesToBed(threeMfPath, printableArea, workDir) {
             continue;
         const [x, y] = sourceOriginFor(plate, from), [toX, toY] = plateOrigin(plate, plates, bed);
         const m = [...parseTransform(item.transform)];
-        m[9] += toX + (target.minX + target.maxX) / 2 - x - from[0] / 2;
-        m[10] += toY + (target.minY + target.maxY) / 2 - y - from[1] / 2;
+        m[9] += (toX + (target.minX + target.maxX) / 2 - x - from[0] / 2) / unitScale;
+        m[10] += (toY + (target.minY + target.maxY) / 2 - y - from[1] / 2) / unitScale;
         const transform = m.map(v => Number(v.toFixed(6))).join(" ");
         const rawTag = model.slice(item.start, item.end);
         const replacement = item.hasTransform
