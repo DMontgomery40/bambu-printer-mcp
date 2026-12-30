@@ -101,7 +101,7 @@ export function isHeterogeneousProject(slots, usedSlots) {
  * via the canonical `plateFilaments()` resolver, keeping project filament validation aligned with
  * Bambu Studio's import, partial-assembly, painting, support, layer-range, tool-change, and mixed-slot rules.
  */
-async function extractUsedSlots(zip, settingsXml, parsedModel, plate, slotCount) {
+async function extractUsedSlots(zip, settingsXml, parsedModel, plate, slotCount, projectConfig) {
     const parsedSettings = parseModelSettingsConfig(settingsXml);
     const allSettingsObjectIds = parsedSettings.objects.flatMap((obj) => (obj.id && /^\d+$/.test(obj.id) ? [obj.id] : []));
     const layouts = [];
@@ -118,23 +118,23 @@ async function extractUsedSlots(zip, settingsXml, parsedModel, plate, slotCount)
             const oid = m.get("object_id");
             return oid && /^\d+$/.test(oid) ? [oid] : [];
         });
-        const hasInstanceIds = plateEl.instances.some((m) => /^\d+$/.test(m.get("instance_id") ?? ""));
-        const instances = hasInstanceIds
-            ? plateEl.instances.flatMap((m) => {
-                const objectId = m.get("object_id");
-                const instanceRaw = m.get("instance_id");
-                const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : 0;
-                return objectId && /^\d+$/.test(objectId) ? [{ objectId, instanceId }] : [];
-            })
-            : undefined;
-        layouts.push({ number, objectIds, ...(instances ? { instances } : {}) });
+        const instances = plateEl.instances.flatMap((m) => {
+            const objectId = m.get("object_id");
+            const instanceRaw = m.get("instance_id");
+            const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : undefined;
+            return objectId && /^\d+$/.test(objectId) ? [{ objectId, ...(instanceId !== undefined ? { instanceId } : {}) }] : [];
+        });
+        layouts.push({ number, objectIds, ...(instances.length ? { instances } : {}) });
     }
     if (!layouts.length) {
         if (parsedSettings.plates.length > 0 && plate && plate > 0)
             return undefined;
         layouts.push({ number: plate && plate > 0 ? plate : 1, objectIds: allSettingsObjectIds, allItems: true });
     }
-    const derived = await plateFilaments(zip, settingsXml, parsedModel, layouts, PAINT_LIMITS, slotCount);
+    const derived = await plateFilaments(zip, settingsXml, parsedModel, layouts, PAINT_LIMITS, {
+        declaredCount: slotCount,
+        projectConfig,
+    });
     const used = new Set();
     for (const layout of layouts) {
         for (const filament of derived.plates.get(layout.number) ?? []) {
@@ -220,7 +220,7 @@ export async function inspectProjectFilaments(inputPath, plate) {
                 }
                 catch { /* ignore */ }
             }
-            usedSlots = await extractUsedSlots(zip, await modelCfg.async("string"), parsedModel, plate, count);
+            usedSlots = await extractUsedSlots(zip, await modelCfg.async("string"), parsedModel, plate, count, data);
         }
         catch { /* ignore */ }
     }

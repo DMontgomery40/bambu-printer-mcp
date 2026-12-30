@@ -66,7 +66,7 @@ interface ObjectEntry {
     settings: Settings;
     parts: Part[];
 }
-import { type Parsed3mfModel } from "../slicer/xml-scan.js";
+import { type Parsed3mfComponentRef, type Parsed3mfModel } from "../slicer/xml-scan.js";
 /** model_settings.config objects with their own settings and parts (single-pass O(n) XML parse). */
 export declare function readModelObjects(settings: string): ObjectEntry[];
 /** An integer setting (Studio stores "0"/"1"/"3" strings; a project list keeps its first value). */
@@ -79,6 +79,7 @@ export declare function intOf(value: unknown): number | undefined;
 export declare function resolvePartFilaments(object: ObjectEntry, part: Part, opts: {
     studioProject: boolean;
     componentCounts: Map<string, Map<string, number>>;
+    componentRefs?: Map<string, Parsed3mfComponentRef[]>;
     rootMeshes: Set<string>;
     config: Record<string, unknown>;
     valid: (index: number | undefined) => index is number;
@@ -105,25 +106,29 @@ export interface PlateLayout {
     number: number;
     /** model_settings.config object ids with an instance on this plate, in plate order. */
     objectIds: string[];
-    /** Each copy on the plate: its object and that object's instance_id (model_settings.config <model_instance>). */
+    /** Each copy on the plate: its object and, when declared, that object's instance_id (model_settings.config <model_instance>). */
     instances?: {
         objectId: string;
-        instanceId: number;
+        instanceId?: number;
     }[];
     /** Metadata/plate_N.json filament_ids (0-based) when the file holds this plate's slice. */
     slicedFilamentIds?: number[];
     /** The file has no plate metadata: this one plate holds every build item. */
     allItems?: boolean;
 }
-export declare function studioSettings(zip: ArchiveReader, model: string | Buffer | Parsed3mfModel): Promise<{
+export declare function studioSettings(zip: ArchiveReader, model: string | Buffer | Parsed3mfModel, preloadedConfig?: Record<string, unknown>): Promise<{
     config: Record<string, unknown>;
     studioProject: boolean;
 }>;
+export interface PlateFilamentsOptions {
+    declaredCount?: number;
+    projectConfig?: Record<string, unknown>;
+}
 /**
  * The filaments each plate prints with, keyed by plate number. `settings` is model_settings.config, `model` the root
  * 3D/3dmodel.model text, Buffer, or already-streamed `Parsed3mfModel`.
  */
-export declare function plateFilaments(zip: ArchiveReader, settings: string, model: string | Buffer | Parsed3mfModel, plates: PlateLayout[], limits?: PaintLimits, declaredCount?: number): Promise<{
+export declare function plateFilaments(zip: ArchiveReader, settings: string, model: string | Buffer | Parsed3mfModel, plates: PlateLayout[], limits?: PaintLimits, options?: PlateFilamentsOptions): Promise<{
     plates: Map<number, PlateFilament[]>;
     incomplete: Set<number>;
     project: PlateFilament[];

@@ -13,6 +13,11 @@ export interface Parsed3mfBuildItem {
     printable: boolean;
     transform?: string;
 }
+export interface Parsed3mfComponentRef {
+    objectId: string;
+    path: string;
+    count: number;
+}
 export interface Parsed3mfModel {
     hasModel: boolean;
     hasMesh: boolean;
@@ -26,6 +31,8 @@ export interface Parsed3mfModel {
     rootMeshes: Set<string>;
     /** Per root `<object>` ID: component `objectid` -> normalized model path. */
     components: Map<string, Map<string, string>>;
+    /** Per root `<object>` ID: distinct `(path, objectid)` component references with placement counts, preserving cross-file ID collisions. */
+    componentRefs: Map<string, Parsed3mfComponentRef[]>;
     /** Per root `<object>` ID: component `objectid` -> occurrence count. */
     componentCounts: Map<string, Map<string, number>>;
     /** Direct `<item>` children from the last real direct-child core-3MF `<build>` under root `<model>`. */
