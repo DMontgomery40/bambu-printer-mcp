@@ -406,8 +406,8 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
         }
     };
     const resolvedLeafCache = new Map();
-    const resolveLeaves = async (startPath, startObjectId) => {
-        const cacheKey = `${startPath}#${startObjectId}`;
+    const resolveLeaves = async (startPath, startObjectId, isComponent) => {
+        const cacheKey = `${isComponent ? "c" : "r"}:${startPath}#${startObjectId}`;
         const cached = resolvedLeafCache.get(cacheKey);
         if (cached)
             return cached;
@@ -430,7 +430,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                 unresolved = true;
                 return;
             }
-            const hasMesh = depth > 0 ? loaded.nonEmptyMeshes.has(objectId) : loaded.rootMeshes.has(objectId);
+            const hasMesh = (isComponent || depth > 0) ? loaded.nonEmptyMeshes.has(objectId) : loaded.rootMeshes.has(objectId);
             const children = loaded.componentRefs.get(objectId);
             if (!hasMesh && !children?.length) {
                 unresolved = true;
@@ -460,7 +460,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
         const refs = componentRefs.get(objectId);
         if (refs?.length) {
             for (const ref of refs) {
-                const { leaves } = await resolveLeaves(ref.path, ref.objectId);
+                const { leaves } = await resolveLeaves(ref.path, ref.objectId, true);
                 for (const leaf of leaves)
                     paintPaths.add(leaf.path);
             }
@@ -534,7 +534,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                 const isComponent = compPath !== undefined;
                 const meshId = isComponent ? id : (!objRefs?.length && rootMeshes.has(objectId) ? objectId : id);
                 const path = isComponent ? compPath : (!objRefs?.length && rootMeshes.has(objectId) ? ROOT_MODEL : undefined);
-                const leafList = path ? (resolvedLeafCache.get(`${path}#${meshId}`)?.leaves ?? [{ path, objectId: meshId }]) : [];
+                const leafList = path ? (resolvedLeafCache.get(`${isComponent ? "c" : "r"}:${path}#${meshId}`)?.leaves ?? [{ path, objectId: meshId }]) : [];
                 const hasPaint = leafList.some(leaf => painting.get(`${leaf.path}#${leaf.objectId}`)?.states.size);
                 const placed = compCount ?? (componentCounts.get(objectId)?.get(meshId) ?? 1);
                 drawn.push({ object_id: Number(meshId), build_object_id: Number(objectId), ...(path && path !== "3D/3dmodel.model" ? { path: `/${path}` } : {}),
@@ -607,7 +607,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
             const objRefs = componentRefs.get(objectId);
             const hasRootMesh = rootMeshes.has(objectId);
             const coveredComponentIds = new Set();
-            const applyPart = async (part, meshPath, meshId) => {
+            const applyPart = async (part, meshPath, meshId, isComponent = false) => {
                 const label = part.name || object.name;
                 if (part.subtype === "modifier_part") {
                     add(intOf(part.settings.get("extruder")), label);
@@ -621,7 +621,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                         add(index, label);
                     return;
                 }
-                const resolved = await resolveLeaves(meshPath, meshId);
+                const resolved = await resolveLeaves(meshPath, meshId, isComponent);
                 if (resolved.unresolved && part.subtype === "normal_part" && !plate.slicedFilamentIds) {
                     incomplete.add(plate.number);
                     for (let index = 1; index <= declared; index++)
@@ -670,14 +670,14 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                         const matchedRefs = objRefs.filter(ref => ref.objectId === part.id);
                         if (matchedRefs.length) {
                             for (const ref of matchedRefs)
-                                await applyPart(part, ref.path, ref.objectId);
+                                await applyPart(part, ref.path, ref.objectId, true);
                         }
                         else {
                             await applyPart(part, undefined, undefined);
                         }
                     }
                     else if (hasRootMesh) {
-                        await applyPart(part, ROOT_MODEL, objectId);
+                        await applyPart(part, ROOT_MODEL, objectId, false);
                     }
                     else {
                         await applyPart(part, undefined, undefined);
@@ -687,20 +687,20 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
                 if (objRefs?.length) {
                     for (const ref of objRefs) {
                         if (!coveredComponentIds.has(ref.objectId))
-                            await applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId);
+                            await applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId, true);
                     }
                 }
                 else if (hasRootMesh && !hasNormalPart) {
-                    await applyPart(noPart, ROOT_MODEL, objectId);
+                    await applyPart(noPart, ROOT_MODEL, objectId, false);
                 }
             }
             else if (objRefs?.length) {
                 for (const ref of objRefs) {
-                    await applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId);
+                    await applyPart({ ...noPart, id: ref.objectId }, ref.path, ref.objectId, true);
                 }
             }
             else {
-                await applyPart(noPart, hasRootMesh ? ROOT_MODEL : undefined, hasRootMesh ? objectId : undefined);
+                await applyPart(noPart, hasRootMesh ? ROOT_MODEL : undefined, hasRootMesh ? objectId : undefined, false);
             }
             for (const extruder of rangeExtruders.get(objectId) ?? [])
                 add(extruder, object.name);
@@ -738,16 +738,16 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
             unconfiguredHandled.add(objectId);
             const objRefs = componentRefs.get(objectId);
             const refs = objRefs?.length
-                ? objRefs.map(ref => [ref.path, ref.objectId])
-                : rootMeshes.has(objectId) ? [[ROOT_MODEL, objectId]] : [];
+                ? objRefs.map(ref => [ref.path, ref.objectId, true])
+                : rootMeshes.has(objectId) ? [[ROOT_MODEL, objectId, false]] : [];
             const baseLabel = modelNames.get(objectId);
             if (!refs.length) {
                 for (const key of FEATURES)
                     add(global(key) > 0 ? global(key) : 1, baseLabel);
             }
             else {
-                for (const [meshPath, meshId] of refs) {
-                    const resolved = await resolveLeaves(meshPath, meshId);
+                for (const [meshPath, meshId, isComp] of refs) {
+                    const resolved = await resolveLeaves(meshPath, meshId, isComp);
                     if (resolved.unresolved && !plate.slicedFilamentIds) {
                         incomplete.add(plate.number);
                         for (let f = 1; f <= declared; f++)
