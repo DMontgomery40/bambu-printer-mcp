@@ -1,6 +1,6 @@
 # Changelog
 
-## [1.1.146] – 2026-12-30
+## [1.1.148] – 2026-12-30
 
 - Correct design and physics engine errors found in a third audit. Every fix has a regression test with an expected value from a catalogue, data sheet, real slice or hand calculation.
   - A part that rests on something must stay up at the weight of a light everyday slice, not only as solid plastic. The `phone_stand` example used to tip at Bambu Studio's stock settings and has a deeper foot.
@@ -28,6 +28,17 @@
   - Lower slopes no longer hide unrelated overhead cantilevers; bridge direction rows stay paired with their own anchor fraction; `cad_run` body blockers consistently set `ready: false`; `hinged_box` validates `lo >= 0`; scan repair checks coplanarity/adjacent geometry before joining opposite rims; and turntable removal shifts profile sampling to `h - cut` while requiring proximity and footprint overlap.
   - Large multi-hundred-strand bridges sample every clipped interval's midpoint and report `coverage: "partial"` when a region exhausts its sampling budget; `effect_plate_temp` is included in `CONFIG_BLOCK` parsing; H3C High Flow custom filament provenance reads the compiled variant and validates proportionally scaled MVS bounds; incomplete multi-plate or zero-G-code slices fail before entering the cache; standalone processes keep `curr_bed_type` overrides; explicit `arrange: false` fits multi-plate layouts to the target bed; saved multi-plate 3MFs declaring another printer's bed and prime tower (such as X1C projects sliced for H2D or A1 mini) relocate plates and recompute unreachable per-plate tower coordinates; `sliceCacheKey` only hashes file-valued CLI arguments; and remote slicing validates single-slot, bed type, and layout capabilities before recording recipes.
   - 3MF plate discovery, filament assignment, bed-relocation splices, and skip-object parsing now run on streaming W3C XML (`saxes`) with root-namespace validation, full Unicode attribute handling, bounded nesting depth, >128 MiB streaming without tag truncation, accurate root/partial component part-mesh IDs, and single-plate unsliced `plate_1.json` base-filament preservation.
+
+## [1.1.147] – 2026-12-30
+
+- Accept Bambu Studio's H3C startup `G34 M7` brake/hall-sensor self-test during `inspectPrintFile` (`code === 'G34'` and `argumentsText === 'M7'` inside the validated H3C startup block, matching `G34 M4` and `G34 M6 F84000 D1` so inline comments and whitespace work while extra parameters, chained commands, lookalike codes, replay outside startup, and non-H3C models stay rejected) ([#272](https://github.com/DMontgomery40/bambu-printer-mcp/pull/272)).
+- Fix the Studio plate fixture path helper in `tests/safety/print-file.test.mjs` to use `fileURLToPath` instead of `URL.pathname` so the safety suite resolves fixture paths on Windows.
+- Validation ran offline unit, safety, package, `.mcpb`, and site checks; no physical H3C print was started.
+
+## [1.1.146] – 2026-12-30
+
+- Add optional `BAMBU_MQTT_CA_FILE` environment variable to verify the MQTT broker's TLS certificate (`rejectUnauthorized: true`) against a PEM CA certificate bundle for the configured default printer's MQTT connection while keeping direct-to-printer connections without `BAMBU_MQTT_CA_FILE` unchanged (`rejectUnauthorized: false`) and leaving explicit other `host` overrides unaffected ([#270](https://github.com/DMontgomery40/bambu-printer-mcp/issues/270)). Unreadable, non-regular, empty, or malformed PEM files fail closed before any connection or LAN access code is sent.
+- Validation ran offline unit, real local TLS handshake, package, `.mcpb`, and site checks; no physical printer print was started.
 
 ## [1.1.145] – 2026-12-29
 

@@ -1547,9 +1547,13 @@ class BambuPrinterMCPServer {
             instructions: inDesignWorker ? "Use the design pass instructions. Read design_guidance by topic and cad_materials help by operation as needed." : SERVER_INSTRUCTIONS + PRINT_EVIDENCE_GUIDANCE + (CAD_ENABLED ? " For headless dimensioned designs and parameter edits, read the cad_design prompt before using cad_run." : "")
         });
         const mqttBroker = resolveMqttBrokerConfig();
-        const mqttTarget = mqttBroker.host || mqttBroker.port !== undefined
+        const mqttTarget = mqttBroker.host || mqttBroker.port !== undefined || mqttBroker.ca !== undefined
             ? (targetHost) => (isConfiguredDefaultHost(targetHost, DEFAULT_HOST)
-                ? { host: mqttBroker.host || targetHost, ...(mqttBroker.port !== undefined ? { port: mqttBroker.port } : {}) }
+                ? {
+                    host: mqttBroker.host || targetHost,
+                    ...(mqttBroker.port !== undefined ? { port: mqttBroker.port } : {}),
+                    ...(mqttBroker.ca !== undefined ? { ca: mqttBroker.ca } : {}),
+                }
                 : undefined)
             : undefined;
         this.bambu = new BambuImplementation(async (message) => {

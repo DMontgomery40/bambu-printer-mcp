@@ -66,6 +66,10 @@ interface BambuPrintOptionsInternal {
     md5?: string;
 }
 export declare class TolerantBambuClient extends BambuClient {
+    private readonly mqttCa?;
+    constructor(config: ConstructorParameters<typeof BambuClient>[0], tlsOptions?: {
+        ca?: Buffer | string;
+    });
     publish(message: string | object): Promise<void>;
     /**
      * H2D-class firmware streams push status immediately after subscribe, but
@@ -90,17 +94,21 @@ export declare class TolerantBambuClient extends BambuClient {
 export type MqttTarget = {
     host: string;
     port?: number;
+    ca?: Buffer | string;
 };
 export declare function resolveTimelapse(arg: unknown, env?: NodeJS.ProcessEnv): boolean;
 export declare function compactPrintResult<T>(result: T): T;
 /**
- * Optional local MQTT broker/bridge override (BAMBU_MQTT_HOST / BAMBU_MQTT_PORT).
+ * Optional local MQTT broker/bridge override (BAMBU_MQTT_HOST / BAMBU_MQTT_PORT / BAMBU_MQTT_CA_FILE).
  * Operator-only environment settings; callers scope this strictly to the configured
  * default printer host so explicit multi-printer hosts are never hijacked.
+ * When BAMBU_MQTT_CA_FILE is set, the file must exist and contain valid PEM
+ * certificate(s); MQTT TLS verifies the peer against that CA (`rejectUnauthorized: true`).
  */
 export declare function resolveMqttBrokerConfig(env?: NodeJS.ProcessEnv): {
     host?: string;
     port?: number;
+    ca?: Buffer;
 };
 /** A merged MQTT report and when it last arrived (ms since epoch). */
 export type ProgressReport = {

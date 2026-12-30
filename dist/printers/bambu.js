@@ -8,7 +8,7 @@ import { openTcpCameraSource, openRtspCameraSource } from "./camera-sources.js";
 import { assertBambuToken, normalizeHostIdentity } from "../host-credentials.js";
 import { cameraNumber } from "./camera-tools.js";
 import { cameraFrameParser, cameraAuth } from "./camera-wire.js";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { Writable } from "node:stream";
 import { tableText } from "../counterpart/progress.js";
 import { HMS_MESSAGES, PRINT_ERROR_MESSAGES } from "../safety/hms-messages.js";
@@ -24,7 +24,7 @@ import { activeNozzleTemperature, nozzleTemperatures } from "./extruders.js";
 import { AMS_SLOT_DECLARATION_NOTE, amsSlotDifferences, buildAmsSlotPayload, describeReportedSlot, reportedAmsSlot } from "../ams-slot.js";
 import { beginSpoolDeclaration, observeSpoolReport, stampSpoolReport } from "../counterpart/manual-spool.js";
 import fs from "node:fs/promises";
-import { createReadStream, readFileSync, readdirSync, rmdirSync, existsSync, mkdirSync, writeFileSync, renameSync, rmSync } from "node:fs";
+import { closeSync, createReadStream, fstatSync, openSync, readFileSync, readdirSync, rmdirSync, existsSync, mkdirSync, statSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { inspectSafe3mfFile } from "../safety/archive.js";
@@ -360,7 +360,40 @@ async function invokeWithoutAck(printer, command) {
     await command.invoke(printer);
     await sleep(COMMAND_SETTLE_MS);
 }
+const MAX_MQTT_CA_FILE_BYTES = 10 * 1024 * 1024;
+const PEM_CERT_BLOCK = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+function validateMqttCaPem(pem, source) {
+    const buf = typeof pem === "string" ? Buffer.from(pem, "utf8") : pem;
+    if (!Buffer.isBuffer(buf) || buf.length === 0) {
+        throw new Error(`Invalid ${source}: CA certificate file is empty.`);
+    }
+    if (buf.length > MAX_MQTT_CA_FILE_BYTES) {
+        throw new Error(`Invalid ${source}: CA certificate file exceeds ${MAX_MQTT_CA_FILE_BYTES} bytes.`);
+    }
+    const text = buf.toString("utf8");
+    const beginCount = (text.match(/-----BEGIN CERTIFICATE-----/g) ?? []).length;
+    const endCount = (text.match(/-----END CERTIFICATE-----/g) ?? []).length;
+    const blocks = text.match(PEM_CERT_BLOCK);
+    if (!blocks || blocks.length === 0 || blocks.length !== beginCount || blocks.length !== endCount) {
+        throw new Error(`Invalid ${source}: expected one or more complete PEM certificate blocks.`);
+    }
+    for (const block of blocks) {
+        try {
+            new X509Certificate(block);
+        }
+        catch (error) {
+            throw new Error(`Invalid ${source}: malformed X.509 PEM certificate (${error.message}).`);
+        }
+    }
+    return Buffer.from(`${blocks.join("\n")}\n`, "utf8");
+}
 export class TolerantBambuClient extends BambuClient {
+    constructor(config, tlsOptions) {
+        super(config);
+        if (tlsOptions?.ca !== undefined) {
+            this.mqttCa = validateMqttCaPem(tlsOptions.ca, "MQTT CA certificate");
+        }
+    }
     publish(message) {
         return super.publish(normalizeMqttSequenceIds(message));
     }
@@ -430,8 +463,11 @@ export class TolerantBambuClient extends BambuClient {
                 connectTimeout: self.clientOptions.connectTimeout,
                 keepalive: self.clientOptions.keepAlive,
                 resubscribe: true,
-                rejectUnauthorized: false,
+                rejectUnauthorized: this.mqttCa !== undefined,
             };
+            if (this.mqttCa !== undefined) {
+                tlsOpts.ca = this.mqttCa;
+            }
             if (CLIENT_CREDS) {
                 tlsOpts.cert = CLIENT_CREDS.cert;
                 tlsOpts.key = CLIENT_CREDS.key;
@@ -536,15 +572,19 @@ export function compactPrintResult(result) {
     };
 }
 /**
- * Optional local MQTT broker/bridge override (BAMBU_MQTT_HOST / BAMBU_MQTT_PORT).
+ * Optional local MQTT broker/bridge override (BAMBU_MQTT_HOST / BAMBU_MQTT_PORT / BAMBU_MQTT_CA_FILE).
  * Operator-only environment settings; callers scope this strictly to the configured
  * default printer host so explicit multi-printer hosts are never hijacked.
+ * When BAMBU_MQTT_CA_FILE is set, the file must exist and contain valid PEM
+ * certificate(s); MQTT TLS verifies the peer against that CA (`rejectUnauthorized: true`).
  */
 export function resolveMqttBrokerConfig(env = process.env) {
     const rawHost = env.BAMBU_MQTT_HOST?.trim();
     const rawPort = env.BAMBU_MQTT_PORT?.trim();
+    const rawCaFile = env.BAMBU_MQTT_CA_FILE?.trim();
     let host;
     let port;
+    let ca;
     if (rawHost) {
         const normalized = normalizeHostIdentity(rawHost);
         if (!normalized || normalized.kind !== "host") {
@@ -565,7 +605,54 @@ export function resolveMqttBrokerConfig(env = process.env) {
         }
         port = parsed;
     }
-    return { ...(host ? { host } : {}), ...(port !== undefined ? { port } : {}) };
+    if (rawCaFile) {
+        let preStat;
+        try {
+            preStat = statSync(rawCaFile);
+        }
+        catch (error) {
+            throw new Error(`Invalid BAMBU_MQTT_CA_FILE "${rawCaFile}": cannot read file (${error.message}).`);
+        }
+        if (!preStat.isFile()) {
+            throw new Error(`Invalid BAMBU_MQTT_CA_FILE "${rawCaFile}": path must be a regular file.`);
+        }
+        if (preStat.size > MAX_MQTT_CA_FILE_BYTES) {
+            throw new Error(`Invalid BAMBU_MQTT_CA_FILE "${rawCaFile}": file exceeds ${MAX_MQTT_CA_FILE_BYTES} bytes.`);
+        }
+        let fd;
+        let pem;
+        try {
+            fd = openSync(rawCaFile, "r");
+            const fdStat = fstatSync(fd);
+            if (!fdStat.isFile()) {
+                throw new Error(`Invalid BAMBU_MQTT_CA_FILE "${rawCaFile}": path must be a regular file.`);
+            }
+            if (fdStat.size > MAX_MQTT_CA_FILE_BYTES) {
+                throw new Error(`Invalid BAMBU_MQTT_CA_FILE "${rawCaFile}": file exceeds ${MAX_MQTT_CA_FILE_BYTES} bytes.`);
+            }
+            pem = readFileSync(fd);
+        }
+        catch (error) {
+            if (error instanceof Error && error.message.startsWith("Invalid BAMBU_MQTT_CA_FILE ")) {
+                throw error;
+            }
+            throw new Error(`Invalid BAMBU_MQTT_CA_FILE "${rawCaFile}": cannot read file (${error.message}).`);
+        }
+        finally {
+            if (fd !== undefined) {
+                try {
+                    closeSync(fd);
+                }
+                catch { /* ignore close error */ }
+            }
+        }
+        ca = validateMqttCaPem(pem, `BAMBU_MQTT_CA_FILE "${rawCaFile}"`);
+    }
+    return {
+        ...(host ? { host } : {}),
+        ...(port !== undefined ? { port } : {}),
+        ...(ca !== undefined ? { ca } : {}),
+    };
 }
 class BambuClientStore extends BambuConnections {
     /** Sees every merged report, so a resume record notices a job ending even when nobody polls. */
@@ -749,10 +836,11 @@ class BambuClientStore extends BambuConnections {
         const target = this.mqttTarget?.(host);
         const mqttHost = target?.host || host;
         const mqttPort = target?.port;
+        const mqttCa = target?.ca;
         return this.connectOnce(key, () => new TolerantBambuClient({
             host: mqttHost, ...(mqttPort !== undefined ? { port: mqttPort } : {}),
             serialNumber: serial, accessToken: token, reconnectInterval: 0, connectTimeout: CONNECT_TIMEOUT_MS,
-        }), (printer, current) => {
+        }, mqttCa !== undefined ? { ca: mqttCa } : undefined), (printer, current) => {
             this.ensureInitialReportPromise(key);
             this.watchReports(printer, host, serial, key, current);
         });

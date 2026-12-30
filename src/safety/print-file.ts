@@ -857,7 +857,7 @@ async function inspect(filePath:string,options:InspectionOptions,report:boolean)
       if(model==='h3c') {
         // BBL H3C templates (Studio 2.9.2): M is a parameter in the brake and sensor
         // self-tests. Never exempt either command wholesale from the second-command check.
-        if(code==='G34' && (argumentsText==='M4' || (inStartup(index) && argumentsText==='M6 F84000 D1'))) continue;
+        if(code==='G34' && (argumentsText==='M4' || (inStartup(index) && (argumentsText==='M6 F84000 D1' || argumentsText==='M7')))) continue;
         if(inStartup(index) && ((code==='M1015.5' && argumentsText==='M0.65') ||
            (code==='M620.29' && argumentsText==='P') || (code==='M620.35' && /^S[01]$/.test(argumentsText)))) continue;
         // Turn off the rack or the second heater in Studio's shutdown sequence.

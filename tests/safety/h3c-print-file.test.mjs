@@ -190,9 +190,20 @@ test('H3C accepts the prime tower interface wait only for the filament that is p
 test('H3C startup forms cannot be replayed after deposition, outside the block or on another printer',async()=>{
   for(const prefix of ['; EXECUTABLE_BLOCK_START\n','; LAYER_CHANGE\n','G1 X2 Y3 E1\n'])
     await assert.rejects(inspect(header+prefix+startup),/unsupported|multiple/i);
-  for(const command of ['G34 M6 F84000 D1','M650.1 S0','G37 O2 M2 T140 U140 H180 Q1','M104 I0 S140','M104 T0 S225 N0 W','M190 D55','SYNC R0 T600'])
+  for(const command of ['G34 M7','G34 M6 F84000 D1','M650.1 S0','G37 O2 M2 T140 U140 H180 Q1','M104 I0 S140','M104 T0 S225 N0 W','M190 D55','SYNC R0 T600'])
     await assert.rejects(inspect(job+command+'\n'),/unsupported/i,command);
   const other=header.replace('H3C','P1S');
-  for(const command of ['M104 S0 G','G34 M4','M104 I1 S220 N0 W','G37 O2 M2 T140 U140 H180 Q1'])
+  for(const command of ['G34 M7','M104 S0 G','G34 M4','M104 I1 S220 N0 W','G37 O2 M2 T140 U140 H180 Q1'])
     await assert.rejects(inspect(other+command+'\n',undefined,'p1s'),/unsupported|multiple|parameter/i,command);
+});
+
+test('H3C accepts only the exact G34 M7 self-test in startup',async()=>{
+  const marker='G34 M6 F84000 D1';
+  assert.ok(job.includes(marker));
+  const withCommand=cmd=>job.replace(marker,cmd+'\n'+marker);
+  for(const ok of ['G34 M7','G34 M7 ; brake hall sensor selfcheck','G34\tM7'])
+    await inspect(withCommand(ok));
+  await assert.rejects(inspect(header+'G34 M7\n'+startup),/multiple commands/i,'before executable startup');
+  for(const cmd of ['G34 M7 G1 X1','G34 M7 M104 S250','G34 M7 D1','G34 M7.0','G34 M70','G34 m7'])
+    await assert.rejects(inspect(withCommand(cmd)),/multiple commands/i,cmd);
 });
