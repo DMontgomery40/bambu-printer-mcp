@@ -58,6 +58,7 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotations> = {
   camera_frame: READ_OUTSIDE,
   // Open (or renew) and close the one camera connection all viewers of this printer share; no printer motion or commands.
   camera_stream_start: hints(false, false, true, true),
+  camera_select: SET_PRINTER,
   camera_stream_stop: hints(false, false, true, true),
   // Writes save_path, overwriting an existing file there; every call takes a new frame.
   camera_snapshot: hints(false, true, false, true),

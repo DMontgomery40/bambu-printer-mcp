@@ -750,6 +750,10 @@ Sensor limits: Bambu Studio v02.08.02.61 declares [P1S lidar calibration unavail
 
 Validation is offline replay and mocked transports only. No real-printer physical-success claim is made.
 
+#### camera_select
+
+On an H3C with the optional BirdsEye camera, check `get_printer_status` for `camera.active` and `camera.available`. Call `camera_select` with `{"camera":"main"}` or `{"camera":"birdseye"}`. This changes the shared view for everyone. The server checks a fresh printer report, skips a redundant switch and confirms the selected camera by reading it back. After a switch, take a new snapshot or restart the stream.
+
 #### camera_stream_start, camera_frame, camera_stream_stop
 
 Development capability; discover these tools before using them with an installed server. Start one shared camera connection while a viewer is open, then request changed frames. The connection closes after 30 seconds without a viewer request. Snapshots reuse its latest frame. A1/P1 use the existing TLS protocol; X1/H2/P2S use one ffmpeg process for the stream lifetime.

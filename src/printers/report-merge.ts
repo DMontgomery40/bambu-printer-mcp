@@ -40,9 +40,15 @@ export function newJobResets(previous: Record<string, any> | undefined, update: 
   return JOB_PROGRESS.filter(field => update[field] === undefined && previous?.[field] !== undefined);
 }
 
+const plainObject = (value: unknown): value is Record<string, any> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 /** previous merged with update, without the previous job's progress when update starts a new one (newJobResets). */
 export function mergeBambuReport(previous: Record<string, any> | undefined, update: Record<string, any>): Record<string, any> {
-  const merged: Record<string, any> = { ...previous, ...update };
+  const ipcam = plainObject(previous?.ipcam) && plainObject(update?.ipcam)
+    ? { ...previous.ipcam, ...update.ipcam }
+    : undefined;
+  const merged: Record<string, any> = { ...previous, ...update, ...(ipcam ? { ipcam } : {}) };
   for (const field of newJobResets(previous, update)) delete merged[field];
   return merged;
 }

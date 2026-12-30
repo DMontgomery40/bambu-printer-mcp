@@ -6,7 +6,7 @@ import { PrinterRefusal, markPrintCommandSent } from "../refusal.js";
 import { CameraStreams } from "./camera-stream.js";
 import { openTcpCameraSource, openRtspCameraSource } from "./camera-sources.js";
 import { assertBambuToken, normalizeHostIdentity } from "../host-credentials.js";
-import { cameraNumber } from "./camera-tools.js";
+import { cameraNumber, liveCamera } from "./camera-tools.js";
 import { cameraFrameParser, cameraAuth } from "./camera-wire.js";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { Writable } from "node:stream";
@@ -1662,7 +1662,9 @@ export class BambuImplementation {
             const activeNozzle = activeNozzleTemperature(data);
             const nozzles = nozzleTemperatures(data);
             const signatureRequired = mqttSignatureRequired(data);
+            const camera = displayModel === "h3c" ? liveCamera(data) : undefined;
             const base = {
+                ...(camera ? { camera } : {}),
                 status: data.gcode_state || "UNKNOWN",
                 ...(receivedAt !== undefined ? { observedAt: new Date(receivedAt).toISOString() } : {}),
                 ...(stale ? { stale: true } : {}),
@@ -3163,6 +3165,44 @@ export class BambuImplementation {
         if (options.changedOnly !== undefined && typeof options.changedOnly !== "boolean")
             throw new Error("changed_only must be a boolean");
         return this.cameraStreams.get(JSON.stringify([host, serial]))?.frame({ ...options, sinceSeq, waitMs, minChange, maxWidth, maxBytes }) ?? { status: "stopped", seq: 0 };
+    }
+    async cameraSelect(host, serial, token, camera) {
+        if (camera !== "main" && camera !== "birdseye")
+            throw new Error("Choose main or birdseye.");
+        assertSupportedTarget(serial);
+        const read = async () => {
+            const status = await this.getSafetyStatus(host, serial, token);
+            const observation = status.observation;
+            if (normalizeModel(status.model) !== "h3c" || status.stale || observation?.source !== "mqtt" ||
+                !Number.isFinite(observation.requestedAt) || !Number.isFinite(observation.receivedAt) ||
+                observation.receivedAt < observation.requestedAt || observation.receivedAt > Date.now()) {
+                throw new Error("A fresh H3C camera report is required.");
+            }
+            const view = liveCamera(status.raw);
+            if (!view || view.available.length < 2)
+                throw new Error("The printer did not report both live cameras.");
+            return view.active;
+        };
+        if (await read() === camera)
+            return { active: camera, changed: false };
+        const printer = await this.getPrinter(host, serial, token);
+        // Snapshots reuse stream frames. Discard the previous lens even if confirmation times out.
+        this.cameraStreamStop(host, serial);
+        await printer.publish({ camera: {
+                command: "change_liveview_cam_idx", camera_id: camera === "main" ? 4 : 5,
+                peer_name: "studio", version: 1, sequence_id: "0",
+            } });
+        for (const delay of [650, 1200, 2000]) {
+            await new Promise(resolve => setTimeout(resolve, delay));
+            try {
+                if (await read() === camera)
+                    return { active: camera, changed: true };
+            }
+            catch {
+                // Command already published. Ignore transient mid-switch reports until the confirmation window ends.
+            }
+        }
+        throw new Error("Camera change unconfirmed. Check get_printer_status before retrying.");
     }
     cameraStreamStop(host, serial) { this.cameraStreams.stop(JSON.stringify([host, serial])); return { status: "stopped" }; }
     async cameraSnapshot(host, serial, token, options = {}) {
