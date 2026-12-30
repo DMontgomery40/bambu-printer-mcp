@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { readSafe3mfArchive } from "../safety/archive.js";
-import { readModelObjects } from "../counterpart/plate-filaments.js";
-import { parseModelSettingsConfig } from "./xml-scan.js";
+import { intOf, readModelObjects, resolvePartFilaments } from "../counterpart/plate-filaments.js";
+import { parse3mfModel, parseModelSettingsConfig } from "./xml-scan.js";
 import { catalog } from "../cad/grade-book.js";
 import { expandedResin, familyIncludes, key, proposalMaterial } from "../cad/grade-labels.js";
 import { identity, product } from "../cad/estimate.js";
@@ -96,7 +96,7 @@ export function isHeterogeneousProject(slots, usedSlots) {
     const first = classes[0];
     return classes.slice(1).some((other) => !classesCompatible(first, other, true));
 }
-function extractUsedSlots(xml, plate) {
+function extractUsedSlots(xml, plate, opts) {
     let allowedIds;
     if (plate && plate > 0) {
         for (const plateEl of parseModelSettingsConfig(xml).plates) {
@@ -107,23 +107,34 @@ function extractUsedSlots(xml, plate) {
             }
         }
     }
+    const componentCounts = opts.parsedModel?.componentCounts ?? new Map();
+    const rootMeshes = opts.parsedModel?.rootMeshes ?? new Set();
+    const valid = (index) => index !== undefined && Number.isInteger(index) && index >= 1 && (!opts.slotCount || index <= opts.slotCount);
+    const noPart = { id: "", subtype: "normal_part", name: "", settings: new Map() };
+    const resolveOpts = { studioProject: opts.studioProject, componentCounts, rootMeshes, config: opts.config, valid };
     const used = new Set();
     for (const obj of readModelObjects(xml)) {
         if (allowedIds && allowedIds.size > 0 && !allowedIds.has(obj.id))
             continue;
-        const objExt = Number(obj.settings.get("extruder"));
-        const effectiveObjExt = Number.isInteger(objExt) && objExt > 0 ? objExt : 1;
         if (obj.parts.length === 0) {
-            used.add(effectiveObjExt);
+            for (const slot of resolvePartFilaments(obj, noPart, resolveOpts).effective)
+                used.add(slot);
             continue;
         }
         for (const part of obj.parts) {
-            const partExt = Number(part.settings.get("extruder"));
             if (!part.subtype || part.subtype === "normal_part") {
-                used.add(Number.isInteger(partExt) && partExt > 0 ? partExt : effectiveObjExt);
+                for (const slot of resolvePartFilaments(obj, part, resolveOpts).effective)
+                    used.add(slot);
             }
-            else if (part.subtype === "modifier_part" && Number.isInteger(partExt) && partExt > 0) {
-                used.add(partExt);
+            else if (part.subtype === "modifier_part") {
+                const modExt = intOf(part.settings.get("extruder"));
+                if (valid(modExt))
+                    used.add(modExt);
+                for (const k of ["wall_filament", "sparse_infill_filament", "solid_infill_filament"]) {
+                    const f = intOf(part.settings.get(k));
+                    if (valid(f))
+                        used.add(f);
+                }
             }
         }
     }
@@ -197,7 +208,21 @@ export async function inspectProjectFilaments(inputPath, plate) {
     const modelCfg = zip.file("Metadata/model_settings.config");
     if (modelCfg) {
         try {
-            usedSlots = extractUsedSlots(await modelCfg.async("string"), plate);
+            let parsedModel;
+            const modelFile = zip.file("3D/3dmodel.model");
+            if (modelFile) {
+                try {
+                    parsedModel = parse3mfModel(await modelFile.async("nodebuffer"));
+                }
+                catch { /* ignore */ }
+            }
+            const studioProject = Array.isArray(data["filament_settings_id"]) || Boolean(parsedModel?.metadata.has("BambuStudio:3mfVersion"));
+            usedSlots = extractUsedSlots(await modelCfg.async("string"), plate, {
+                studioProject,
+                parsedModel,
+                config: data,
+                slotCount: count,
+            });
         }
         catch { /* ignore */ }
     }

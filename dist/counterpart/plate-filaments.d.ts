@@ -69,6 +69,24 @@ interface ObjectEntry {
 import { type Parsed3mfModel } from "../slicer/xml-scan.js";
 /** model_settings.config objects with their own settings and parts (single-pass O(n) XML parse). */
 export declare function readModelObjects(settings: string): ObjectEntry[];
+/** An integer setting (Studio stores "0"/"1"/"3" strings; a project list keeps its first value). */
+export declare function intOf(value: unknown): number | undefined;
+/**
+ * Resolves the effective filament slot(s) for a printable part/object using Bambu Studio's
+ * `bbs_3mf.cpp` single-volume import semantics and `PrintObject::region_config_from_model_volume`
+ * feature overrides. Shared by plate listing and project-filament validation.
+ */
+export declare function resolvePartFilaments(object: ObjectEntry, part: Part, opts: {
+    studioProject: boolean;
+    componentCounts: Map<string, Map<string, number>>;
+    rootMeshes: Set<string>;
+    config: Record<string, unknown>;
+    valid: (index: number | undefined) => index is number;
+}): {
+    effective: number[];
+    overrides: (number | undefined)[];
+    swatch: number;
+};
 /**
  * The filament states a painted facet string holds (0 is "the volume's own filament"). Studio's string is hex,
  * read last character first, each digit four bits low bit first, so the nibbles are the digits in reverse order.
