@@ -1,6 +1,8 @@
 import { type SaxesAttributeNS } from "saxes";
 export declare const CORE_3MF_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02";
 export declare const PRODUCTION_3MF_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06";
+/** Deepest valid 3MF / slicer metadata XML is <= 8 levels; bounding depth guarantees O(n) saxes namespace lookup. */
+export declare const MAX_XML_DEPTH = 64;
 export interface XmlSplice {
     start: number;
     end: number;
@@ -82,9 +84,10 @@ export declare function exactAttr(attrs: Record<string, SaxesAttributeNS>, name:
  * Resolves a 3MF Production extension `<component>` `path` attribute strictly:
  * 1. Any attribute bound to the 3MF Production namespace (`http://schemas.microsoft.com/3dmanufacturing/production/2015/06`) with local name `path`.
  * 2. An exact unprefixed `path` attribute.
- * 3. Legacy unbound `p:path` ONLY when prefix `p` is undeclared (never `xmlns:path`, never a prefix bound to another URI).
+ * 3. Legacy unbound `p:path` ONLY when prefix `p` is genuinely undeclared in scope (`!pIsDeclared`),
+ *    never `xmlns:path`, and never a declared foreign binding such as `xmlns:p="p"`.
  */
-export declare function productionPathAttr(attrs: Record<string, SaxesAttributeNS>): string | undefined;
+export declare function productionPathAttr(attrs: Record<string, SaxesAttributeNS>, pIsDeclared: boolean): string | undefined;
 /** Applies non-overlapping string splices in O(n) time when already ordered, collecting retained spans and joining once. */
 export declare function applyXmlSplices(xml: string, splices: readonly XmlSplice[]): string;
 /**
@@ -95,6 +98,7 @@ export declare function replaceXmlAttrValue(tagText: string, attrName: string, n
 /**
  * Streams a 3MF `3D/3dmodel.model` (Buffer of any size or string) through `SaxesParser({ xmlns: true })`
  * without truncation, extracting model metadata, resource objects/components, and direct-child core `<build>` items.
+ * Descendants MUST match the root `<model>`'s namespace (rejecting `<build xmlns="">` resets inside namespaced 3MFs).
  */
 export declare function parse3mfModel(input: Buffer | string | undefined): Parsed3mfModel;
 /** Parses mesh vertex coordinates, component references, and printable core `<build>` items from a 3MF model file. */
