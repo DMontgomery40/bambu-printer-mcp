@@ -75,7 +75,7 @@ Do not start a print or change printer settings as a setup test. Tell me what
 worked and whether I need to restart or reload the harness.
 ```
 
-[Setup reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SETUP.md) · [FULU guide](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/FULU.md) · [Optional code mode](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SETUP.md#optional-code-mode)
+[Setup reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SETUP.md) · [FULU guide](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/FULU.md) · [Standalone engineering reference](./docs/ENGINEERING.md) · [Optional code mode](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SETUP.md#optional-code-mode)
 
 ## What to ask your agent
 
@@ -114,6 +114,19 @@ If your agent is always on, such as OpenClaw or Hermes Agent running on a comput
 - **"Are there any errors on the printer?"**\
   It reads the printer's HMS diagnostics and explains them.
 
+### Ask engineering questions without a printer or CAD file
+
+In current development source, you can run a built checkout of `bambu-printer-mcp` with no printer credentials, slicer, CAD file, or Counterpart app and call `cad_materials` directly for bounded engineering screens. Counterpart users can also ask engineering questions in the app through Material Lab even with Engineering mode disabled.
+
+- **"Compare a 64 mm × 12 mm × 4 mm rectangular Bambu ASA hook arm under a 2 N tip load against the same arm with a 50% centered Bambu PET-CF core."**\
+  It runs `beam` against pinned ISO 178 XY sheets and reports rigidity, bending deflection (`1.422 mm` down to `1.164 mm`), outer strain, nominal skin stress, and physical limits.
+- **"What axial force stretches a 20 mm² soft TPU strap by 10% strain, and how does rotating a filled ply from 0° to 45° change cantilever deflection?"**\
+  It runs `tension` across published soft TPU strip scenarios (`26.6–56.79 N`) and `section` with orthotropic `axes` for directional capture.
+- **"Will a 20.00 mm aluminum pin still slip into a 20.20 mm printed ASA bore at −20 °C?"**\
+  It runs `fit` with thermal expansion and tolerance bands and flags when differential contraction turns a room-temperature clearance into an indeterminate fit.
+
+See the [standalone engineering reference](./docs/ENGINEERING.md) for verified tool calls across `beam`, `section`, `tension`, `contact`, `elastica`, `history`, evidence and instrument limits, and the 15 optional Material Lab protocols.
+
 ## Counterpart
 
 Want a native app on top of `bambu-printer-mcp`? **[Counterpart](https://counterpart.dtmont.com/)** ([scan-to-make](https://github.com/DMontgomery40/scan-to-make), GPL-3.0) is the open-source iPhone, iPad, Mac, Android, and Linux app built on this server's `counterpart/1` and `cad/1` contracts. Scan an object with iPhone/iPad Pro LiDAR, snap a photo with a ruler, describe a part, or paste a MakerWorld/Printables/Thingiverse link — Counterpart runs locally on your Mac or Linux machine, previews the exact sliced file top and bottom, and prints/monitors through `bambu-printer-mcp` with zero tracking, zero telemetry, and no vendor cloud required.
@@ -138,6 +151,7 @@ It uses the same **standalone headless code-CAD engine** shipped in this MCP —
 | Prepare a printable file or troubleshoot slicing | [Slicing guide and model routing](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/SLICING.md) |
 | Choose filament trays or inspect a printer | [AMS setup](#ams-automatic-material-system-setup) and [printer tools](#printer-control-tools) |
 | Use the Counterpart app or standalone build123d code-CAD engine | [Counterpart & code-CAD deep dive](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/COUNTERPART.md) and [code-CAD reference](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/docs/CAD.md) |
+| Run standalone material, beam, fit, contact, or relaxation screens without a printer or CAD file | [Standalone engineering reference](./docs/ENGINEERING.md) |
 | See release changes or contributor credit | [Changelog](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/CHANGELOG.md), [releases](https://github.com/DMontgomery40/bambu-printer-mcp/releases), and [contributors](./CONTRIBUTORS.md) |
 
 </details>
@@ -1123,6 +1137,8 @@ Every print route sends the options Bambu Studio's Send dialog sends (Bambu Stud
 1. Studio's saved choice for that printer type in `BambuStudio.conf`, if the printer offers it. For example, a P1S offers only on/off for bed leveling, so a saved "auto" counts as unset.
 2. Otherwise "auto" if the printer offers it, else "on". On a P1S, flow calibration and nozzle offset calibration are hidden, so they stay "auto".
 
+For a printer with a visible flow calibration control, a plate using only TPU or Aero defaults to flow calibration off, even with other materials in the project or a saved preference. An explicit option wins. A mixed-material plate uses the ordinary preference. See [the plate and live-printer checks](docs/ENGINEERING.md#matching-a-slice-to-the-printer).
+
 Studio hard-codes vibration calibration off, first-layer inspection on and `extruder_cali_manual_mode` 0. For a P1S with nothing passed, the bridge sends `task_bed_leveling: true`, `auto_bed_leveling: 1`, `task_flow_cali: false`, `auto_flow_cali: 2`, `task_vibration_cali: false`, `task_layer_inspect: true`, `auto_offset_cali: 2` and `extruder_cali_manual_mode: 0`. An option you pass wins. H3C direct LAN printing uses `auto_offset_cali: 0` and rejects explicit nonzero values before upload. `bed_leveling`/`flow_calibration` set "on" or "off", and `auto_bed_leveling`, `auto_flow_cali` and `auto_offset_cali` take 0 (off), 1 (on) or 2 (auto). On the H2/P2S LAN `project_file` route, the printer only receives flow calibration as on or off: no verified field requests "auto", so "auto" sends off, as before. The BambuNetwork and native routes carry `auto_flow_cali`. Only the printer type's own section of `BambuStudio.conf` is read; the file also holds access codes. `BAMBU_STUDIO_CONFIG` names another file, and an empty value uses no saved choices.
 
 #### print_3mf
@@ -1404,7 +1420,7 @@ When `slicer_type` is `bambustudio` (the default), these additional parameters a
 | `uptodate` | boolean | Update 3MF configs to latest BambuStudio presets |
 | `repetitions` | number | Total STL copies, using the CLI's `--clone-objects`; do not also pass `clone_objects`. Copies may span plates, and `print_3mf` prints one selected plate per call. For 3MF repetitions, choose `slice_plate` explicitly. |
 | `orient` | boolean | Auto-orient model for optimal printability |
-| `arrange` | boolean | Auto-arrange objects on the build plate |
+| `arrange` | boolean | Auto-arrange objects on the build plate. A 3MF with several plates keeps its layout unless this is `true` |
 | `ensure_on_bed` | boolean | Lift floating models onto the bed |
 | `clone_objects` | string | Clone counts per object, comma-separated (e.g. `"1,3,1,10"`) |
 | `skip_objects` | string | `identify_id`s of the object copies to skip, comma-separated (e.g. `"78,92"`); `list_3mf_plates` gives them per plate as `instances` |
@@ -1428,7 +1444,7 @@ When `slicer_type` is `bambustudio` (the default), these additional parameters a
 | `sparse_infill_density` | string | Sparse infill density, such as `"15%"` |
 | `enable_support` | boolean | Turn support generation on or off |
 | `support_type` | string | `normal(auto)`, `tree(auto)`, `normal(manual)` or `tree(manual)` |
-| `support_threshold_angle` | integer | Overhang threshold for automatic supports, 0 to 90 degrees (0 lets the slicer decide) |
+| `support_threshold_angle` | integer | Overhang threshold for automatic supports, 0 to 90 degrees (0 leaves it to the slicer: Bambu Studio keeps its preset's angle) |
 
 `quality` and `strength` let a client send the person's choice without slicer numbers; an explicit `layer_height`, `wall_loops` or `sparse_infill_density` wins over them. `layer_height`, `wall_loops`, `sparse_infill_density` and the three support arguments are written as a process override on top of the machine and process preset the tool resolves, using Bambu Studio's keys and string forms (`"0.2"`, `"2"`, `"15%"`). Every other preset value, and the machine preset, stay as resolved, and your own profile files are not changed. They work with every Bambu-compatible slicer, including remote `orca-slicer-api` slicing, and are refused for PrusaSlicer, Slic3r and Cura.
 
@@ -1491,7 +1507,7 @@ Unchanged declared inputs reuse immutable content-hash bundles, with `snapshot_b
 
 #### cad_examples
 
-The code engine's cookbook: nineteen worked build123d designs from simple to complex (cable clip, wall hook, drawer divider, organiser tray, plant pot, knurled knob, phone stand, swept headphone hook, lofted tool handle, shelf bracket, broom grip, desk-edge cable holder, threaded jar, desk-clamp headphone hook, bag clip, hinged box, bistable clicker, chainmail, trigger capo), each modelled on the best bought version of the thing, with what it is for, its concept, the published sizes it used and its script. Without arguments it lists them by purpose (`use_for`) with the pattern each shows; with `name` it returns one record and script. The `cad_design` prompt names every example by its purpose in one line, so a design worker chooses the one made for the nearest request before it chooses a mechanism. Read-only; needs no CAD runtime. The scripts are in `src/cad/examples/`.
+The code engine's cookbook: 23 worked build123d designs from simple to complex (cable clip, wall hook, drawer divider, organiser tray, plant pot, knurled knob, phone stand, swept headphone hook, lofted tool handle, shelf bracket, broom grip, desk-edge cable holder, threaded jar, desk-clamp headphone hook, bag clip, hinged box, bistable clicker, chainmail, trigger capo, spring grip mount and its gauge, axial test bar, magnetic catch). Each record says what it is for, its concept and, where one was used, the published sizes, with its script. Without arguments it lists them by purpose (`use_for`) with the pattern each shows; with `name` it returns one record and script. The `cad_design` prompt names every example by its purpose in one line, so a design worker chooses the one made for the nearest request before it chooses a mechanism. Read-only; needs no CAD runtime. The scripts are in `src/cad/examples/`.
 
 #### cad_check_fit
 

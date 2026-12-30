@@ -1,3 +1,7 @@
+import { matchesColourSlot } from "./stock-match.js";
+import { catalog } from "../cad/grade-book.js";
+import { key as normKey } from "../cad/grade-labels.js";
+import { feedClasses } from "../cad/stock-identity.js";
 /**
  * counterpart_propose_filaments (counterpart/1): which loaded spool prints each of a model's colours, proposed before
  * slicing. Nearest colour in OKLab with the asked-for material preferred; one print feeds from one source. Each spool
@@ -8,7 +12,7 @@ import { materialKey, NO_COLOUR_NAMES, type ColourNames } from "./spool-identity
 export { materialKey, NO_COLOUR_NAMES, type ColourNames, loadColourNames, bambuTrayLabel, spoolName } from "./spool-identity.js";
 import { FILAMENT_NOZZLE_SCHEMA, dockFits, dockOrder, matchDocks, nozzleWords, unloadedDock, type FilamentNozzle } from "../h3c-nozzles.js";
 import { h3cDock, isH3cFeed } from "../ams-rack.js";
-import { blockingTool, missingProfilesMessage, proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT, type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
+import { blockingTool, incompleteCanHost, missingProfilesMessage, proposeSingleSpool, SINGLE_INPUT, SINGLE_OUTPUT, type SingleDecision, type SingleSpoolContext } from "./single-spool.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
 import { normalizeFilamentColour } from "../slicer/filament-presets.js";
 import { applySlicedPlate, serves, SLICED_PROJECT_INPUT, wrongDiameter, type SlicedPlate } from "./sliced-plate.js";
@@ -16,6 +20,7 @@ import { splitSpools, UNAVAILABLE_SPOOLS_OUTPUT, type IncompleteSpool, type Unav
 
 /** One loaded spool as a client shows it. `feed` groups the spools that can feed one print together. */
 export type ProposalTray = {
+  profileSource?: "rfid"; nameSource?: "manual"|"rfid";
   slot: number; label: string; name: string; colour: string; opacity?: "opaque" | "translucent" | "clear"; material: string; filamentId: string; feed: string;
   /** This server can slice with it (a filament profile is resolved for it). */
   sliceable: boolean;
@@ -28,6 +33,12 @@ export type ProposalTray = {
   profile?: string;
 };
 export type ProposalFilament = { index: number; name?: string; colour?: string; material?: string };
+/** Display-only library spool labels shaped like cad_materials.compatibility.sparesOnHand (no IDs, slots, or lab data). */
+const labelLengths = {
+  material:128, name:128, vendor:128, basePreset:200, filamentId:128,
+  source:64, colour:64, finish:64, opacity:32,
+} as const;
+export type LibraryLabel = Partial<Record<keyof typeof labelLengths,string>> & {strandMm?:number};
 /** A filament slot no part names (a painted region): it follows the chosen spools' feed. `prints` false: not on this plate. */
 export type PaintedFilament = { index: number; colour?: string; material?: string; prints?: boolean };
 export type ChosenSpool = { index: number; slot: number; colour?: string; material?: string; filamentId?: string };
@@ -41,6 +52,8 @@ export type ProposalProblem = { code: string; message: string; index?: number };
 export type FilamentProposal = {
   /** Primary machine preset when all selected tools share one diameter. */
   sliceDiameter?: number;
+  /** Effective nozzle used to resolve layer-dependent settings in a mixed-tool slice. */
+  processDiameter?: number;
   single?: SingleDecision;
   contract: typeof COUNTERPART_CONTRACT;
   /** One print can use spools with different `feed`s. Absent when all of them must share one. */
@@ -92,7 +105,7 @@ export function colourDistance(a: string, b: string): number {
 type Match = { slot: number; distance?: number; materialMismatch?: boolean; guessed?: boolean };
 const materialOf = (value: string | undefined) => value?.trim().toUpperCase() || undefined;
 const suitsExternal = (filament: { material?: string }, tray: ProposalTray) =>
-  tray.feed !== "external" || (!!materialKey(filament.material) && materialKey(filament.material) === materialKey(tray.material));
+  tray.feed !== "external" || (matchesColourSlot(filament.material,tray));
 
 /** An equal match goes to a spool the printer can load itself, as in Bambu Studio (DevMapping.cpp _run_hotend_rack_color_mapping). */
 const byHand = (a: ProposalTray, b: ProposalTray) => Number(!!a.manualFeedNote) - Number(!!b.manualFeedNote);
@@ -100,7 +113,7 @@ const byHand = (a: ProposalTray, b: ProposalTray) => Number(!!a.manualFeedNote) 
 function pick(filament: { colour?: string; material?: string }, loaded: ProposalTray[], assigned: Map<number, string[]>, requireMaterial: boolean): Match | undefined {
   if (!loaded.length) return undefined;
   const wanted = materialKey(filament.material);
-  const mismatch = (tray: ProposalTray) => wanted !== undefined && materialKey(tray.material) !== wanted;
+  const mismatch = (tray: ProposalTray) => wanted !== undefined && (requireMaterial ? materialKey(tray.material) !== wanted : !matchesColourSlot(filament.material,tray));
   const eligible = requireMaterial && wanted ? loaded.filter(tray => !mismatch(tray)) : loaded;
   if (!eligible.length) return undefined;
   const target = filament.colour ? oklab(filament.colour) : undefined;
@@ -162,7 +175,7 @@ export function matchColours(model: Array<{ index?: number; colour?: string; mat
     const isExternal = (tray: ProposalTray) => tray.feed === "external";
     for (const [at, {f, i}] of order.entries()) {
       const free = pool.filter(t => !assigned.has(t.slot) && suits(f, t));
-      const compatible = f.material ? free.filter(t => materialKey(t.material) === materialKey(f.material)) : [];
+      const compatible = f.material ? free.filter(t => matchesColourSlot(f.material,t)) : [];
       const choices = compatible.length ? compatible : free, external = choices.filter(isExternal);
       // An AMS spool suits every part, an external one only some. A part that can use either leaves the last AMS spools to those that can't.
       const amsLeft = free.filter(t => !isExternal(t)).length;
@@ -216,24 +229,114 @@ function assignDocks(named: Array<{ index: number; colour?: string }>, painted: 
 
 const partName = (filament: ProposalFilament) => filament.name?.trim() || `Part ${filament.index}`;
 
+const MAX_LIBRARY_LABELS = 256;
+
+function sanitizeLibraryLabels(raw: unknown): LibraryLabel[] {
+  if (!Array.isArray(raw) || !raw.length || raw.length > MAX_LIBRARY_LABELS) return [];
+  const out: LibraryLabel[] = [];
+  for (const item of raw) {
+    // Refuse the hints as a group. Truncating or dropping an ambiguous entry
+    // could turn a duplicated name or grade into a seemingly unique match.
+    if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+    const entry: LibraryLabel = {};
+    for (const k of Object.keys(labelLengths) as (keyof typeof labelLengths)[]) {
+      const field = item[k];
+      if (field === undefined) continue;
+      if (typeof field !== "string" || field.length > labelLengths[k] || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(field)) return [];
+      entry[k] = field.trim();
+    }
+    if (item.strandMm !== undefined) {
+      if (!Number.isFinite(item.strandMm) || item.strandMm < 1.5 || item.strandMm > 3) return [];
+      entry.strandMm = item.strandMm;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+function hasKnownTrayName(tray: ProposalTray): boolean {
+  if (tray.profileSource === "rfid" || tray.nameSource === "rfid" || tray.nameSource === "manual") return true;
+  const n = tray.name?.trim();
+  if (!n) return false;
+  return normKey(n) !== normKey(tray.material);
+}
+
+/**
+ * Apply unambiguous display-only library labels to unsliced live trays using feedClasses().
+ * Never trusts client slot assignments, never overwrites known RFID/manual names, never sets
+ * nameSource/profileSource, and never alters material, filamentId, colour, feed, or slicer/nozzle limits.
+ */
+export function applyLibraryDisplayAliases(trays: ProposalTray[], incomplete: IncompleteSpool[] | undefined, rawLabels: unknown): ProposalTray[] {
+  const labels = sanitizeLibraryLabels(rawLabels);
+  if (!labels.length || !trays.length) return trays;
+  const loaded = [
+    ...trays.map(tray => ({
+      material: tray.material,
+      colour: tray.colour,
+      ...(tray.opacity ? { opacity: tray.opacity } : {}),
+      ...(tray.filamentId ? { filamentId: tray.filamentId } : {}),
+      ...(hasKnownTrayName(tray) ? { name: tray.name } : {}),
+      ...(tray.nameSource ? { nameSource: tray.nameSource } : {}),
+      ...(tray.profileSource ? { profileSource: tray.profileSource } : {}),
+      ...(tray.nozzle?.flow ? { toolFlow: tray.nozzle.flow } : {}),
+    })),
+    ...(incomplete ?? []).filter(sp => sp.material || sp.colour).map(sp => ({
+      ...(sp.material ? { material: sp.material } : {}),
+      ...(sp.colour ? { colour: sp.colour } : {}),
+      ...(sp.opacity ? { opacity: sp.opacity } : {}),
+      ...(sp.filamentId ? { filamentId: sp.filamentId } : {}),
+      ...(sp.name?.trim() && (!sp.material || normKey(sp.name) !== normKey(sp.material)) ? { name: sp.name } : {}),
+    })),
+  ];
+  let matches: Array<number | null> | undefined;
+  try {
+    matches = feedClasses({ loaded, sparesOnHand: labels }, catalog()).matches;
+  } catch {
+    return trays;
+  }
+  if (!Array.isArray(matches) || matches.length !== loaded.length) return trays;
+  const seen = new Set<number>();
+  return trays.map((tray, i) => {
+    const idx = matches![i];
+    if (idx == null || idx < 0 || idx >= labels.length || seen.has(idx)) return tray;
+    if (trays.some((other,j) => i !== j && other.slot === tray.slot) || incomplete?.some(t=>t.slot===tray.slot)) return tray;
+    seen.add(idx);
+    if (hasKnownTrayName(tray)) return tray;
+    const alias = labels[idx]!;
+    const aliasName = alias.name?.trim();
+    const aliasOpacity = alias.opacity === "translucent" || alias.opacity === "clear" ? alias.opacity : undefined;
+    if (!aliasName && (!aliasOpacity || tray.opacity)) return tray;
+    return {
+      ...tray,
+      ...(aliasName ? { name: aliasName } : {}),
+      ...(!tray.opacity && aliasOpacity ? { opacity: aliasOpacity } : {}),
+    };
+  });
+}
+
 export function proposeFilaments(input: SingleSpoolContext & {
   trays: ProposalTray[]; filaments: ProposalFilament[]; painted?: PaintedFilament[]; chosen?: ChosenSpool[]; sliced?: boolean; names?: ColourNames;
   /** Loaded spools the printer hasn't fully described: only ever listed in `unavailable`. */
   incomplete?: IncompleteSpool[];
   /** What the sliced file itself says, when the request names it. */
   slicedPlate?: SlicedPlate;
+  /** Optional display-only library labels matched via feedClasses() for unsliced proposals. */
+  libraryLabels?: LibraryLabel[];
 }): FilamentProposal {
   // Studio's N10.json has support_ams_ext_mix_print: each H3C dock has its own feed, so AMS-3H and external spools can share a plate.
   const mixedFeeds = input.printerModel === "h3c";
   const compatible = mixedFeeds ? { mixedFeeds } as const : {};
-  if (input.single !== undefined) return { ...proposeSingleSpool(input, COUNTERPART_CONTRACT), ...compatible };
   const plate = input.slicedPlate;
+  const sliced = !!input.sliced || !!plate;
+  if (!sliced && input.libraryLabels?.length) {
+    input = { ...input, trays: applyLibraryDisplayAliases(input.trays, input.incomplete, input.libraryLabels) };
+  }
+  if (input.single !== undefined) return { ...proposeSingleSpool(input, COUNTERPART_CONTRACT), ...compatible };
   if (plate) input = applySlicedPlate(input, plate);
   /** An H3C plate: its docks have fixed tools and its filaments fixed hotend groups. */
   const rack = plate?.tools && plate;
   const partOf = (index: number) => plate!.parts.find(part => part.index === index)!;
   const names = input.names ?? NO_COLOUR_NAMES;
-  const sliced = !!input.sliced;
   const live = input.trays;
   const { trays: menu, unavailable } = splitSpools(live, tray => sliced || tray.sliceable, input.incomplete);
   // Both named parts and painted regions can depend on a spool whose identity or feed is incomplete.
@@ -296,7 +399,7 @@ export function proposeFilaments(input: SingleSpoolContext & {
         : rack ? `${words} is loaded on ${loaded.label}, but this sliced plate can’t print this part from there. Closest that fits: ${describe(tray)}.`
         : mixedFeeds && !suitsExternal(filament, loaded) ? `${words} is loaded on ${loaded.label}${loaded.nozzle?.flow === "tpu285" ? ` in 2.85 mm ${loaded.material}` : ` as an external ${loaded.material} spool`}. Closest here: ${describe(tray)}.`
         : !mixedFeeds && loaded.feed !== tray.feed ? `${words} is loaded on ${loaded.label}, but one print feeds from one source. Closest here: ${describe(tray)}.`
-        : wanted && materialKey(loaded.material) !== wanted ? `${loaded.label} holds ${words}. This part needs ${filament.material}. The closest match is ${describe(tray)}.`
+        : wanted && (sliced ? materialKey(loaded.material) !== wanted : !matchesColourSlot(filament.material,loaded)) ? `${loaded.label} holds ${words}. This part needs ${filament.material}. The closest match is ${describe(tray)}.`
         : `${words} is on ${loaded.label}, which another colour of this model already prints from. Closest other spool: ${describe(tray)}.`;
     }
     if (match.materialMismatch) row.note = `${row.note ? row.note + " " : ""}Prints in ${tray.material}, not ${filament.material}.`;
@@ -423,7 +526,7 @@ export function proposeFilaments(input: SingleSpoolContext & {
       const elsewhere = sliced && filament.material && live.some(tray => materialKey(tray.material) === materialKey(filament.material));
       problems.push({ code: elsewhere ? "material-on-another-feed" : "material-not-loaded", index: filament.index, message: elsewhere
         ? `“${partName(filament)}” needs ${filament.material}, but one print feeds from one source and no single source holds every colour’s material. Load the spools on one source, then try again.`
-        : sliced && filament.material && input.incomplete?.some(spool => !spool.material)
+        : sliced && filament.material && input.incomplete?.some(spool => !spool.material && incompleteCanHost(spool, filament.material))
           ? `The printer doesn’t report a ${filament.material} spool for “${partName(filament)}”, and this file was sliced for ${filament.material}. Load one, or set the filament of a loaded spool that has no material, then try again.`
         : sliced && filament.material
           ? `No ${filament.material} spool is loaded for “${partName(filament)}”, and this file was sliced for ${filament.material}. Load one, then try again.`
@@ -478,9 +581,13 @@ export function proposeFilaments(input: SingleSpoolContext & {
     else mapping.set(painted.index, chosen[0]!.slot);
   }
   const answer = result(proposal, [...mapping.entries()].sort((a, b) => a[0] - b[0]).map(([index, slot]) => ({ index, slot })));
-  const diameter = chosen[0]?.nozzle?.diameter;
-  if (diameter && answer.mapping?.every(row => menu.find(t => t.slot === row.slot)?.nozzle?.diameter === diameter))
-    answer.sliceDiameter = diameter;
+  const sizes = answer.mapping?.map(row => menu.find(t => t.slot === row.slot)?.nozzle?.diameter);
+  if (sizes?.length && sizes.every((size): size is number => typeof size === "number" && size > 0)) {
+    // A mixed-tool job has no single sliceDiameter. Its layer settings use
+    // the limiting nozzle, exactly as slice_stl does for filament_nozzles.
+    if (sizes.every(size => size === sizes[0])) answer.sliceDiameter = sizes[0];
+    else answer.processDiameter = Math.min(...sizes);
+  }
   return answer;
 }
 
@@ -505,6 +612,18 @@ export const PROPOSE_FILAMENTS_INPUT_PROPERTIES = {
   },
   sliced_project: SLICED_PROJECT_INPUT,
   sliced: { type: "boolean", description: "The file is already sliced: its materials are fixed, so only spools of the same material qualify." },
+  library_labels: {
+    type: "array", maxItems: MAX_LIBRARY_LABELS,
+    description: "Optional Filament Library labels for unsliced projects. Only unique live matches supply display names. They grant no calibration or dispatch identity.",
+    items: {
+      type: "object",
+      properties: {
+        ...Object.fromEntries(Object.entries(labelLengths).map(([field, maxLength])=>[field, {type:"string", maxLength}])),
+        strandMm: {type:"number", minimum:1.5, maximum:3},
+      },
+      additionalProperties: false,
+    },
+  },
 } as const;
 
 export const PROPOSE_FILAMENTS_OUTPUT_SCHEMA = {
@@ -513,12 +632,14 @@ export const PROPOSE_FILAMENTS_OUTPUT_SCHEMA = {
     contract: { type: "string", const: COUNTERPART_CONTRACT },
     single: SINGLE_OUTPUT,
     sliceDiameter: {type:"number"},
+    processDiameter: { type: "number", description: "Diameter for matching the design settings. Keep the mapped nozzles unchanged." },
     mixedFeeds: { type: "boolean", const: true, description: "One print can use trays with different feeds together. When absent, every chosen tray must have the same feed." },
     trays: { type: "array", items: { type: "object", properties: {
       nozzle: FILAMENT_NOZZLE_SCHEMA,
       slot: { type: "integer" }, label: { type: "string" }, name: { type: "string" }, colour: { type: "string" },
       opacity: { type: "string", enum: ["opaque", "translucent", "clear"] },
       material: { type: "string" },
+      profileSource:{type:"string",enum:["rfid"]}, nameSource:{type:"string",enum:["manual","rfid"]},
       filamentId: { type: "string" }, feed: { type: "string" }, sliceable: { type: "boolean" }, profile: { type: "string" },
       manualFeedNote: { type: "string", minLength: 1, description: "Only a person can load this spool, and its hotend is empty. Show this whenever the tray is suggested or chosen, before printing." },
     }, required: ["slot", "label", "name", "colour", "material", "filamentId", "feed", "sliceable"] } },

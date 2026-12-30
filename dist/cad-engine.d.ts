@@ -11,6 +11,11 @@ export interface CadOptions {
     /** Free bytes on the engine's disk (tests replace it). */
     freeBytes?: (folder: string) => Promise<number>;
 }
+export interface CadProgress {
+    stage: "preparing" | "queued" | "installing" | "removing" | "building" | "inspecting" | "checking" | "rendering";
+    message: string;
+    queueWaitMs?: number;
+}
 export interface CadStatus {
     configured: boolean;
     ready: boolean;
@@ -49,7 +54,7 @@ export declare class CadEngine {
     private environment;
     private exclusive;
     private confined;
-    setup(args: CadArguments, signal?: AbortSignal): Promise<Record<string, unknown>>;
+    setup(args: CadArguments, signal?: AbortSignal, onProgress?: (event: CadProgress) => void): Promise<Record<string, unknown>>;
     /** Installs the pinned packages and proves them. The caller holds the engine. */
     private install;
     /** Linux may lack bubblewrap, or block it: say so before downloading an engine that could not run. */
@@ -74,7 +79,7 @@ export declare class CadEngine {
      * interpreter and packages. Recheck the storage and the confined round trip before trusting the new marker.
      * A changed lock or interpreter still needs cad_setup with install: true.
      */
-    ensureReady(signal?: AbortSignal, deadline?: number): Promise<CadStatus>;
+    ensureReady(signal?: AbortSignal, deadline?: number, onProgress?: (event: CadProgress) => void): Promise<CadStatus>;
     private canReverify;
     /** The interpreter the venv runs and whether its installed distributions are exactly requirements.lock's pins. */
     private runtimeIdentity;
@@ -82,22 +87,25 @@ export declare class CadEngine {
     private fingerprint;
     private requireSupportedStorage;
     private inputFile;
-    run(args: CadArguments, signal?: AbortSignal): Promise<Record<string, unknown>>;
+    run(args: CadArguments, signal?: AbortSignal, onProgress?: (event: CadProgress) => void): Promise<Record<string, unknown>>;
     /**
      * Read a bounded sidecar file beneath job without following symlinks on any path component.
      */
     private readSafeSidecar;
+    /** Mark only the public binary STL. Build the guide-bearing project from the
+     * original verified buffer. Atomic replacement leaves linked files untouched. */
+    private markPreview;
     /**
      * When build() returned project_3mf(), write <name>.3mf from the sandbox's manifest and part STLs (this trusted
      * process writes it; the sandbox only meshed the parts) and read it back as list_3mf_plates does.
      */
     private project3mf;
-    checkFit(args: CadArguments, signal?: AbortSignal): Promise<Record<string, unknown>>;
+    checkFit(args: CadArguments, signal?: AbortSignal, onProgress?: (event: CadProgress) => void): Promise<Record<string, unknown>>;
     /**
      * The engine's viewer: pictures of any model file for an agent to look at. Whole or up close, from any side, cut
      * open, or against another model with the distance between them. Returns one JPEG sheet and what was measured.
      */
-    view(args: CadArguments, signal?: AbortSignal): Promise<{
+    view(args: CadArguments, signal?: AbortSignal, onProgress?: (event: CadProgress) => void): Promise<{
         receipt: Record<string, unknown>;
         jpeg: string;
     }>;

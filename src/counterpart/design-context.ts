@@ -12,6 +12,7 @@ import { COUNTERPART_CONTRACT } from "./schemas.js";
 interface Tray {
   slot: number | null; ams_id: number | null; loaded: boolean; tray_type: string | null;
   label: string | null; tray_color: string | null; spool_name: string | null;
+  tray_info_idx?: string | null; spoolTag?: string; profileSource?: "rfid"; nameSource?: "rfid" | "manual";
 }
 interface Tool {
   id: number; diameterMm: number; type?: string; flow?: string;
@@ -73,7 +74,13 @@ export function designContext(model: string | undefined, observation?: {
     const material = bounded(t.tray_type), name = bounded(t.spool_name), label = bounded(t.label);
     const colour = normalizeFilamentColour(t.tray_color) ?? undefined;
     const opacity = filamentOpacity(t.tray_color, name ?? material);
+    const filamentId = t.tray_info_idx?.trim();
     return [{slot, feed:slot >= 254 || (key === "h3c" && isH3cExternal(slot)) ? "external" : "ams", ...(label ? {label} : {}),
+      // tray_info_idx is the Studio product/profile code. Slot numbers describe the actual feeds.
+      ...(filamentId && /^[A-Za-z0-9_-]{1,32}$/.test(filamentId) ? {filamentId} : {}),
+      ...(t.nameSource ? {nameSource:t.nameSource} : {}),
+      ...(t.profileSource ? {profileSource:t.profileSource} : {}),
+      ...(t.spoolTag ? {spoolTag:t.spoolTag} : {}),
       ...(material ? {material} : {}), ...(name && name !== material ? {name} : {}), ...(colour ? {colour} : {}),
       ...(opacity !== "opaque" ? {opacity} : {})}];
   }).slice(0,64);
@@ -102,7 +109,7 @@ export const DESIGN_CONTEXT_OUTPUT_SCHEMA = {
     amsSlots:integer, externalHolders:integer,
     tools:{type:"array", items:{type:"object", properties:{id:integer, diameterMm:{type:"number"}, type:text, flow:text, dock:integer, slot:integer},
       required:["id","diameterMm"]}},
-    loaded:{type:"array", items:{type:"object", properties:{slot:integer, feed:text, label:text, material:text, name:text, colour:text,
+    loaded:{type:"array", items:{type:"object", properties:{slot:integer, feed:text, label:text, material:text, name:text, colour:text, filamentId:text, nameSource:text, profileSource:text, spoolTag:text,
       opacity:{type:"string", enum:["opaque","translucent","clear"]}},
       required:["slot","feed"]}},
   },

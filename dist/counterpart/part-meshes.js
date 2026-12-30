@@ -13,6 +13,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { inspectSafe3mfFile } from "../safety/archive.js";
 import { listModelPlates } from "./model-plates.js";
+import { assemblyFile, insertFile, partMarker, partNote } from "../slicer/insert-marker.js";
 import { COUNTERPART_CONTRACT } from "./schemas.js";
 const RE_VERTEX = /<(?:\w+:)?vertex\b([^>]*)\/?>/g;
 const RE_X = /\bx="([^"]+)"/;
@@ -176,11 +177,40 @@ async function collect(read, file, id, transform, out, budget, depth = 0) {
     }
     return undefined;
 }
+/** Mesh bounds before the build-item transform. A slicer may centre the
+ * components of a multipart object separately, leaving its origin outside
+ * the solid. Resolve each referenced object once without expanding an STL. */
+export function localObjectFrame(archive) {
+    const read = modelReader(archive), cache = new Map();
+    let left = MAX_TOTAL_TRIANGLES;
+    return async (id) => {
+        const cached = cache.get(id);
+        if (cached)
+            return cached;
+        const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+        const sink = { length: 0, push(x, y, z) {
+                low[0] = Math.min(low[0], x);
+                low[1] = Math.min(low[1], y);
+                low[2] = Math.min(low[2], z);
+                high[0] = Math.max(high[0], x);
+                high[1] = Math.max(high[1], y);
+                high[2] = Math.max(high[2], z);
+                this.length += 3;
+            } };
+        const problem = await collect(read, ROOT, id, matrix(undefined), sink, left);
+        if (problem || !sink.length)
+            throw new Error("Cannot locate the insert host. " + (problem ?? "Empty mesh."));
+        left -= sink.length / 9;
+        const frame = { centre: low.map((v, i) => (high[i] + v) / 2), size: low.map((v, i) => high[i] - v) };
+        cache.set(id, frame);
+        return frame;
+    };
+}
 /** A binary STL of a flat triangle list, with each facet's normal. */
-function stl(values) {
+function stl(values, previewOnly) {
     const count = values.length / 9;
     const buffer = Buffer.alloc(84 + count * 50);
-    buffer.write("counterpart_part_meshes", 0, "ascii");
+    buffer.write(previewOnly ? partMarker : "counterpart_part_meshes", 0, "ascii");
     buffer.writeUInt32LE(count, 80);
     for (let i = 0; i < count; i++) {
         const base = i * 9;
@@ -237,6 +267,7 @@ export async function partMeshes(args) {
         fail("out_dir must name an existing folder.");
     const source = path.resolve(args.three_mf_path);
     const { archive } = await inspectSafe3mfFile(source);
+    const previewOnly = archive.has(insertFile) || archive.has(assemblyFile);
     const plates = await listModelPlates(source, { archive });
     const settings = (await archive.read("Metadata/model_settings.config"))?.toString("utf8") ?? "";
     const hasPlates = /<plate\b/.test(settings);
@@ -252,6 +283,7 @@ export async function partMeshes(args) {
     const folder = await newFolder(args.out_dir, path.basename(source, path.extname(source)));
     const parts = [];
     const skipped = [];
+    const seenIds = new Map();
     let written = 0;
     try {
         for (const plate of plates.plates)
@@ -274,11 +306,17 @@ export async function partMeshes(args) {
                             .map(match => match[1]).filter(attrs => /\bobjectid="(\d+)"/.exec(attrs)?.[1] === String(part.object_id)
                             && (/\b(?:\w+:)?path="\/?([^"]+)"/.exec(attrs)?.[1] ?? ROOT) === file);
                     if (!placements.length) {
-                        skipped.push({ id: `${itemIndex + 1}/${part.object_id}`, name: part.name, reason: `its component is missing from object ${objectId}` });
+                        const baseId = `${itemIndex + 1}/${part.object_id}`;
+                        const seq = (seenIds.get(baseId) ?? 0) + 1;
+                        seenIds.set(baseId, seq);
+                        skipped.push({ id: seq === 1 ? baseId : `${baseId}/${seq}`, name: part.name, reason: `its component is missing from object ${objectId}` });
                         continue;
                     }
-                    for (const [copy, component] of placements.entries()) {
-                        const id = copy ? `${itemIndex + 1}/${part.object_id}/${copy + 1}` : `${itemIndex + 1}/${part.object_id}`;
+                    for (const component of placements) {
+                        const baseId = `${itemIndex + 1}/${part.object_id}`;
+                        const seq = (seenIds.get(baseId) ?? 0) + 1;
+                        seenIds.set(baseId, seq);
+                        const id = seq === 1 ? baseId : `${baseId}/${seq}`;
                         const triangles = [];
                         let problem;
                         try {
@@ -310,7 +348,7 @@ export async function partMeshes(args) {
                             max[i % 3] = Math.max(max[i % 3], triangles[i]);
                         }
                         const stlPath = path.join(folder, `${parts.length + 1}-${slug(part.name)}.stl`);
-                        await fs.writeFile(stlPath, stl(triangles), { flag: "wx" });
+                        await fs.writeFile(stlPath, stl(triangles, previewOnly), { flag: "wx" });
                         const colour = colours.get(part.filament);
                         parts.push({
                             id, name: part.name,
@@ -331,13 +369,14 @@ export async function partMeshes(args) {
         await fs.rm(folder, { recursive: true, force: true }).catch(() => { });
         throw error;
     }
-    return { contract: COUNTERPART_CONTRACT, units: "mm", folder, parts, ...(skipped.length ? { skipped } : {}) };
+    return { contract: COUNTERPART_CONTRACT, units: "mm", folder, parts, ...(previewOnly ? { preview_only: partNote } : {}), ...(skipped.length ? { skipped } : {}) };
 }
 export const PART_MESHES_OUTPUT_SCHEMA = {
     type: "object",
     properties: {
         contract: { type: "string", const: COUNTERPART_CONTRACT },
         units: { type: "string", const: "mm" },
+        preview_only: { type: "string", description: "Assembly hardware instructions cannot travel with loose STLs. Use the original 3MF." },
         folder: { type: "string", description: "The new folder the STLs were written in." },
         parts: {
             type: "array",

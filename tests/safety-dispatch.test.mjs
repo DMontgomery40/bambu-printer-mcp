@@ -905,7 +905,7 @@ async function interceptedMcp(t, { connectUnavailable = false, blockBridgeInitia
     BambuImplementation.prototype.ftpUpload = async (_host, _token, file, remote) => log({action:'upload', file, remote});
     BambuImplementation.prototype.ftpDownload = async () => { throw new Error('Remote artifact unavailable for inspection'); };
     BambuImplementation.prototype.getPrinter = async () => ({publish: async payload => log({action:'publish', payload})});
-    STLManipulator.prototype.sliceSTL = async () => { log({action:'slice'}); throw new Error('Test slicer must not be invoked'); };
+    STLManipulator.prototype.sliceSTLWithResult = async () => { log({action:'slice'}); throw new Error('Test slicer must not be invoked'); };
     BambuImplementation.prototype.getSafetyStatus = async () => {
       const now = Date.now();
       const reported=fs.existsSync(${JSON.stringify(statusPath)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(statusPath)},'utf8')) : {};
@@ -1011,6 +1011,21 @@ test("public print and heating tools enforce safety before their transport bound
       await assert.rejects(fs.access(eventsPath), { code: "ENOENT" }, "rejected public request must not upload, publish, or invoke bridge");
     });
   }
+});
+
+// A request for an AMS job must never silently turn into an external-feed print.
+test("direct AMS request without a resolved mapping leaves the external spool alone", async (t) => {
+  const { client, eventsPath } = await interceptedMcp(t);
+  const file = await fixture(t);
+  for (const choice of [{}, { ams_slots: [] }, { ams_mapping: [] }]) {
+    const result = await client.callTool({ name: "print_3mf", arguments: {
+      three_mf_path: file, bambu_model: "p1s", nozzle_diameter: "0.4", bed_type: "textured_plate", use_ams: true, ...choice,
+    } });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /ams_mapping|ams_slots/i);
+  }
+  const sent = await fs.readFile(eventsPath, "utf8").catch(e => { if (e.code === "ENOENT") return ""; throw e; });
+  assert.equal(sent.trim(), "");
 });
 
 test("verified public direct and bridge prints reach their intended transport", async (t) => {

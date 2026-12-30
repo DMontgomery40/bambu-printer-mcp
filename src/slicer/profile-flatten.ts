@@ -24,6 +24,7 @@
  * fail loud rather than producing dangerous gcode for hardware we don't own.
  */
 
+import { chooseClearPrimeTowerPosition, isTowerPositionReachable, type PlateRect } from "./prime-tower-placement.js";
 import { FilamentSlotsError } from "../refusal.js";
 import fs from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
@@ -92,6 +93,8 @@ export interface FlattenOptions {
   filamentColours?: (string | undefined)[];
   /** Saved per-plate positions, used only when the process sets no position. */
   projectTowerPosition?: { wipe_tower_x?: unknown; wipe_tower_y?: unknown };
+  /** Transformed XY object bounding boxes, for collision-free prime tower placement: one plate's, or a function giving every plate's. A plate's place in the build grid depends on the bed. */
+  plateFootprints?: PlateRect[] | ((printableArea: unknown) => Promise<PlateRect[][]>);
 }
 
 interface IndexedProfile {
@@ -541,10 +544,10 @@ function parseArea(area: string): Rect {
  * printable area". When the process sets no position and the default does
  * not fit, move the tower inside the area all nozzles share.
  */
-function placePrimeTowerForAllNozzles(
+function towerForAllNozzles(
   machineFlat: Record<string, unknown>,
   processFlat: Record<string, unknown>
-): void {
+): { x: number; y: number } | undefined {
   if (processFlat["wipe_tower_x"] !== undefined || processFlat["wipe_tower_y"] !== undefined) return;
   if (["0", "false"].includes(String(processFlat["enable_prime_tower"]).toLowerCase())) return;
   const areas = machineFlat["extruder_printable_area"];
@@ -568,8 +571,7 @@ function placePrimeTowerForAllNozzles(
   const x = clamp(DEFAULT_WIPE_TOWER_X, shared.minX, shared.maxX - size);
   const y = clamp(DEFAULT_WIPE_TOWER_Y, shared.minY, shared.maxY - size);
   if (x === DEFAULT_WIPE_TOWER_X && y === DEFAULT_WIPE_TOWER_Y) return;
-  processFlat["wipe_tower_x"] = [String(x)];
-  processFlat["wipe_tower_y"] = [String(y)];
+  return { x, y };
 }
 
 function inferExtruderCount(flat: Record<string, unknown>): number {
@@ -936,7 +938,52 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
   if (processFlat["wipe_tower_x"] === undefined && processFlat["wipe_tower_y"] === undefined) {
     Object.assign(processFlat, opts.projectTowerPosition);
   }
-  placePrimeTowerForAllNozzles(machineFlat, processFlat);
+  const byPlate = typeof opts.plateFootprints === "function" && filamentFlats.length >= 2
+    ? await opts.plateFootprints(machineFlat["printable_area"]) : Array.isArray(opts.plateFootprints) ? [opts.plateFootprints] : [];
+  // Validate saved per-plate tower coordinates against the target bed and shared nozzle reach.
+  // Keep valid authored coordinates, and recompute missing or unreachable positions (for example
+  // an X1C (15, 220) saved entry sliced on an H2D or A1 mini, or a second plate missing an entry).
+  const parseTowerAxis = (raw: unknown): number[] => {
+    if (Array.isArray(raw)) return raw.map(v => Number(v));
+    if (typeof raw === "number" || (typeof raw === "string" && raw.trim() !== "")) return [Number(raw)];
+    return [];
+  };
+  const savedX = parseTowerAxis(processFlat["wipe_tower_x"]);
+  const savedY = parseTowerAxis(processFlat["wipe_tower_y"]);
+  const hasSavedTower = processFlat["wipe_tower_x"] !== undefined || processFlat["wipe_tower_y"] !== undefined;
+  const plateCount = Math.max(byPlate.length, savedX.length, savedY.length, 1);
+  const withoutTower: Record<string, unknown> = { ...processFlat };
+  delete withoutTower["wipe_tower_x"];
+  delete withoutTower["wipe_tower_y"];
+  const towers: Array<{ x: number; y: number } | undefined> = [];
+  let changedTower = false;
+  for (let i = 0; i < plateCount; i++) {
+    const sx = savedX[i], sy = savedY[i];
+    const footprints = byPlate[i] ?? [];
+    if (sx !== undefined && sy !== undefined && isTowerPositionReachable(machineFlat, processFlat, sx, sy, footprints)) {
+      towers.push({ x: sx, y: sy });
+      continue;
+    }
+    const computed =
+      chooseClearPrimeTowerPosition(machineFlat, withoutTower, footprints, filamentFlats.length) ??
+      towerForAllNozzles(machineFlat, withoutTower) ??
+      // When replacing a colliding or invalid saved tower and Studio's default is clear,
+      // emit the default explicitly so Bambu Studio cannot retain the project's colliding coordinates.
+      (hasSavedTower && isTowerPositionReachable(machineFlat, withoutTower, DEFAULT_WIPE_TOWER_X, DEFAULT_WIPE_TOWER_Y, footprints)
+        ? { x: DEFAULT_WIPE_TOWER_X, y: DEFAULT_WIPE_TOWER_Y }
+        : undefined);
+    if (computed || (hasSavedTower && (sx !== undefined || sy !== undefined))) changedTower = true;
+    towers.push(computed);
+  }
+  if (changedTower || (!hasSavedTower && towers.some(Boolean))) {
+    if (towers.some(Boolean)) {
+      processFlat["wipe_tower_x"] = towers.map(tower => String(tower?.x ?? DEFAULT_WIPE_TOWER_X));
+      processFlat["wipe_tower_y"] = towers.map(tower => String(tower?.y ?? DEFAULT_WIPE_TOWER_Y));
+    } else {
+      delete processFlat["wipe_tower_x"];
+      delete processFlat["wipe_tower_y"];
+    }
+  }
 
   // Mirror the GUI's auto-extend behavior: when the caller explicitly
   // chose a process or filament that wasn't pre-declared compatible with

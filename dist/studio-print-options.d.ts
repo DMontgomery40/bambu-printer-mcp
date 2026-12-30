@@ -1,3 +1,4 @@
+import type { PrintFileInspection } from "./safety/print-file.js";
 export type StudioOptionValue = "off" | "on" | "auto";
 export type StudioOptionSource = "caller" | "studio-config" | "studio-default";
 /** Explicit caller choices; each one wins over Studio's resolution. */
@@ -41,12 +42,14 @@ export declare function studioConfigPath(): string | undefined;
  * and a parse failure is reported without any of the file's text.
  */
 export declare function readStudioSavedOptions(printerTypes: string[], configPath: string | undefined): Record<string, string> | undefined;
+type StudioPlate = Pick<PrintFileInspection, "usedFilamentPositions" | "filamentNozzleIndices" | "filamentTypes" | "projectFilaments" | "materials">;
 /**
  * What Studio's Send dialog would send for this model, with the caller's
  * explicit choices taking precedence. usedNozzles is the number of nozzles the
  * job uses, for dual-nozzle printers.
  */
 export declare function resolveStudioPrintOptions(model: string, caller?: CallerPrintOptions, options?: {
+    plate?: StudioPlate;
     usedNozzles?: number;
     configPath?: string;
 }): StudioPrintOptions;
@@ -64,3 +67,4 @@ export declare function directPrintOptionReport(caller: CallerPrintOptions, reso
     transmitted: Record<string, number | boolean | null>;
     unsupported: string[];
 };
+export {};

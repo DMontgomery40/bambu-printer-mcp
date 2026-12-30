@@ -76,7 +76,7 @@ test('public cache slicing stages canonical User identities and preserves projec
   const { STLManipulator } = await import('../../dist/stl/stl-manipulator.js');
   const executable = path.join(root, 'fake-orca');
   const trace = path.join(root, 'trace.json');
-  const fallback=await new JSZip().file('fixture.txt','fixture output').generateAsync({type:'base64'});
+  const fallback=await new JSZip().file('fixture.txt','fixture output').file('Metadata/plate_1.gcode','; fixture\n').generateAsync({type:'base64'});
   await fs.writeFile(executable, `#!/usr/bin/env node
 const fs=require('node:fs'),path=require('node:path');
 const args=process.argv.slice(2),get=k=>args[args.indexOf(k)+1];

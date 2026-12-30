@@ -8,6 +8,10 @@ interface Tray {
     label: string | null;
     tray_color: string | null;
     spool_name: string | null;
+    tray_info_idx?: string | null;
+    spoolTag?: string;
+    profileSource?: "rfid";
+    nameSource?: "rfid" | "manual";
 }
 interface Tool {
     id: number;
@@ -39,10 +43,14 @@ export declare function designContext(model: string | undefined, observation?: {
     contract: string;
 } | {
     loaded: {
-        opacity?: "clear" | "translucent" | undefined;
+        opacity?: "translucent" | "clear" | undefined;
         colour?: string | undefined;
         name?: string | undefined;
         material?: string | undefined;
+        spoolTag?: string | undefined;
+        profileSource?: "rfid" | undefined;
+        nameSource?: "manual" | "rfid" | undefined;
+        filamentId?: string | undefined;
         label?: string | undefined;
         slot: number;
         feed: string;
@@ -182,6 +190,18 @@ export declare const DESIGN_CONTEXT_OUTPUT_SCHEMA: {
                         type: string;
                     };
                     readonly colour: {
+                        type: string;
+                    };
+                    readonly filamentId: {
+                        type: string;
+                    };
+                    readonly nameSource: {
+                        type: string;
+                    };
+                    readonly profileSource: {
+                        type: string;
+                    };
+                    readonly spoolTag: {
                         type: string;
                     };
                     readonly opacity: {

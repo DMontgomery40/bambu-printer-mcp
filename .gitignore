@@ -55,6 +55,7 @@ native/*.dSYM/
 
 !/docs/CAD.md
 !/docs/COUNTERPART.md
+!/docs/ENGINEERING.md
 
 # Python bytecode from running the CAD engine's scripts
 __pycache__/

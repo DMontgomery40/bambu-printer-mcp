@@ -89,3 +89,16 @@ export function trayReading(ams, unit, tray, tagged) {
         return true;
     return tagged && ams?.tray_read_done_bits !== undefined && ((presenceMask(ams.tray_read_done_bits) ?? 0n) & mask) === 0n;
 }
+/** One logical spool UUID can cover two different physical RFID chips.
+ * A chip-specific fallback may require relinking after a move. Empty and
+ * initializing tags never identify a spool. */
+export function spoolTag(tray) {
+    if (!tray || typeof tray !== "object")
+        return;
+    const { tray_uuid, tag_uid } = tray;
+    const usable = (v) => typeof v === "string" && !/^0+$|^f+$/i.test(v);
+    if (typeof tray_uuid === "string" && /^[a-f0-9]{32}$/i.test(tray_uuid) && usable(tray_uuid))
+        return "spool-" + tray_uuid.toLowerCase();
+    if (typeof tag_uid === "string" && /^(?:[a-f0-9]{2}){4,16}$/i.test(tag_uid) && usable(tag_uid))
+        return "chip-" + tag_uid.toLowerCase();
+}

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import test from "node:test";
 import { buildPackage } from "../scripts/build-package.mjs";
-import { checkInstalledTreeLimits, checkTarballLimits } from "../scripts/size-limits.mjs";
+import { PACKAGE_SIZE_LIMITS, checkInstalledTreeLimits, checkTarballLimits } from "../scripts/size-limits.mjs";
 import { RELEASE_HELPER } from "../scripts/native-release.mjs";
 import { createStubPlugin, withoutBambuSettings } from "./support/native-plugin.mjs";
 
@@ -152,10 +152,11 @@ test("published tarball is self-contained and prints natively from local, global
   const { files, tarball } = await packRelease(fixture);
   if (onMac) stub = createStubPlugin(fs.mkdtempSync(path.join(fixture, "stub-")));
   for (const file of files) {
+    assert.doesNotMatch(file.path, /(?:^|\/)node_modules(?:\/|$)/, "a dependency tree is being packed again");
     assert.doesNotMatch(file.path, /studio-control|launch-bambu|call-bambu|cgevent|LOCAL-X2D|local-x2d/, "machine-local adapters must not ship");
     assert.doesNotMatch(file.path, /\.compile-cache|^native\/bambu-native-print$/, "local build products must not ship");
   }
-  assert.ok(files.length < 250, `${files.length} files: a dependency tree is being packed again`);
+  assert.ok(files.length <= PACKAGE_SIZE_LIMITS.packageFiles, `Unexpected package size of ${files.length} files`);
   checkTarballLimits(tarball);
   const local = path.join(fixture, "local");
   const global = path.join(fixture, "global");

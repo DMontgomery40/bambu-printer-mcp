@@ -70,7 +70,7 @@ test("X2D MCP print requests stop before slicing, status, uploads, and connectio
         throw new Error('Unexpected printer side effect: ' + method);
       };
     }
-    STLManipulator.prototype.sliceSTL = async () => {
+    STLManipulator.prototype.sliceSTLWithResult = async () => {
       appendFileSync(${JSON.stringify(effectsFile)}, 'slice\\n');
       throw new Error('Unexpected slicing');
     };

@@ -1,7 +1,9 @@
 import { type FilamentNozzle } from '../h3c-nozzles.js';
 import { type ProjectFilament } from "../ams-mapping.js";
 import { type ManufacturingReport } from '../slicer/manufacturing-check.js';
+import type { InsertPlan } from '../slicer/insert-check.js';
 export interface PrintFileInspection {
+    insert_plan?: InsertPlan;
     model: string;
     nozzleDiameters: number[];
     materials: string[];
@@ -34,10 +36,19 @@ export interface PrintFileInspection {
  * only declared object bounds are checked, never purge/homing/wipe travel coordinates.
  * It also cannot authenticate self-declared metadata or the physical spool/nozzle.
  */
-export declare function inspectPrintFile(filePath: string, options: {
+type InspectionOptions = {
+    insertMaps?: boolean;
     model: string;
     nozzleDiameters?: number[];
     plateIndex?: number;
     bedType?: string;
     bedTypeSource?: string;
-}): Promise<PrintFileInspection>;
+};
+export declare function inspectPrintFile(filePath: string, options: InspectionOptions): Promise<PrintFileInspection>;
+/** Check the actual machine, commands and per-filament tool mapping even on an
+ * intermediate slice. The final artifact gets one full manufacturing analysis
+ * in slice_stl with its source regions and material provenance, after any pauses. */
+export declare function verifySliceRouting(filePath: string, options: InspectionOptions): Promise<{
+    filamentNozzles: FilamentNozzle[] | undefined;
+}>;
+export {};

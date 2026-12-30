@@ -1,10 +1,10 @@
 {
   "name": "bambu-printer-mcp",
-  "version": "1.1.147",
+  "version": "1.1.148",
   "description": "MCP server for Bambu Lab 3D printers with STL manipulation, slicing, and print management",
   "counterpart": {
     "contract": "counterpart/1",
-    "notes": "H3C multi-material plates with prime tower interface waits pass inspection, and a new H3C print can start even while the printer still shows the previous canceled-job notice.",
+    "notes": "Fixes engineering physics, scan touch-up, multi-plate bed and prime-tower relocation, custom filament validation, and 3MF XML/cache safety.",
     "autoUpdate": true
   },
   "main": "dist/index.js",

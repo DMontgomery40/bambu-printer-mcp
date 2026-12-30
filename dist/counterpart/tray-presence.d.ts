@@ -22,3 +22,7 @@ export declare function trayPresent(ams: any, unit: number | null, tray: number 
 export declare function hasSpoolTag(tray: Record<string, any> | undefined): boolean;
 /** During a read the printer can still report the previous spool. */
 export declare function trayReading(ams: any, unit: number, tray: number, tagged: boolean): boolean;
+/** One logical spool UUID can cover two different physical RFID chips.
+ * A chip-specific fallback may require relinking after a move. Empty and
+ * initializing tags never identify a spool. */
+export declare function spoolTag(tray: unknown): string | undefined;

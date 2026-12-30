@@ -36,7 +36,7 @@ async function fixture(t, slicerType = 'bambustudio') {
   const executable = path.join(root, 'BambuStudio.app', 'Contents', 'MacOS', 'BambuStudio');
   const capture = path.join(root, 'args.json');
   await fs.mkdir(path.dirname(executable), { recursive: true });
-  const fallback=await new JSZip().file('fixture.txt','fixture output').generateAsync({type:'base64'});
+  const fallback=await new JSZip().file('fixture.txt','fixture output').file('Metadata/plate_1.gcode','; fixture\n').generateAsync({type:'base64'});
   await fs.writeFile(executable, `#!${process.execPath}\nconst fs = require('fs'); const path = require('path'); const args = process.argv.slice(2); fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(args)); const settings = args.includes('--load-settings') ? args[args.indexOf('--load-settings') + 1].split(';') : []; if (settings[1]) fs.copyFileSync(settings[1], ${JSON.stringify(capture)} + '.process.json'); fs.copyFileSync(args[args.length - 1], ${JSON.stringify(capture)} + '.input'); const custom = args.includes('--load-custom-gcodes') ? args[args.indexOf('--load-custom-gcodes') + 1] : undefined; if (custom) fs.copyFileSync(custom, ${JSON.stringify(capture)} + '.custom.json'); const output = path.join(args[args.indexOf('--outputdir') + 1], args[args.indexOf('--export-3mf') + 1]); const canned = ${JSON.stringify(capture)} + (custom ? '.paused.3mf' : '.sliced.3mf'); if (fs.existsSync(canned)) fs.copyFileSync(canned, output); else fs.writeFileSync(output, Buffer.from(${JSON.stringify(fallback)},'base64'));\n`, { mode: 0o755 });
   const saved = Object.fromEntries(['BAMBU_PROFILES_ROOT', 'BAMBU_SLICER_PROFILE_DIRS', 'BAMBU_CLI_FLATTEN'].map(k => [k, process.env[k]]));
   t.after(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
@@ -719,6 +719,20 @@ test('standalone process receives tower placement without replacing custom setti
   assert.deepEqual(JSON.parse(await fs.readFile(processFile, 'utf8')), original);
 });
 
+test('every plate gets its own prime tower position', async t => {
+  // Studio keeps one position per plate and puts a plate without one at x 15, y 220. That is off an A1 mini's 180 mm
+  // bed, and on an H2D out of the right nozzle's reach. Real slices of both failed on plate 2.
+  const f = await fixture(t);
+  await f.write('filament', { name: 'SAFETY filament', filament_type: ['PLA'], nozzle_temperature: ['220'] });
+  await f.write('machine', { name: 'SAFETY start', machine_start_gcode: 'M620 S0A ; correct machine', printable_area: ['0x0', '180x0', '180x180', '0x180'] });
+  const part = { minX: 60, maxX: 120, minY: 60, maxY: 120 };
+  const result = await flattenForCli({ machineLeaf: 'Bambu Lab SAFETY 0.4 nozzle', processLeaf: 'SAFETY process', filamentLeaves: ['SAFETY filament', 'SAFETY filament'],
+    profilesRoot: f.profiles, tempDir: path.join(f.root, 'out'), plateFootprints: async () => [[part], [part]] });
+  const p = JSON.parse(await fs.readFile(result.processPath, 'utf8'));
+  assert.equal(p.wipe_tower_x.length, 2);
+  for (const y of p.wipe_tower_y) assert.ok(Number(y) + 35 <= 180, `tower at y ${y} on a 180 mm bed`);
+});
+
 test('multi-nozzle machines get a prime tower every nozzle can reach', async t => {
   const f = await fixture(t);
   const opts = { machineLeaf: 'Bambu Lab SAFETY 0.4 nozzle', processLeaf: 'SAFETY process', filamentLeaves: ['SAFETY filament'], profilesRoot: f.profiles, tempDir: path.join(f.root, 'out') };
@@ -933,10 +947,10 @@ test('print-sheet settings override a custom process profile without losing its 
   assert.equal(await fs.readFile(custom, 'utf8'), original, 'the user\'s profile file is not modified');
 });
 
-test('print-sheet settings need a Bambu-compatible slicer and are rejected before execution elsewhere', async t => {
+test('Cura and legacy Slic3r reject print-sheet settings before execution', async t => {
   const f = await fixture(t);
   const manipulator = new STLManipulator(path.join(f.root, 'other'));
-  for (const slicerType of ['prusaslicer', 'cura']) {
+  for (const slicerType of ['slic3r', 'cura']) {
     await assert.rejects(manipulator.sliceSTL(f.stl, slicerType, f.executable, undefined, undefined, undefined, { processOverrides: overrides }), /Bambu-compatible slicer/);
   }
   await assert.rejects(fs.access(f.capture), { code: 'ENOENT' });
@@ -986,10 +1000,16 @@ async function studioProject(f, plates = 1) {
     const plate = /<plate>[\s\S]*?<\/plate>/.exec(settings)[0];
     zip.file('Metadata/model_settings.config', settings.replace(plate, plate + '\n  ' + plate.replace('key="plater_id" value="1"', 'key="plater_id" value="2"')));
   }
+  // What the CLI writes: G-code for every plate it sliced, under that plate's number.
+  const sliced = async (name, to) => {
+    const output = await JSZip.loadAsync(await fs.readFile(STUDIO(name)));
+    for (let n = 2; n <= plates; n++) output.file(`Metadata/plate_${n}.gcode`, await output.file('Metadata/plate_1.gcode').async('nodebuffer'));
+    await fs.writeFile(to, await output.generateAsync({ type: 'nodebuffer' }));
+  };
   const file = path.join(f.root, `designer-${plates}.3mf`);
   await fs.writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
-  await fs.copyFile(STUDIO('designer-colour-change-and-pause.3mf'), f.capture + '.sliced.3mf');
-  await fs.copyFile(STUDIO('paused-output.3mf'), f.capture + '.paused.3mf');
+  await sliced('designer-colour-change-and-pause.3mf', f.capture + '.sliced.3mf');
+  await sliced('paused-output.3mf', f.capture + '.paused.3mf');
   return file;
 }
 const customGcodes = async (f) => JSON.parse(await fs.readFile(f.capture + '.custom.json', 'utf8'));
@@ -1024,6 +1044,22 @@ test('pauses on a multi-plate project need one plate, or the other plates would 
   assert.deepEqual((await customGcodes(f)).gcodes.map(g => [g.type, Number(g.print_z.toFixed(4))]), [['PausePrint', 1.6]]);
 });
 
+test('a project with several plates keeps its layout, and a plate that comes out empty is an error', async t => {
+  const f = await fixture(t);
+  const input = await studioProject(f, 2);
+  const arrange = async () => { const a = await f.args(); return a[a.indexOf('--arrange') + 1]; };
+  await f.slice({ slicePlate: 1 }, undefined, input);
+  assert.equal(await arrange(), '0');
+  await f.slice({ slicePlate: 0 }, undefined, input);
+  assert.equal(await arrange(), '0');
+  // The CLI can exit 0 with a project that lists its plates and holds no G-code for the one asked for.
+  await fs.copyFile(input, f.capture + '.sliced.3mf');
+  await assert.rejects(f.slice({ slicePlate: 2, bedType: 'cool_plate' }, undefined, input), /no G-code for plate 2/);
+  // Nor may another plate's G-code pass for it.
+  await fs.copyFile(STUDIO('designer-colour-change-and-pause.3mf'), f.capture + '.sliced.3mf');
+  await assert.rejects(f.slice({ slicePlate: 2, bedType: 'textured_plate' }, undefined, input), /no G-code for plate 2/);
+});
+
 test('supertack_plate reaches the CLI as Bambu Studio\'s own "Supertack Plate" bed type', async t => {
   // curr_bed_type's enum key (Bambu Studio 02.08.02.61 PrintConfig.cpp:437-445). A real slice with it on Nov 6
   // wrote plate_1.json bed_type supertack_plate and heated the bed to the SuperTack temperature.
@@ -1056,4 +1092,27 @@ test('sliced 3MF XML escapes quoted compatibility lists before return and cache 
     assert.equal(settings.config.object[0].metadata[1].$.value,'Already & valid');
     assert.equal(await produced.file('Metadata/plate_1.gcode').async('string'),gcode);
   }
+});
+
+test('Prusa CLI loads print and filament INIs in order and writes same-name jobs separately',async t=>{
+  const f=await fixture(t,'prusaslicer');
+  const profile=path.join(f.root,'print.ini'),filament=path.join(f.root,'filament.ini');
+  await fs.writeFile(profile,"perimeters = 5\nbinary_gcode = 1\nfilament_type = ABS\n");
+  await fs.writeFile(filament,"filament_type = PLA\nnozzle_diameter = 0.4\nperimeter_speed = 105\n");
+  await fs.writeFile(f.executable,"#!"+process.execPath+"\n"+
+    "const fs=require('node:fs');const args=process.argv.slice(2);"+
+    "fs.writeFileSync("+JSON.stringify(f.capture)+",JSON.stringify(args));"+
+    "fs.writeFileSync(args[args.indexOf('--output')+1],'; generated by PrusaSlicer\\nM83\\nG1 X0 Y0\\n;TYPE:Ironing\\nG1 X9 Y0 E.1\\n');\n",{mode:0o755});
+  const opts={loadFilaments:filament,processOverrides:{process_intent:JSON.stringify({goals:["smooth-top","shell-strength"],trial:"flat-60"})}};
+  const first=await f.slice(opts,profile);
+  const args=await f.args();
+  assert.deepEqual(args.slice(3,7),["--load",profile,"--load",filament]);
+  assert.ok(args.includes("--no-binary-gcode"));
+  assert.equal(args[args.indexOf("--perimeters")+1],"5");
+  assert.equal(args[args.indexOf("--perimeter-speed")+1],"80");
+  const second=await f.slice(opts,profile);
+  assert.notEqual(first,second);
+  assert.equal(await fs.readFile(first,"utf8"),await fs.readFile(second,"utf8"));
+  await assert.rejects(f.slice({loadFilaments:filament+";"+filament},profile),/one .ini/);
+  await assert.rejects(f.slice({loadFilaments:"unsupported.json"},profile),/one .ini/);
 });

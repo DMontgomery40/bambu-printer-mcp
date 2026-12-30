@@ -636,10 +636,52 @@ export function externalStorageState(raw: unknown): ExternalStorageState {
 /** Studio DeviceManager.cpp at 926a7192574b: fun2 bit 0 advertises eMMC printing.
  * Use only a fresh raw report at the caller. Reject malformed flags rather than
  * stripping arbitrary characters as Studio's general-purpose parser does. */
-export function internalPrintingSupported(raw: unknown): boolean {
-  if (!object(raw) || typeof raw.fun2 !== "string") return false;
+/** Whether the printer explicitly reports internal-storage (eMMC) printing in raw.fun2 bit 0, or undefined when unreported. */
+export function reportedInternalPrintingSupported(raw: unknown): boolean | undefined {
+  if (!object(raw) || typeof raw.fun2 !== "string") return undefined;
   const flags = raw.fun2.trim().replace(/^0x/i, "");
-  return /^[0-9a-f]+$/i.test(flags) && (parseInt(flags.slice(-1), 16) & 1) === 1;
+  if (!/^[0-9a-f]+$/i.test(flags)) return undefined;
+  return (parseInt(flags.slice(-1), 16) & 1) === 1;
+}
+
+export function internalPrintingSupported(raw: unknown): boolean {
+  return reportedInternalPrintingSupported(raw) === true;
+}
+
+/**
+ * Guard LAN bridge prints when the printer explicitly reports no writable storage target.
+ * Unknown/unreported states, writable external storage, printer-owned internal media
+ * (unreported fun2), and cloud prints are never refused here.
+ */
+export function assertLanBridgeStorage(raw: unknown, tryEmmcPrint: boolean, explicitTryEmmc: boolean): void {
+  const ext = reportedExternalStorageState(raw);
+  const emmc = reportedInternalPrintingSupported(raw);
+  if (tryEmmcPrint) {
+    if (emmc === false) {
+      throw new PrinterRefusal(
+        "printer-not-ready",
+        "Internal storage (eMMC) printing is not available on this printer. Insert a writable SD card or USB drive and retry with try_emmc_print: false, or use cloud printing.",
+      );
+    }
+    return;
+  }
+  if (ext === undefined || ext === "normal") return;
+  if (emmc === false) {
+    throw new PrinterRefusal(
+      "printer-not-ready",
+      ext === "none"
+        ? "The printer reports no ready SD card or USB drive and internal storage (eMMC) printing is not available. Insert a writable drive or use cloud printing."
+        : "The printer's SD card or USB drive is read-only or abnormal and internal storage (eMMC) printing is not available. Check or replace the drive, or use cloud printing.",
+    );
+  }
+  if (explicitTryEmmc && emmc === true) {
+    throw new PrinterRefusal(
+      "printer-not-ready",
+      ext === "none"
+        ? "The printer reports no ready SD card or USB drive, and try_emmc_print is false. Insert a writable drive, pass try_emmc_print: true to use internal storage, or use cloud printing."
+        : "The printer's SD card or USB drive is read-only or abnormal, and try_emmc_print is false. Check the drive, pass try_emmc_print: true to use internal storage, or use cloud printing.",
+    );
+  }
 }
 
 /**

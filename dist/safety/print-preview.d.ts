@@ -17,7 +17,7 @@ export interface PrintPreview {
 }
 /** RGB pixels (row-major) as a PNG. */
 export declare function encodePng(width: number, height: number, rgb: Uint8Array): Buffer;
-interface Segment {
+export interface Segment {
     x0: number;
     y0: number;
     x1: number;
@@ -27,7 +27,9 @@ interface Segment {
     width: number;
 }
 /** Extruding moves of one plate's G-code, start-up purge and filament-change flushing excluded. */
-export declare function extrusionSegments(gcode: string): {
+/** A streaming observer can check the native path without retaining a second
+ * drawing of the print. It sees model, infill and support lines, including arcs. */
+export declare function extrusionSegments(gcode: string, observe?: (segment: Segment, line: number, feature: string) => void): {
     segments: Segment[];
     layers: number;
 };
@@ -40,4 +42,3 @@ export declare function previewPrintFile(source: {
     gcode: string;
     projectColours?: unknown[];
 }): Promise<PrintPreview | undefined>;
-export {};

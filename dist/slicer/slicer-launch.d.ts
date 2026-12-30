@@ -33,3 +33,10 @@ export declare function slicerCpuActive(cpuSeconds: number, pollMs: number): boo
 export declare function watchForStall(child: ChildProcess, seconds: number, onStall: () => void): () => void;
 /** The failure for a slicer stopped by watchForStall. */
 export declare function stalledSlicerError(slicerType: string, seconds: number): SlicerStalled;
+/**
+ * The CLI can exit and close both pipes while a helper in its process
+ * group is still exiting. Only inspect a group we have already stopped.
+ * Signal 0 checks existence without signalling a new process. Bound the
+ * drain because a host's init can leave a zombie visible indefinitely.
+ */
+export declare function drainStoppedSlicerGroup(pid: number | undefined): Promise<void>;

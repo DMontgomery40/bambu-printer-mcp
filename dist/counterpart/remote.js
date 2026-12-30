@@ -27,6 +27,7 @@ export const REMOTE_SCOPES = {
     counterpart_print_assess: "control", // local evidence mutation, never a printer command
     cad_status: "read",
     cad_examples: "read",
+    cad_materials: "read",
     design_guidance: "read",
     cad_setup: "read",
     cad_run: "design",

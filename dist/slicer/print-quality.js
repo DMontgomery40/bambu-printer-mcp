@@ -5,8 +5,10 @@
  * and Max raise walls and infill to at least their values: a process that already has more (a
  * designer's 3MF at 100% infill) keeps it, so a stronger choice never prints weaker. Standard sends
  * nothing: the resolved process decides. An explicit layer_height, wall_loops or
- * sparse_infill_density in the same call wins over these and is written as given.
+ * sparse_infill_density normally wins. With design_minimums, explicit
+ * wall and infill values also act as lower bounds on the selected strength.
  */
+import { parseProcessOverrides } from "./process-overrides.js";
 export const PRINT_QUALITIES = ["draft", "standard", "fine"];
 export const PRINT_STRENGTHS = ["standard", "strong", "max"];
 /** Layer heights on the reference 0.4 mm nozzle; other nozzles scale from it. */
@@ -16,9 +18,36 @@ const STRENGTH = {
     strong: { wall_loops: 4, sparse_infill_density: "25%" },
     max: { wall_loops: 6, sparse_infill_density: "40%" },
 };
+/** Combine a sheet choice with the structural requirements of an accepted design.
+ * Keep both as minima so an even stronger printer profile still wins. */
+function strengthFloor(choice, input) {
+    const requested = STRENGTH[choice];
+    if (input === undefined)
+        return requested;
+    if (!requested || !input || typeof input !== "object" || Array.isArray(input)) {
+        throw new Error("design_minimums requires an object and strength strong or max.");
+    }
+    const baseline = input;
+    const { wall_loops: walls, sparse_infill_density: fill, strength } = baseline;
+    const keys = Object.keys(baseline);
+    if (!keys.length || keys.some(k => !["wall_loops", "sparse_infill_density", "strength"].includes(k))
+        || (walls !== undefined && !(typeof walls === "number" && Number.isInteger(walls) && walls >= 1 && walls <= 20))
+        || (fill !== undefined && !(typeof fill === "string" && /^(100|[1-9]?[0-9])%$/.test(fill)))
+        || (strength !== undefined && strength !== "strong" && strength !== "max")) {
+        throw new Error("Invalid design_minimums. Use a wall count, an infill percentage or a strength level.");
+    }
+    // Exact design values took precedence over its named strength on the accepted slice.
+    const named = strength ? STRENGTH[strength] : undefined;
+    const minimumWalls = typeof walls === "number" ? walls : named?.wall_loops ?? 0;
+    const minimumFill = typeof fill === "string" ? fill : named?.sparse_infill_density ?? "0%";
+    return {
+        wall_loops: Math.max(requested.wall_loops, minimumWalls),
+        sparse_infill_density: Math.max(parseInt(requested.sparse_infill_density, 10), parseInt(minimumFill, 10)) + "%",
+    };
+}
 /** The call's arguments with `quality` and `strength` written out as slicer settings. */
 export function withPrintQuality(args, nozzleDiameter) {
-    if (args.quality === undefined && args.strength === undefined)
+    if (args.quality === undefined && args.strength === undefined && args.design_minimums === undefined)
         return args;
     const quality = args.quality === undefined ? "standard" : args.quality;
     const strength = args.strength === undefined ? "standard" : args.strength;
@@ -33,17 +62,37 @@ export function withPrintQuality(args, nozzleDiameter) {
     const layer = LAYER_MM_ON_REFERENCE[quality];
     if (layer !== undefined && out.layer_height === undefined)
         out.layer_height = Math.round(layer * scale * 100) / 100;
-    const walls = STRENGTH[strength];
+    const walls = strengthFloor(strength, args.design_minimums);
     if (walls) {
-        if (out.wall_loops === undefined)
-            out.wall_loops_floor = walls.wall_loops;
-        if (out.sparse_infill_density === undefined)
-            out.sparse_infill_density_floor = walls.sparse_infill_density;
+        if (args.design_minimums !== undefined) {
+            // STL jobs can also carry printer-wide defaults. Treat those independently
+            // as minima, and retain a stronger profile that the slicer resolves later.
+            const profile = parseProcessOverrides({ wall_loops: out.wall_loops, sparse_infill_density: out.sparse_infill_density }, scale * REFERENCE_NOZZLE_MM);
+            out.wall_loops_floor = Math.max(walls.wall_loops, Number(profile?.wall_loops ?? 0));
+            out.sparse_infill_density_floor = Math.max(parseFloat(walls.sparse_infill_density), parseFloat(profile?.sparse_infill_density ?? "0")) + "%";
+            delete out.wall_loops;
+            delete out.sparse_infill_density;
+        }
+        else {
+            if (out.wall_loops === undefined)
+                out.wall_loops_floor = walls.wall_loops;
+            if (out.sparse_infill_density === undefined)
+                out.sparse_infill_density_floor = walls.sparse_infill_density;
+        }
     }
     return out;
 }
 /** slice_stl input-schema properties for both arguments. */
 export const PRINT_QUALITY_PROPERTIES = {
+    design_minimums: {
+        type: "object", additionalProperties: false, minProperties: 1,
+        description: "With Strong or Max, treat the design and any supplied wall and infill values as minimums. Use the larger value for each.",
+        properties: {
+            wall_loops: { type: "integer", minimum: 1, maximum: 20 },
+            sparse_infill_density: { type: "string", pattern: "^(100|[1-9]?[0-9])%$" },
+            strength: { type: "string", enum: ["strong", "max"] },
+        },
+    },
     quality: {
         type: "string", enum: [...PRINT_QUALITIES],
         description: "Print quality: draft (thicker layers, faster), standard (the preset's own layer height) or fine (thinner layers). The server picks the layer height for the nozzle in use; an explicit layer_height wins.",

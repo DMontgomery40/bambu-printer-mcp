@@ -34,13 +34,13 @@ export declare function parsePauseLayers(value: unknown): number[] | undefined;
  */
 export declare function readProjectCustomGcodes(threeMfPath: string, plate?: number): Promise<CustomGcodeInfo | undefined>;
 /** The plate's G-code text inside a sliced 3MF. */
-export declare function readPlateGcode(threeMfPath: string, plate?: number): Promise<string | undefined>;
-/** Each layer's top Z in order, from the slicer's "; Z_HEIGHT:" markers. */
+export declare function readPlateGcode(threeMfPath: string, plate?: number, allowSinglePlateFallback?: boolean): Promise<string | undefined>;
+/** Each layer's top Z in order, from Studio, Orca or Prusa layer markers. */
 export declare function layerTops(gcode: string): number[];
 /**
- * The 1-based layers whose block holds a pause: the slicer's "; PAUSE_PRINTING"
- * marker or the machine's pause G-code on its own line.
+ * A comment can survive a missing printer pause command. Require a real command.
  */
+export declare function isOperatorPause(command: string): boolean;
 export declare function pausedLayers(gcode: string, pauseGcode?: string): number[];
 /** The machine_pause_gcode a sliced file was made with (its config block), else Bambu's M400 U1. */
 export declare function machinePauseGcode(gcode: string): string;
