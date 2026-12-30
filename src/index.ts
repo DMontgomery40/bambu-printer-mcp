@@ -1859,9 +1859,13 @@ class BambuPrinterMCPServer {
     );
 
     const mqttBroker = resolveMqttBrokerConfig();
-    const mqttTarget = mqttBroker.host || mqttBroker.port !== undefined
+    const mqttTarget = mqttBroker.host || mqttBroker.port !== undefined || mqttBroker.ca !== undefined
       ? (targetHost: string) => (isConfiguredDefaultHost(targetHost, DEFAULT_HOST)
-        ? { host: mqttBroker.host || targetHost, ...(mqttBroker.port !== undefined ? { port: mqttBroker.port } : {}) }
+        ? {
+          host: mqttBroker.host || targetHost,
+          ...(mqttBroker.port !== undefined ? { port: mqttBroker.port } : {}),
+          ...(mqttBroker.ca !== undefined ? { ca: mqttBroker.ca } : {}),
+        }
         : undefined)
       : undefined;
     this.bambu = new BambuImplementation(async message => {
