@@ -17,7 +17,7 @@ process.env.BAMBU_DISPATCH_CHECK_MS = "0";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const failure = "Required Bambu machine profile is missing nozzle_volume_type; select a matching machine and filament profile.";
 
-async function start(t, { sliceSucceeds = false, sliceStalls = false, realSlice = false, slicerType = 'bambustudio', elicitDelayMs = 0, elicitation = true, confirmation = true, afterPublish, pushAfterPublish = false, env = {} } = {}) {
+async function start(t, { nativeResult, sliceSucceeds = false, sliceStalls = false, realSlice = false, slicerType = 'bambustudio', elicitDelayMs = 0, elicitation = true, confirmation = true, afterPublish, pushAfterPublish = false, env = {} } = {}) {
   const directory = trackedMkdtempSync(path.join(os.tmpdir(), "bambu-auto-slice-"));
   const log = path.join(directory, "calls.jsonl");
   const elicitLog = path.join(directory, "elicitations.jsonl");
@@ -53,13 +53,13 @@ import { Server } from ${JSON.stringify(pathToFileURL(path.join(root, "node_modu
 const log = (event) => fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(event) + '\\n');
 const elicitInput = Server.prototype.elicitInput;
 Server.prototype.elicitInput = function (params, options) {
-  fs.appendFileSync(${JSON.stringify(elicitLog)}, JSON.stringify({ timeout: options?.timeout }) + '\\n');
+  fs.appendFileSync(${JSON.stringify(elicitLog)}, JSON.stringify({ timeout: options?.timeout, message: params?.message }) + '\\n');
   return elicitInput.call(this, params, options);
 };
-${realSlice ? '' : `STLManipulator.prototype.sliceSTL = async function (file, _type, _path, _profile, _progress, _preset, options) {
+${realSlice ? '' : `STLManipulator.prototype.sliceSTLWithResult = async function (file, _type, _path, _profile, _progress, _preset, options) {
   if (!(options?.signal instanceof AbortSignal)) throw new Error("automatic slicing lost the request signal");
   log({ action: 'slice', file, ...(options?.nozzleType ? { nozzleType: options.nozzleType } : {}), ...(options?.pauseAtLayers ? { pauseAtLayers: options.pauseAtLayers, slicePlate: options.slicePlate } : {}) });
-  ${sliceSucceeds ? `return ${JSON.stringify(slicedOutput)};` : sliceStalls ? `throw new SlicerStalled('Bambu Studio stopped slicing; nothing was sent to the printer.');` : `throw new Error(${JSON.stringify(failure)});`}
+  ${sliceSucceeds ? `return {path:${JSON.stringify(slicedOutput)},slicer_result:${JSON.stringify(nativeResult)}};` : sliceStalls ? `throw new SlicerStalled('Bambu Studio stopped slicing; nothing was sent to the printer.');` : `throw new Error(${JSON.stringify(failure)});`}
 };`}
 BambuImplementation.prototype.ftpUpload = async function (_host, _token, file, remote) { log({ action: 'upload', file, remote, sha256: createHash('sha256').update(fs.readFileSync(file)).digest('hex') }); };
 let published = false;
@@ -336,4 +336,27 @@ test("print_3mf slices a requested pause on the plate being printed", async (t) 
   await server.print(await server.makeProject("unsliced.3mf"), { plate_index: 1, pause_at_layers: [3] });
   const slice = server.events().find(event => event.action === "slice");
   assert.deepEqual([slice?.pauseAtLayers, slice?.slicePlate], [[3], 2]);
+});
+
+test("print_3mf reviews only new slicer warnings. A decline or an unavailable relay never dispatches",async t=>{
+  const warning="A floating cantilever remains. Change orientation or enable supports.";
+  const nativeResult={return_code:0,sliced_plates:[{id:1,warning_message:warning}]};
+  for(const [elicitation,confirmation] of [[true,false],[false,false],[true,true]]){
+    const server=await start(t,{sliceSucceeds:true,nativeResult,elicitation,confirmation});
+    const result=await server.print(await server.makeProject("unsliced.3mf"));
+    assert.deepEqual(server.elicitations().map(e=>e.message),elicitation?[warning]:[]);
+    const actions=server.events().map(e=>e.action);
+    assert.equal(actions.filter(a=>a==="slice").length,1);
+    if(confirmation){
+      assert.equal(result.isError,undefined,result.content?.[0]?.text);
+      assert.equal(actions.filter(a=>a==="publish").length,1);
+    }else{
+      assert.equal(result.isError,true);
+      assert.equal(result.structuredContent.code,"slicer-warning");
+      assert.equal(result.structuredContent.printOutcome,"not-sent");
+      assert.deepEqual(result.structuredContent.slicer_result,nativeResult);
+      assert.equal(result.structuredContent.slicer_report.failed,false);
+      assert.deepEqual(actions,["slice"]);
+    }
+  }
 });

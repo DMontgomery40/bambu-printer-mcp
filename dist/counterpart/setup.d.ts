@@ -123,7 +123,7 @@ export declare const SETUP_FIELDS_OUTPUT_SCHEMA: {
                 properties: {
                     kind: {
                         type: string;
-                        enum: ("prusa" | "bambu" | "klipper" | "octoprint" | "duet" | "repetier" | "creality")[];
+                        enum: ("bambu" | "prusa" | "klipper" | "octoprint" | "duet" | "repetier" | "creality")[];
                     };
                     label: {
                         type: string;
@@ -145,7 +145,7 @@ export declare const SETUP_FIELDS_OUTPUT_SCHEMA: {
                             properties: {
                                 name: {
                                     type: string;
-                                    enum: ("model" | "host" | "slicer" | "profiles" | "serial" | "port" | "secret" | "slicer-path")[];
+                                    enum: ("model" | "profiles" | "host" | "slicer" | "serial" | "port" | "secret" | "slicer-path")[];
                                 };
                                 env: {
                                     type: string;
@@ -264,7 +264,7 @@ export declare const SETUP_FIELDS_OUTPUT_SCHEMA: {
                         properties: {
                             name: {
                                 type: string;
-                                enum: ("model" | "host" | "slicer" | "profiles" | "serial" | "port" | "secret" | "slicer-path")[];
+                                enum: ("model" | "profiles" | "host" | "slicer" | "serial" | "port" | "secret" | "slicer-path")[];
                             };
                             env: {
                                 type: string;

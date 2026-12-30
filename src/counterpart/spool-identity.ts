@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { h3cTrayIndex, h3cTrayLabel } from "../ams-rack.js";
 import { manualSpoolName } from "./manual-spool.js";
-import { hasSpoolTag, reportedAt, trayPresent, trayReading } from "./tray-presence.js";
+import { hasSpoolTag, reportedAt, trayPresent, trayReading, spoolTag } from "./tray-presence.js";
 
 export type ColourNames = {
   spool(filamentId: string, colour: string, sku?: string): string | undefined;
@@ -72,18 +72,7 @@ export function spoolName(product: string, colourName: string | undefined): stri
   return (colourName ? colourName + " " + product : product).trim().slice(0, 128);
 }
 
-/**
- * Base Bambu material type for matching model/profile labels (e.g. "TPU 90A", "PLA Basic", "TPU for AMS")
- * against printer `tray_type` ("TPU", "PLA", "TPU-AMS"), while keeping hyphenated types like TPU-AMS and PLA-CF distinct.
- */
-export function materialKey(value: string | undefined): string | undefined {
-  const raw = value?.trim().toUpperCase().replace(/^BAMBU(?: LAB)?\s+/, "").replace(/^GENERIC\s+/, "");
-  if (!raw) return undefined;
-  if (/^TPU\s+FOR\s+AMS(?:\b|$)/.test(raw)) return "TPU-AMS";
-  if (/^SUPPORT(?:\s+FOR)?\s+(?:PLA(?:\/PETG)?|W)(?:\b|$)/.test(raw)) return "SUPPORT-PLA";
-  if (/^SUPPORT(?:\s+FOR)?\s+(?:PA(?:\/PET)?|G)(?:\b|$)/.test(raw)) return "SUPPORT-PA";
-  return raw.split(/\s+/)[0];
-}
+export {proposalMaterial as materialKey} from "../cad/grade-labels.js";
 
 export type SpoolObservation = {
   serial?: string; ams?: any; unit: number; local: number; slot: number; external?: boolean;
@@ -96,6 +85,18 @@ export function inventorySpool(tray: Tray | undefined, {ams, unit, local, extern
   if (!external && !reportedAt(reportedAt(ams?.ams, unit)?.tray, local)) return;
   if (external || !trayReading(ams, unit, local, hasSpoolTag(tray))) return tray;
   return undefined;
+}
+
+/** The printer can identify a tagged product even if Studio lacks a name
+ * for this swatch (or it is a multicolour spool). A guessed name or colour,
+ * a partial tag and the previous tray report during a read are insufficient. */
+export function taggedProfile(tray: Tray | undefined, observation: SpoolObservation): "rfid" | undefined {
+  const stable = inventorySpool(tray, observation);
+  if (!stable || !spoolTag(stable) || !clean(stable.tray_type, 64)) return;
+  const {external, ams, unit, local} = observation;
+  if (!external && trayPresent(ams, unit, local) === false) return;
+  const id = clean(stable.tray_info_idx, 32);
+  if (id && /^[a-z0-9_-]+$/i.test(id)) return "rfid";
 }
 
 /** Report only the identity associated with this physical spool. Never resolve a manual spool by colour. */

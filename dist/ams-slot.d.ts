@@ -54,9 +54,9 @@ export declare function normalizeTrayColor(value: unknown): string;
 export declare function readSpoolName(value: unknown): string;
 /**
  * Build the filament fields from a resolved profile and/or explicit arguments. Explicit
- * arguments win over the profile. Temperatures are integers with 0 < min <= max <= 300.
+ * arguments win over the profile. Use the identified machine ceiling. Without model evidence preserve the legacy 300 °C maximum.
  */
-export declare function buildAmsSlotRequest(args: Record<string, unknown>, profile?: FilamentProfileFields): AmsSlotRequest;
+export declare function buildAmsSlotRequest(args: Record<string, unknown>, profile?: FilamentProfileFields, machine?: string): AmsSlotRequest;
 /** Wire ids for the target. External trays follow Studio: tray_id is always 254; ams_id picks the nozzle. */
 export declare function amsSlotWireIds(target: AmsSlotTarget, model: string): {
     ams_id: number;

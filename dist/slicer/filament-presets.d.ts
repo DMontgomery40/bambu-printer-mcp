@@ -1,3 +1,4 @@
+import { type ReportedFeed } from "../cad/stock-identity.js";
 import { COUNTERPART_CONTRACT } from "../counterpart/schemas.js";
 import { type FilamentProvenanceHint } from "./manufacturing-check.js";
 import { type FilamentNozzle } from "../h3c-nozzles.js";
@@ -68,6 +69,7 @@ export interface FilamentPresetSummary {
     settings: FilamentSlicerSettings;
 }
 export interface CustomFilamentSpec {
+    reportedFeed?: ReportedFeed;
     name: string;
     basePreset?: string;
     vendor?: string;
@@ -345,6 +347,36 @@ export declare const CUSTOM_FILAMENT_SPEC_SCHEMA: {
             readonly type: "string";
             readonly minLength: 1;
             readonly maxLength: 120;
+        };
+        readonly reportedFeed: {
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly required: readonly ["material"];
+            readonly description: "Feed from the printer proposal, when known. The slice uses its exact reported type only after checking the declared library material.";
+            readonly properties: {
+                readonly material: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                    readonly maxLength: 128;
+                };
+                readonly filamentId: {
+                    readonly type: "string";
+                    readonly maxLength: 128;
+                };
+                readonly name: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                    readonly maxLength: 256;
+                };
+                readonly nameSource: {
+                    readonly type: "string";
+                    readonly enum: readonly ["manual", "rfid"];
+                };
+                readonly profileSource: {
+                    readonly type: "string";
+                    readonly enum: readonly ["rfid"];
+                };
+            };
         };
         readonly basePreset: {
             readonly type: "string";

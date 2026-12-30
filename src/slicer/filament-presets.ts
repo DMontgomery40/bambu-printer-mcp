@@ -1,9 +1,12 @@
+import {catalog} from "../cad/grade-book.js";
+import {identity} from "../cad/estimate.js";
+import {feedClasses,labelledProduct,sliceMaterial,strandDiameter,type ReportedFeed} from "../cad/stock-identity.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { COUNTERPART_CONTRACT } from "../counterpart/schemas.js";
-import { MACHINE_LIMITS, normalizeModel } from "../safety/limits.js";
+import { MACHINE_LIMITS, normalizeMaterial, normalizeModel, validateTemperature } from "../safety/limits.js";
 import { type FilamentProvenanceHint } from "./manufacturing-check.js";
 import { studioFlow, type FilamentNozzle } from "../h3c-nozzles.js";
 import { profileJsonFiles } from "./profile-files.js";
@@ -124,6 +127,7 @@ export interface FilamentPresetSummary {
 }
 
 export interface CustomFilamentSpec {
+  reportedFeed?: ReportedFeed;
   name: string;
   basePreset?: string;
   vendor?: string;
@@ -273,8 +277,13 @@ export function extractFilamentSettings(flat: Record<string, unknown>): Filament
   set("wipe", nullableBool(flat.filament_wipe));
   set("wipeDistance", nullableNum(flat.filament_wipe_distance));
 
-  set("dryingTemp", nullableNum(flat.filament_dev_ams_drying_temperature) ?? nullableNum(flat.filament_dev_chamber_drying_bed_temperature));
-  set("dryingHours", nullableNum(flat.filament_dev_ams_drying_time));
+  // Studio uses zero for unset drying fields. A single placeholder must not invalidate the whole preset list.
+  const drying = (raw: unknown, low: number, high: number) => {
+    const n = nullableNum(raw);
+    return n !== null && Number.isInteger(n) && n >= low && n <= high ? n : null;
+  };
+  set("dryingTemp", drying(flat.filament_dev_ams_drying_temperature, 30, 120) ?? drying(flat.filament_dev_chamber_drying_bed_temperature, 30, 120));
+  set("dryingHours", drying(flat.filament_dev_ams_drying_time, 1, 72));
   set("requiredNozzleHrc", nullableNum(flat.required_nozzle_HRC));
   return out;
 }
@@ -640,6 +649,9 @@ export async function compileCustomFilamentProfile(
   }
 ): Promise<{ filePath: string; baseLeafName: string; colour: string; opacity: FilamentOpacity; provenance: FilamentProvenanceHint }> {
   validateCustomFilamentSpec(spec, options.model);
+  const declared={...spec,strandMm:spec.settings?.diameterMm};
+  const feedType=spec.reportedFeed ? sliceMaterial(declared,catalog()) : spec.material.trim();
+  const intendedDiameter=strandDiameter(declared,catalog());
 
   const systemFilamentDir = path.join(options.profilesRoot, "BBL", "filament");
   const userDirs = options.userFilamentDirs ?? defaultUserFilamentDirs(options.slicerType);
@@ -649,6 +661,8 @@ export async function compileCustomFilamentProfile(
   const printerName = normalizedModel ? PRINTER_NAMES[normalizedModel] : undefined;
   const nozzleDiameter = options.nozzle ? String(options.nozzle.diameter) : (options.nozzleDiameter?.trim() || "0.4");
   const targetPreset = printerName ? `${printerName} ${nozzleDiameter} nozzle` : undefined;
+  if(options.nozzle && intendedDiameter && (intendedDiameter>2.5)!==(options.nozzle.flow==="tpu285"))
+    throw new Error("This "+intendedDiameter+" mm filament needs a matching hotend and feed. Check the installed tool before slicing.");
   const requiredVariant = options.nozzle ? `Direct Drive ${studioFlow(options.nozzle)}` : undefined;
 
   const flattenMemo = new Map<string, Record<string, unknown>>();
@@ -707,6 +721,7 @@ export async function compileCustomFilamentProfile(
     return undefined;
   };
 
+  const explicitBase = spec.basePreset?.trim();
   let resolved: { entry: IndexedFilament; flat: Record<string, unknown> } | undefined;
   if (searchBase) {
     const bare = cleanDisplayName(searchBase).toLowerCase();
@@ -717,7 +732,22 @@ export async function compileCustomFilamentProfile(
       resolved = pickSystemLeaf(e => cleanDisplayName(String(e.data.name)).toLowerCase() === bare);
     }
   }
+  if (explicitBase && !resolved) {
+    throw new Error(
+      `Requested base preset "${explicitBase}" is not installed or not compatible with ${targetPreset ?? options.model ?? "this printer"}${requiredVariant ? ` (${requiredVariant})` : ""}. Choose an installed preset or clear basePreset to resolve by material family.`
+    );
+  }
   // 3. Match by Bambu filament_id
+  // A tagged, named profile (especially a release material) can share
+  // the tray's base type with an unrelated structural preset.
+  if(!resolved && !spec.filamentId && spec.reportedFeed?.filamentId){
+    const named=labelledProduct(spec.name,catalog())??labelledProduct(spec.material,catalog());
+    if(named && named.id===spec.reportedFeed.filamentId){
+      resolved=pickSystemLeaf((_,flat)=>str(flat.filament_id)?.toUpperCase()===named.id);
+      if(!resolved && (named.role==="support"||named.role==="foam"))
+        throw new Error("No matching "+named.grade+" preset is installed for this nozzle. Choose its starting recipe in Filament Library.");
+    }
+  }
   if (!resolved && spec.filamentId?.trim()) {
     const wantedId = spec.filamentId.trim().toUpperCase();
     resolved = pickSystemLeaf((_, flat) => str(flat.filament_id)?.toUpperCase() === wantedId);
@@ -742,6 +772,44 @@ export async function compileCustomFilamentProfile(
   }
 
   if (!resolved) {
+    // Resolve labelled variants with the same matcher that selected the
+    // preset for the library. Consider only leaves already filtered by the
+    // actual machine and nozzle, including the flow variant.
+    const available: FilamentPresetSummary[] = compatibleSystemLeaves.map(({entry,flat})=>{
+      const id=String(entry.data.name);
+      const displayName=cleanDisplayName(id);
+      return {id,displayName,source:"system",material:str(flat.filament_type)??displayName,
+        vendor:str(flat.filament_vendor)??"",defaultOpacity:filamentOpacity(undefined,displayName),settings:{}};
+    });
+    const {matchedPreset}=matchFilamentPreset(available,spec);
+    if (matchedPreset) resolved=pickSystemLeaf(e=>String(e.data.name)===matchedPreset.id);
+    // A custom declaration can use a related recipe explicitly assigned
+    // to this feeder. Don't invent an unrelated recipe when none exists.
+    if (!resolved && spec.reportedFeed?.filamentId) {
+      const configured=spec.reportedFeed.filamentId.toUpperCase();
+      resolved=pickSystemLeaf((entry,flat)=>{
+        if (str(flat.filament_id)?.toUpperCase()!==configured) return false;
+        const material=str(flat.filament_type);
+        if(!material)return false;
+        const loaded=[{material,filamentId:configured,name:cleanDisplayName(String(entry.data.name))}];
+        return feedClasses({loaded,sparesOnHand:[{...spec,source:"manual"}]},catalog()).indices[0].length>0;
+      });
+    }
+    // For third-party engineering stock without an explicit basePreset, allow a
+    // bounded chemically-related carrier leaf ONLY when the caller supplies
+    // custom thermal metadata (never invent process temps from another family).
+    if (!resolved && !explicitBase && (spec.settings?.nozzleTemp !== undefined || spec.settings?.nozzleTempInitial !== undefined)) {
+      const carriers = carrierFamiliesForThirdParty(spec.material, spec.name);
+      for (const carrier of carriers) {
+        resolved =
+          pickSystemLeaf((e, flat) => str(flat.filament_type)?.toUpperCase() === carrier && /^Generic\b/i.test(String(e.data.name))) ??
+          pickSystemLeaf((_, flat) => str(flat.filament_type)?.toUpperCase() === carrier);
+        if (resolved) break;
+      }
+    }
+  }
+
+  if (!resolved) {
     throw new Error(
       `No compatible slicer filament preset found for "${spec.name}" (${spec.material}${spec.basePreset ? `, base "${spec.basePreset}"` : ""}) on ${targetPreset ?? options.model ?? "this printer"}${requiredVariant ? ` (${requiredVariant})` : ""}.`
     );
@@ -760,7 +828,7 @@ export async function compileCustomFilamentProfile(
     inherits: baseLeafName,
     name: spec.name.trim(),
     filament_settings_id: [spec.name.trim()],
-    filament_type: [spec.material.trim()],
+    filament_type: [feedType],
     ...(spec.vendor?.trim() ? { filament_vendor: [spec.vendor.trim()] } : {}),
     ...(spec.filamentId?.trim() ? { filament_id: spec.filamentId.trim() } : {}),
     filament_colour: [colour],
@@ -843,6 +911,29 @@ export async function compileCustomFilamentProfile(
   }
   if (s.requiredNozzleHrc !== undefined && s.requiredNozzleHrc !== null) {
     applyKey("required_nozzle_HRC", String(s.requiredNozzleHrc));
+  }
+
+  const effectiveDiameter=numAt(overlay.filament_diameter??baseFlat.filament_diameter,0);
+  if(intendedDiameter && effectiveDiameter && (intendedDiameter>2.5)!==(effectiveDiameter>2.5))
+    throw new Error("This "+intendedDiameter+" mm filament cannot use a "+effectiveDiameter+" mm fallback. Select a matching tool and recipe.");
+  // Mapping a library grade to a broader feeder or carrier leaf changes Studio's
+  // metadata. Never use that alias to widen a declared thermal range.
+  const libraryClass=normalizeMaterial(spec.material), feedClass=normalizeMaterial(feedType);
+  if(normalizeModel(options.model) && libraryClass){
+    const variant=requiredVariant && Array.isArray(baseFlat.filament_extruder_variant)
+      ? Math.max(0,baseFlat.filament_extruder_variant.indexOf(requiredVariant)) : 0;
+    for(const field of ["nozzle_temperature_initial_layer","nozzle_temperature"]){
+      const value=numAt(overlay[field]??baseFlat[field],variant);
+      if(value===undefined)continue;
+      validateTemperature("nozzle",value,options.model!,[libraryClass]);
+      if(spec.reportedFeed && feedClass && libraryClass!==feedClass){
+        try {validateTemperature("nozzle",value,options.model!,[feedClass]);}
+        catch(error) {
+          throw new Error((error instanceof Error?error.message:"Check the reported material.")+
+            " The feed reports "+feedType+". Assign the exact "+spec.material+" grade to that slot or select a recipe within both ranges.");
+        }
+      }
+    }
   }
 
   await fs.promises.mkdir(options.tempDir, { recursive: true });
@@ -934,6 +1025,15 @@ export const CUSTOM_FILAMENT_SPEC_SCHEMA = {
   required: ["name", "material"],
   properties: {
     name: { type: "string", minLength: 1, maxLength: 120 },
+    reportedFeed: {
+      type:"object", additionalProperties:false, required:["material"],
+      description:"Feed from the printer proposal, when known. The slice uses its exact reported type only after checking the declared library material.",
+      properties:{
+        material:{type:"string",minLength:1,maxLength:128},filamentId:{type:"string",maxLength:128},
+        name:{type:"string",minLength:1,maxLength:256},nameSource:{type:"string",enum:["manual","rfid"]},
+        profileSource:{type:"string",enum:["rfid"]},
+      },
+    },
     basePreset: { type: "string", minLength: 1, maxLength: 200 },
     vendor: { type: "string", minLength: 1, maxLength: 80 },
     material: { type: "string", minLength: 1, maxLength: 48 },
@@ -1007,11 +1107,8 @@ export function parseFilamentPresetMatch(raw: unknown): FilamentPresetMatch | un
 
 function presetPolymerFamily(material: string): string {
   const cleaned = material.trim().toUpperCase().replace(/\s+/g, " ");
-  if (/^PLA[- ]?(CF|GF)\b/.test(cleaned)) return "PLA-CF";
-  if (/^PET[- ]?G[- ]?(CF|GF)\b/.test(cleaned)) return "PETG-CF";
-  if (/^ABS[- ]?(CF|GF)\b/.test(cleaned)) return "ABS-GF";
-  if (/^ASA[- ]?(CF|GF)\b/.test(cleaned)) return "ASA-CF";
-  if (/^(PA|PA6|PA12|PAHT|NYLON)[- ]?(CF|GF)\b/.test(cleaned)) return "PA-CF";
+  const reinforced = /^(PLA|PET[- ]?G|ABS|ASA|PCTG|PET|PP|PE|PC|PPA|PPS|PA(?:6|11|12|46|66|610|612|HT)?|NYLON)[- +]?(CF|GF)(?:\d{1,2}%?)?\b/.exec(cleaned);
+  if (reinforced) return canonicalPolymer(reinforced[1].replace(/^PET[- ]?G$/, "PETG")) + "-" + reinforced[2];
   if (/^PLA\b/.test(cleaned) || cleaned === "PLA+") return "PLA";
   if (/^PET[- ]?G\b/.test(cleaned) || cleaned === "PETG+" || cleaned === "PET-G+") return "PETG";
   if (/^TPU\b/.test(cleaned)) return "TPU";
@@ -1030,6 +1127,9 @@ function matchTokens(text: string): string[] {
   const normalized = text
     .toUpperCase()
     .replace(/\bPET[- ]G\b/g, "PETG")
+    .replace(/\b(CF|GF)([1-9]\d?)%?\b/g, "$1 $2")
+    .replace(/\b([1-9]\d?)%?(CF|GF)\b/g, "$1 $2")
+    .replace(/\b(PA|NYLON)[ -](6|11|12|46|66|610|612|HT)\b/g,"PA$2")
     .replace(/[^A-Z0-9]+/g, " ")
     .trim()
     .replace(/\bCARBON FIB(?:ER|RE)\b/g, "CF")
@@ -1039,7 +1139,34 @@ function matchTokens(text: string): string[] {
   return normalized ? normalized.split(" ") : [];
 }
 
-const KNOWN_POLYMER_TOKEN = /^(?:PPA|PPS|PETG|PLA|ABS|ASA|TPU|PVA|BVOH|HIPS|PP|POM|PET|PA(?:6|12|HT)?|PC|NYLON)$/;
+const KNOWN_POLYMER_TOKEN = /^(?:PPA|PPS|PPSU|PETG|PCTG|EVA|PE|PEBA|HDPE|LDPE|PHA|PLA|ABS|ASA|TPU|TPEE|TPC|TPE|PVB|PVA|BVOH|HIPS|PP|POM|PET|PBT|PEEK|PEKK|PEI|PVDF|PA(?:6|11|12|46|66|610|612|HT)?|PC|NYLON)$/;
+
+const THIRD_PARTY_CARRIERS: Readonly<Record<string, readonly string[]>> = {
+  PCTG: ["PCTG", "PETG"],
+  "PCTG-ESD": ["PCTG", "PETG"],
+  "PCTG-CF": ["PCTG-CF", "PETG-CF", "PETG"],
+  "PCTG-GF": ["PCTG-GF", "PETG-CF", "PETG"],
+  TPE: ["TPE", "TPU"],
+  TPEE: ["TPE", "TPU"],
+  TPC: ["TPE", "TPU"],
+  PEBA: ["PEBA", "TPU"],
+  "PC-PBT": ["PC-PBT", "PC"],
+  "PLA-HT": ["PLA-HT", "PLA"],
+  HDPE: ["HDPE", "PE"],
+  LDPE: ["LDPE", "PE"],
+  "HDPE-CF": ["HDPE-CF", "PE-CF"],
+};
+
+function carrierFamiliesForThirdParty(material: string, name?: string): readonly string[] {
+  const all = catalog();
+  const id = identity(material, all);
+  const byName = name ? identity(name, all) : undefined;
+  if (id.role === "support" || id.role === "foam" || byName?.role === "support" || byName?.role === "foam") {
+    return [];
+  }
+  const key = (id.polymer ?? normalizeMaterial(material) ?? material.trim().toUpperCase()).toUpperCase();
+  return THIRD_PARTY_CARRIERS[key] ?? [];
+}
 
 function supportMaterialCode(text: string): "SUPPORT-PLA" | "SUPPORT-PA" | undefined {
   const upper = text.trim().toUpperCase().replace(/^BAMBU(?: LAB)?\s+/, "").replace(/^GENERIC\s+/, "");
@@ -1057,7 +1184,8 @@ function supportMaterialCode(text: string): "SUPPORT-PLA" | "SUPPORT-PA" | undef
 }
 
 function canonicalPolymer(token: string): string {
-  if (token === "NYLON" || /^PA(?:6|12|HT)$/.test(token)) return "PA";
+  if (token === "HDPE" || token === "LDPE") return "PE";
+  if (token === "NYLON" || /^PA(?:6|11|12|46|66|610|612|HT)$/.test(token)) return "PA";
   return token;
 }
 
@@ -1120,6 +1248,8 @@ export function matchFilamentPreset(
     if ((tags.includes("CLEAR") || tags.includes("TRANSPARENT")) && !tags.includes("TRANSLUCENT")) {
       tags.push("TRANSLUCENT");
     }
+    if ((tags.includes("HDPE") && tokens.includes("LDPE")) ||
+        (tags.includes("LDPE") && tokens.includes("HDPE"))) continue;
     const presetSupportCode = supportMaterialCode(presetText);
     const presetIsSupport = presetSupportCode !== undefined || tags.includes("SUPPORT");
     if (isSupport !== presetIsSupport) continue;

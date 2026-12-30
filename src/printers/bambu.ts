@@ -34,7 +34,7 @@ import { bridgeAmsMapping2Entry, bridgeAmsMappingValue, externalTrayForNozzle, d
 import { describeHmsKey, finiteNumber, hmsCode, hiddenHmsKeys, hiddenHmsNotices, reportedHmsKey, unchippedNozzles, validatePrinterState, manualHeatingRequirements, type PrinterStateRequirements } from "../safety/printer-state.js";
 import { withPrinterOperation, withPrintSnapshot, uniquePrintName, normalizedRemotePath, cancelPendingPrinterOperations } from "../safety/artifact.js";
 import { RTSP_CAMERA_MODELS, TCP_CAMERA_MODELS } from "./camera-models.js";
-import { directPrintOptionReport, resolveStudioPrintOptions, usedNozzleCount, type CallerPrintOptions } from "../studio-print-options.js";
+import { directPrintOptionReport, resolveStudioPrintOptions, type CallerPrintOptions } from "../studio-print-options.js";
 import { Client as FTPClient, type FileInfo } from "basic-ftp";
 import { acceptUnspecifiedPasvHost } from "./ftp-passive.js";
 import { pinProxiedFtps } from "./ftp-proxy.js";
@@ -1452,7 +1452,7 @@ export class BambuImplementation {
       autoBedLeveling: options.autoBedLeveling, autoFlowCali: options.autoFlowCali,
       autoOffsetCali: options.autoOffsetCali, extruderCaliManualMode: options.extruderCaliManualMode,
     };
-    const studio = resolveStudioPrintOptions(model, caller, { usedNozzles: usedNozzleCount(inspection) });
+    const studio = resolveStudioPrintOptions(model, caller, { plate: inspection });
     const projectMetadata = await this.resolveProjectFileMetadata(
       options.filePath,
       options.plateIndex,
@@ -1652,7 +1652,7 @@ export class BambuImplementation {
       }});
       assertActive();
       this.recordCheckedJob(host, serial, remoteFileName, requirements, resumeFile, false);
-      return {...result, projectName: checkedName, subtaskName: checkedName, plateIndex, useAMS, amsMapping,
+      return {...result, ...(inspection.insert_plan ? { insert_plan: inspection.insert_plan } : {}), projectName: checkedName, subtaskName: checkedName, plateIndex, useAMS, amsMapping,
         platePath: inspection.plateInternalPath, md5, ...(manualFeedSlots.length ? {manualFeedSlots, message: `${result.message ?? ""}${handFeedNotes(manualFeedSlots)}`.trim()} : {})};
     }
     try {
@@ -1681,6 +1681,7 @@ export class BambuImplementation {
       const dispatch = await watcher.settled();
       return {
         status: "success", dispatch, remoteProjectPath,
+        ...(inspection.insert_plan ? { insert_plan: inspection.insert_plan } : {}),
         calibration: directPrintOptionReport(caller, studio, {}),
         message: dispatch === "started"
           ? `The printer accepted and started the checked gcode.3mf print: ${options.projectName}`
@@ -1777,6 +1778,7 @@ export class BambuImplementation {
       ...(manualFeedSlots.length ? { manualFeedSlots } : {}),
       remoteProjectPath,
       plateFile: projectMetadata.plateFileName,
+      ...(inspection.insert_plan ? { insert_plan: inspection.insert_plan } : {}),
       platePath: projectMetadata.plateInternalPath,
       md5,
       amsMapping,
@@ -2700,6 +2702,7 @@ export class BambuImplementation {
     const dispatch = await watcher.settled();
     return {
       status: "success", uploaded: true, printRequested: true, dispatch, remotePath,
+      ...(inspection.insert_plan ? { insert_plan: inspection.insert_plan } : {}),
       // counterpart_print_progress reports this as job.name (the printer reports no subtask_name for raw G-code).
       jobName: path.posix.basename(remotePath),
       message: dispatch === "started"

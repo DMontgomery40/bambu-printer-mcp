@@ -1,3 +1,5 @@
+import type { RegionalSetting } from "./section-settings.js";
+import { type SectionSettings } from "./section-settings.js";
 /**
  * Exact-artifact post-slice manufacturing verifier.
  *
@@ -27,7 +29,7 @@ export interface FilamentProvenanceHint {
 }
 export interface ManufacturingFinding {
     id: string;
-    code: "floating_extrusion" | "unsupported_external_bridge" | "fast_solid_over_fragile_bridge" | "unverified_custom_filament_envelope" | "dormant_bridge_speed_override" | "petg_crossing_infill" | "verification_incomplete";
+    code: "floating_extrusion" | "unsupported_external_bridge" | "free_air_hairpin" | "fast_solid_over_fragile_bridge" | "unverified_custom_filament_envelope" | "dormant_bridge_speed_override" | "petg_crossing_infill" | "verification_incomplete";
     severity: ManufacturingSeverity;
     layer_range?: [number, number];
     z_range?: [number, number];
@@ -55,7 +57,17 @@ export interface ManufacturingReport {
         skip_object_ready: boolean;
     };
     resolved_process: {
+        /** Shared by all depositing tools, omitted when their values differ. */
         material?: string;
+        /** Logical T numbers on this plate, not slots in the printer inventory. */
+        depositing_tools?: Array<{
+            tool: number;
+            material?: string;
+            nozzle_temp_c?: number;
+            bed_temp_c?: number;
+            filament_bridge_speed_mms?: number;
+            override_process_overhang_speed?: boolean;
+        }>;
         nozzle_diameter_mm?: number;
         layer_height_mm?: number;
         nozzle_temp_c?: number;
@@ -63,6 +75,9 @@ export interface ManufacturingReport {
         support_enabled: boolean;
         support_used: boolean;
         sparse_infill_pattern?: string;
+        /** Nominal settings for cad_materials.beam.printed, not part measurements. */
+        construction?: SectionSettings;
+        construction_note?: string;
         bridge_speed_mms?: number;
         filament_bridge_speed_mms?: number;
         override_process_overhang_speed?: boolean;
@@ -76,6 +91,7 @@ export interface AnalyzeGcodeOptions {
     plateIndex?: number;
     artifactSha256?: string;
     projectSettings?: Record<string, unknown>;
+    regionalSectionSettings?: RegionalSetting[];
     sliceInfoXml?: string;
     filamentProvenance?: (FilamentProvenanceHint | null | undefined)[];
 }

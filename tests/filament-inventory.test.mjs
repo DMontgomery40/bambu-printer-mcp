@@ -479,12 +479,14 @@ test("design inventory preserves all nine dock identities, sizes and products in
   assert.equal(inventory.loaded.at(-1).slot,36);
   assert.equal(inventory.loaded.at(-1).colour,"#3F231C");
   assert.equal(inventory.loaded.at(-1).name,"PLA Wood");
-  assert.doesNotMatch(JSON.stringify(inventory),/private-nozzle|32XTEST|profile_path|tokens?|localhost|GFA16|127\.0\.0\.1/i);
+  assert.equal(inventory.loaded.at(-1).filamentId,"GFA16");
+  assert.deepEqual(inventory.loaded.map(s=>s.slot),[28,29,30,31,32,33,34,35,36]);
+  assert.doesNotMatch(JSON.stringify(inventory),/private-nozzle|32XTEST|profile_path|tokens?|localhost|127\.0\.0\.1/i);
   const {externalSpools, TPU75A} = await import('./support/h3c.mjs');
   for (const [vir_slot, external] of [
     [externalSpools(), []],
     // Dock 1's hotend can't print from its external spool, so only dock 8's is a feed.
-    [externalSpools({248:TPU75A, 255:TPU75A}), [{slot:248, feed:"external", label:"8-Ext", material:"TPU", colour:"#84C4E3"}]],
+    [externalSpools({248:TPU75A, 255:TPU75A}), [{slot:248, feed:"external", label:"8-Ext", filamentId:"GFU06", material:"TPU", colour:"#84C4E3"}]],
   ]) {
     const seen = (await inventoryFixture(t, {binary:"bin/studio", profiles:"profiles", missing:true, bambuModel:"h3c",
       status:{...status, raw:{...raw, vir_slot}}, tool:"counterpart_design_context", args:{}})).inventory;
@@ -511,7 +513,7 @@ test("design inventory preserves all nine dock identities, sizes and products in
     status:{...status, raw:ext175Raw}, tool:"counterpart_design_context", args:{}})).inventory;
   assert.equal(ext175.tools.find(p => p.dock === 7)?.slot, 249);
   assert.equal(ext175.tools.find(p => p.dock === 7)?.flow, "standard");
-  assert.deepEqual(ext175.loaded.filter(s => s.feed === "external"), [{slot:249, feed:"external", label:"7-Ext", material:"TPU", colour:"#56B7E6"}]);
+  assert.deepEqual(ext175.loaded.filter(s => s.feed === "external"), [{slot:249, feed:"external", label:"7-Ext", filamentId:"GFU03", material:"TPU", colour:"#56B7E6"}]);
   assert.equal(ext175.externalHolders, 2, "dock 7 1.75 mm external spool plus dock 8 TPU285 external holder");
   // info is reversed: entries 0–5 are docks 9–4. Only bits 1–2 (abnormal, unknown) make a tool unknown.
   for (const [n, stat] of [161, 1, 162, 163, 164, 165].entries()) raw.device.nozzle.info[n].stat = stat;
@@ -579,6 +581,7 @@ test("H3C proposes a separate profile and nozzle for each dock only when the cli
     assert.ok(tray.profile.endsWith(diameter+" nozzle.json"));
   }
   assert.equal(proposal.sliceDiameter,undefined);
+  assert.equal(proposal.processDiameter,0.2);
   const single = async () => (await inventoryFixture(t,{
     binary:"bin/studio",profiles:"profiles",override:true,bambuModel:"h3c",status,rackRules:true,extraFiles,
     tool:"counterpart_propose_filaments",args:{filaments:[],single:{},per_filament_nozzles:true},

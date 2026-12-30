@@ -616,7 +616,7 @@ for (const [name, file, dock, args, wire] of [
   // Studio's own mapping leaves out a spool that a person must load, so that one is named here.
   const byHand = { auto_match_ams: undefined, ams_slots: file === soft ? [dock ? 28 : 32, 255 - dock] : [255 - dock] };
   await Promise.all([false, true].map(async loaded => {
-    const run = await server(t, softRack(dock, { loaded }), { file });
+    const run = await server(t, softRack(dock, { loaded }), { file, env: {BAMBU_STUDIO_CONFIG: ""} });
     const result = await run.print(loaded || "auto_match_ams" in args ? args : byHand);
     assert.notEqual(result.isError, true, result.content?.[0]?.text);
     const [upload, publish, ...rest] = await run.events();
@@ -626,6 +626,8 @@ for (const [name, file, dock, args, wire] of [
     assert.deepEqual({ ams_mapping, ams_mapping2, use_ams }, wire);
     // Studio warns that an unloaded external spool may pause the print, and sends it.
     const reply = JSON.parse(result.content[0].text);
+    assert.equal(reply.calibration.resolved.auto_flow_cali, file === softOnly ? 0 : 2);
+    assert.equal(publish.print.flow_cali, 0);
     assert.deepEqual(reply.manualFeedSlots, loaded ? undefined : [255 - dock]);
     assert.equal(new RegExp(`${dock + 1}-Ext isn't in its hotend yet`).test(reply.message), !loaded);
   }));

@@ -133,7 +133,15 @@ export declare function externalStorageState(raw: unknown): ExternalStorageState
 /** Studio DeviceManager.cpp at 926a7192574b: fun2 bit 0 advertises eMMC printing.
  * Use only a fresh raw report at the caller. Reject malformed flags rather than
  * stripping arbitrary characters as Studio's general-purpose parser does. */
+/** Whether the printer explicitly reports internal-storage (eMMC) printing in raw.fun2 bit 0, or undefined when unreported. */
+export declare function reportedInternalPrintingSupported(raw: unknown): boolean | undefined;
 export declare function internalPrintingSupported(raw: unknown): boolean;
+/**
+ * Guard LAN bridge prints when the printer explicitly reports no writable storage target.
+ * Unknown/unreported states, writable external storage, printer-owned internal media
+ * (unreported fun2), and cloud prints are never refused here.
+ */
+export declare function assertLanBridgeStorage(raw: unknown, tryEmmcPrint: boolean, explicitTryEmmc: boolean): void;
 /**
  * Whether `raw.fun` has bit 29 (`0x20000000`) set, indicating Bambu
  * Authorization Control requires signed MQTT commands (Bambu Cloud / Handy

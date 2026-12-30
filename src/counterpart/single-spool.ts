@@ -1,3 +1,6 @@
+import { matchesDesign } from "./stock-match.js";
+import { catalog } from "../cad/grade-book.js";
+import { strandDiameter } from "../cad/stock-identity.js";
 import { amsTraySlot, reportedAt, trayIdNumber } from "./tray-presence.js";
 /** One unsliced model with one material. The full identity of a choice travels back in
  * chosen[0]. A slot by itself is useful for a new request, never proof of a prior spool. */
@@ -89,15 +92,25 @@ export function readSingleSpoolRequest(input: {
 const material = (value?: string) => value?.trim().toUpperCase();
 const normColour = (value: string) => normalizeFilamentColour(value) ?? value.trim().toUpperCase();
 
+/** Whether an incomplete spool's known hardware gauge/flow can actually host the requested material. */
+export function incompleteCanHost(spool: IncompleteSpool, required?: string): boolean {
+  if (!required) return true;
+  const all = catalog();
+  const dockMm = strandDiameter({ toolFlow: spool.toolFlow, strandMm: spool.strandMm }, all);
+  const wantedMm = strandDiameter({ material: required, name: required }, all) ?? 1.75;
+  if (dockMm !== undefined && (dockMm > 2.5) !== (wantedMm > 2.5)) return false;
+  return true;
+}
+
 export function proposeSingleSpool(input: SingleInput, contract: FilamentProposal["contract"]): FilamentProposal {
   const {preferredMaterial, material: required, slot, feed} = readSingleSpoolRequest(input);
   const {trays, unavailable} = splitSpools(input.fixedFeeds ? [] : input.trays, t => t.sliceable && !!t.profile, input.fixedFeeds ? [] : input.incomplete);
   const chosen = input.chosen?.[0];
-  const eligible = (tray: ProposalTray) => (!feed || feed === tray.feed) && (!required || materialKey(tray.material) === materialKey(required));
+  const eligible = (tray: ProposalTray) => (!feed || feed === tray.feed) && (!required || matchesDesign(required,tray));
   const available = trays.filter(eligible);
   // Nothing but a person loads a spool with a manualFeedNote, so only a person picks one, as in Bambu Studio's send dialog.
   const ready = available.filter(t => !t.manualFeedNote);
-  const preferred = preferredMaterial ? ready.filter(t => materialKey(t.material) === materialKey(preferredMaterial)) : [];
+  const preferred = preferredMaterial ? ready.filter(t => matchesDesign(preferredMaterial,t)) : [];
   const pool = preferred.length ? preferred : ready;
   const current = pool.find(t => t.slot === input.currentSlot);
   const proposed = current ?? pool[0];
@@ -142,9 +155,9 @@ export function proposeSingleSpool(input: SingleInput, contract: FilamentProposa
   if (!selected && available.length)
     return stop("manual-feed", `${available.map(t => t.manualFeedNote).join(" ")} Load it first, or choose it to print anyway.`);
   if (!selected && !input.trays.some(eligible)) {
-    const sameFeed = input.incomplete?.filter(t => !feed || feed === t.feed);
-    const partial = sameFeed?.find(t => !required || materialKey(t.material) === materialKey(required))
-      ?? sameFeed?.find(t => !t.material);
+    const sameFeed = input.incomplete?.filter(t => (!feed || feed === t.feed) && incompleteCanHost(t, required));
+    const partial = sameFeed?.find(t => !required || matchesDesign(required,t))
+      ?? sameFeed?.find(t => !t.material && (feed === t.feed || !t.nozzleIssue || !input.trays.length));
     const row = partial && unavailable.find(t => t.slot === partial.slot);
     if (row) return stop("spool-unidentified", `${row.label} · ${row.reason}`);
     if (required)

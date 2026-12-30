@@ -66,12 +66,18 @@ export function encodePng(width, height, rgb) {
     return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw, { level: 3 })), chunk("IEND", new Uint8Array())]);
 }
 /** Extruding moves of one plate's G-code, start-up purge and filament-change flushing excluded. */
-export function extrusionSegments(gcode) {
+/** A streaming observer can check the native path without retaining a second
+ * drawing of the print. It sees model, infill and support lines, including arcs. */
+export function extrusionSegments(gcode, observe) {
     const marked = [], unmarked = [];
-    let x = 0, y = 0, z = 0, e = 0, absoluteXY = true, relativeE = false, tool = 0, feature = "", layers = 0, width = 0.42;
+    const nozzleMatch = /^;\s*nozzle_diameter\s*=\s*([\d.]+)/m.exec(gcode);
+    const initialNozzle = nozzleMatch ? Number(nozzleMatch[1]) : NaN;
+    let width = Number.isFinite(initialNozzle) && initialNozzle > 0.05 && initialNozzle < 5 ? initialNozzle * 1.05 : 0.42;
+    let x = 0, y = 0, z = 0, e = 0, absoluteXY = true, relativeE = false, tool = 0, feature = "", layers = 0;
     let sawFeature = false, changingFilament = false;
     const lines = gcode.split(/\r\n|\n|\r/);
-    for (const raw of lines) {
+    for (let index = 0; index < lines.length; index++) {
+        const raw = lines[index];
         const comment = raw.indexOf(";");
         if (comment >= 0) {
             const note = raw.slice(comment + 1).trim();
@@ -133,6 +139,11 @@ export function extrusionSegments(gcode) {
             continue;
         }
         if (word === "G92") {
+            if (observe) {
+                x = words.get("X") ?? x;
+                y = words.get("Y") ?? y;
+                z = words.get("Z") ?? z;
+            }
             const reset = words.get("E");
             if (reset !== undefined)
                 e = reset;
@@ -155,6 +166,7 @@ export function extrusionSegments(gcode) {
         const arc = word === "G2" || word === "G3";
         const centre = arc ? arcCentre(x, y, tx, ty, word === "G2", value("I"), value("J"), value("R")) : undefined;
         const segments = feature ? marked : unmarked;
+        const emit = (s) => observe ? observe(s, index, feature) : segments.push(s);
         if (extruding && !changingFilament && feature !== "custom" && (tx !== x || ty !== y || centre)) {
             if (centre) {
                 // Arc about its centre, swept clockwise (G2) or counter-clockwise (G3); the same end point is a full circle.
@@ -170,17 +182,19 @@ export function extrusionSegments(gcode) {
                         a1 += 2 * Math.PI;
                 }
                 const steps = Math.max(2, Math.ceil(Math.abs(a1 - a0) * r / 0.2));
+                if (observe && (!Number.isSafeInteger(steps) || steps > 200000))
+                    throw new Error("The sliced arc is too large to verify insert placement.");
                 let px = x, py = y;
                 for (let i = 1; i <= steps; i++) {
                     const a = a0 + (a1 - a0) * i / steps;
                     const qx = i === steps ? tx : cx + r * Math.cos(a), qy = i === steps ? ty : cy + r * Math.sin(a);
-                    segments.push({ x0: px, y0: py, x1: qx, y1: qy, z, tool, width });
+                    emit({ x0: px, y0: py, x1: qx, y1: qy, z, tool, width });
                     px = qx;
                     py = qy;
                 }
             }
             else
-                segments.push({ x0: x, y0: y, x1: tx, y1: ty, z, tool, width });
+                emit({ x0: x, y0: y, x1: tx, y1: ty, z, tool, width });
         }
         x = tx;
         y = ty;

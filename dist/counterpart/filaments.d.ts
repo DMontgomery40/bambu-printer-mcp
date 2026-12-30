@@ -13,6 +13,8 @@ import { type SlicedPlate } from "./sliced-plate.js";
 import { type IncompleteSpool, type UnavailableSpool } from "./unavailable-spools.js";
 /** One loaded spool as a client shows it. `feed` groups the spools that can feed one print together. */
 export type ProposalTray = {
+    profileSource?: "rfid";
+    nameSource?: "manual" | "rfid";
     slot: number;
     label: string;
     name: string;
@@ -36,6 +38,21 @@ export type ProposalFilament = {
     name?: string;
     colour?: string;
     material?: string;
+};
+/** Display-only library spool labels shaped like cad_materials.compatibility.sparesOnHand (no IDs, slots, or lab data). */
+declare const labelLengths: {
+    readonly material: 128;
+    readonly name: 128;
+    readonly vendor: 128;
+    readonly basePreset: 200;
+    readonly filamentId: 128;
+    readonly source: 64;
+    readonly colour: 64;
+    readonly finish: 64;
+    readonly opacity: 32;
+};
+export type LibraryLabel = Partial<Record<keyof typeof labelLengths, string>> & {
+    strandMm?: number;
 };
 /** A filament slot no part names (a painted region): it follows the chosen spools' feed. `prints` false: not on this plate. */
 export type PaintedFilament = {
@@ -69,6 +86,8 @@ export type ProposalProblem = {
 export type FilamentProposal = {
     /** Primary machine preset when all selected tools share one diameter. */
     sliceDiameter?: number;
+    /** Effective nozzle used to resolve layer-dependent settings in a mixed-tool slice. */
+    processDiameter?: number;
     single?: SingleDecision;
     contract: typeof COUNTERPART_CONTRACT;
     /** One print can use spools with different `feed`s. Absent when all of them must share one. */
@@ -113,6 +132,12 @@ export declare function matchColours(model: Array<{
     externalByIndex?: Map<number, number>;
     mixedFeeds?: boolean;
 }): (Match | undefined)[];
+/**
+ * Apply unambiguous display-only library labels to unsliced live trays using feedClasses().
+ * Never trusts client slot assignments, never overwrites known RFID/manual names, never sets
+ * nameSource/profileSource, and never alters material, filamentId, colour, feed, or slicer/nozzle limits.
+ */
+export declare function applyLibraryDisplayAliases(trays: ProposalTray[], incomplete: IncompleteSpool[] | undefined, rawLabels: unknown): ProposalTray[];
 export declare function proposeFilaments(input: SingleSpoolContext & {
     trays: ProposalTray[];
     filaments: ProposalFilament[];
@@ -124,6 +149,8 @@ export declare function proposeFilaments(input: SingleSpoolContext & {
     incomplete?: IncompleteSpool[];
     /** What the sliced file itself says, when the request names it. */
     slicedPlate?: SlicedPlate;
+    /** Optional display-only library labels matched via feedClasses() for unsliced proposals. */
+    libraryLabels?: LibraryLabel[];
 }): FilamentProposal;
 export declare const PROPOSE_FILAMENTS_INPUT_PROPERTIES: {
     readonly per_filament_nozzles: {
@@ -267,6 +294,22 @@ export declare const PROPOSE_FILAMENTS_INPUT_PROPERTIES: {
         readonly type: "boolean";
         readonly description: "The file is already sliced: its materials are fixed, so only spools of the same material qualify.";
     };
+    readonly library_labels: {
+        readonly type: "array";
+        readonly maxItems: 256;
+        readonly description: "Optional Filament Library labels for unsliced projects. Only unique live matches supply display names. They grant no calibration or dispatch identity.";
+        readonly items: {
+            readonly type: "object";
+            readonly properties: {
+                readonly strandMm: {
+                    readonly type: "number";
+                    readonly minimum: 1.5;
+                    readonly maximum: 3;
+                };
+            };
+            readonly additionalProperties: false;
+        };
+    };
 };
 export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
     type: "object";
@@ -334,6 +377,10 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
         sliceDiameter: {
             type: string;
         };
+        processDiameter: {
+            type: string;
+            description: string;
+        };
         mixedFeeds: {
             type: string;
             const: boolean;
@@ -379,6 +426,14 @@ export declare const PROPOSE_FILAMENTS_OUTPUT_SCHEMA: {
                     };
                     material: {
                         type: string;
+                    };
+                    profileSource: {
+                        type: string;
+                        enum: string[];
+                    };
+                    nameSource: {
+                        type: string;
+                        enum: string[];
                     };
                     filamentId: {
                         type: string;

@@ -73,7 +73,7 @@ test("the FDM design guidance is served as MCP prompts, a resource and the serve
   assert.ok(client.getServerCapabilities()?.prompts, "the server declares prompts");
 
   const { prompts } = await client.listPrompts();
-  assert.deepEqual(prompts.map(prompt => prompt.name), ["cad_design", "fdm_design", "fdm_fit", "fdm_flexures", "fdm_multicolor", "fdm_assembly", "fdm_after_slice", "fdm_slicing"]);
+  assert.deepEqual(prompts.map(prompt => prompt.name), ["cad_design", "fdm_design", "fdm_fit", "fdm_flexures", "fdm_multicolor", "fdm_assembly", "fdm_after_slice", "fdm_slicing", "fdm_pass"]);
   const p1sCtx = { printerType: "bambu", bambuModel: "p1s", slicerType: "bambustudio" };
   for (const [name, text] of [
     ["fdm_design", designPromptText("fdm_design", p1sCtx)],
@@ -175,10 +175,10 @@ test("the flexures guidance chooses strain by duty, keeps bending in-plane, and 
   assert.match(FDM_FLEXURES, /Keep the bending in the layer plane\./);
   assert.match(FDM_FLEXURES, /Choose strain by duty first, then material/);
   assert.match(FDM_FLEXURES, /held bent for months at room temperature/);
-  assert.match(FDM_FLEXURES, /survived 3\.3% once and ten times/);
+  assert.match(FDM_FLEXURES, /matched recovery and cycle evidence/);
   assert.match(FDM_FLEXURES, /are not printed fracture limits/);
   assert.match(FDM_FLEXURES, /When the context supplies this printer's own observed values/);
-  assert.match(FDM_FLEXURES, /sun-parked dashboard has been documented around 70 C/);
+  assert.match(FDM_FLEXURES, /heat deflection temperature alone give no allowable service load/);
   assert.match(FDM_FLEXURES, /A force without its opening, or a strain without its duty, is not yet a claim/);
 });
 
@@ -366,14 +366,13 @@ test("unknown/unconfigured guidance stays neutral and universal physics/sparesOn
     assert.match(text, /printer\.loaded/);
     assert.match(text, /spare spool to load/i);
   }
-  // Universal published Bambu Lab TDS elastomer properties and multi-shore vs TPU-to-rigid bonding.
-  assert.match(FDM_FLEXURES, /Bambu TPU 85A.*1\.18 g\/cm³.*12\.0 MPa.*>700%/);
-  assert.match(FDM_FLEXURES, /Bambu TPU 90A.*1\.24 g\/cm³.*12\.5 MPa.*>650%/);
-  assert.match(FDM_FLEXURES, /Bambu TPU 95A HF.*1\.22 g\/cm³.*9\.8 MPa.*27\.3 MPa.*123\.2 kJ\/m²/);
-  assert.match(FDM_FLEXURES, /Bambu TPU for AMS.*Shore 68D.*1\.26 g\/cm³.*22\.4 MPa.*124\.3 kJ\/m²/);
-  assert.match(FDM_FLEXURES, /thermally fuse directly across printed interfaces/i);
-  assert.match(FDM_FLEXURES, /TPU to PLA\/PETG\/ABS\/ASA.*mechanical interlocks/i);
-  assert.match(FDM_FLEXURES, /70 °C \/ 8 h/);
+  // Stock, contact, duty and interface evidence must be independently identified.
+  assert.match(FDM_FLEXURES, /positive clearance alone supplies no normal load/i);
+  assert.match(FDM_FLEXURES, /check relaxation at its actual opening/i);
+  assert.match(FDM_FLEXURES, /Shore hardness cannot establish a force curve/);
+  assert.match(FDM_FLEXURES, /verify ordered deposition and peeling separately/);
+  assert.match(FDM_FLEXURES, /mechanical interlocks/);
+  assert.doesNotMatch(FDM_FLEXURES, /thermally fuse directly|walls stretch snugly|orders of magnitude stiffer/);
   // Direct pure-function return includes printer_profile metadata.
   const h3cDirect = designGuidance({ name: "fdm_multicolor", bambu_model: "h3c" });
   assert.equal(h3cDirect.printer_profile.family, "h3c");
@@ -691,25 +690,28 @@ test("cache isolation, conflicting env precedence, serial-only identity, concurr
   assert.equal(r1.structuredContent.printer_profile.bambuModel, "h2d");
   assert.equal(r2.structuredContent.printer_profile.bambuModel, "h2d");
 
+  const ac = new AbortController();
   let cancelPhase = 0;
   const cancelClient = await server(t, { ...CLEAN_PRINTER_ENV }, {
     elicitation: async () => {
       cancelPhase += 1;
       if (cancelPhase === 1) {
+        // Cancel the active question, not a request still waiting for
+        // the transport to deliver it. Its late answer must not stick.
+        setImmediate(() => ac.abort());
         await new Promise(resolve => setTimeout(resolve, 250));
         return { action: "accept", content: { printer: "h3c" } };
       }
       return { action: "accept", content: { printer: "p1s" } };
     },
   });
-  const ac = new AbortController();
-  setTimeout(() => ac.abort(), 50);
   await assert.rejects(
     cancelClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor" } }, undefined, { signal: ac.signal }),
   );
   // Wait past first slow handler so any unguarded write would have landed.
   await new Promise(resolve => setTimeout(resolve, 300));
   const afterCancel = await cancelClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor" } });
+  assert.equal(cancelPhase, 2, "the next call must ask again after cancellation");
   assert.equal(afterCancel.structuredContent.printer_profile.bambuModel, "p1s", "cancelled elicitation must not poison cache");
 });
 
@@ -740,16 +742,16 @@ test("polish regressions: Prusa normalization, title suffix preservation, H3C/du
   assert.match(h2dSlice, /nozzle-assignment note/i);
 
   // Item 4: when caller A cancels a shared in-flight elicitation while caller B is still waiting, caller B still succeeds and caches.
+  const acA = new AbortController();
   let sharedElicits = 0;
   const sharedClient = await server(t, { ...CLEAN_PRINTER_ENV }, {
     elicitation: async () => {
       sharedElicits += 1;
+      if (sharedElicits === 1) setTimeout(() => acA.abort(), 40);
       await new Promise(resolve => setTimeout(resolve, 180));
       return { action: "accept", content: { printer: "h2d" } };
     },
   });
-  const acA = new AbortController();
-  setTimeout(() => acA.abort(), 40);
   const pA = sharedClient.callTool({ name: "design_guidance", arguments: { name: "fdm_multicolor" } }, undefined, { signal: acA.signal });
   const pB = sharedClient.callTool({ name: "design_guidance", arguments: { name: "fdm_flexures" } });
   const [resA, resB] = await Promise.allSettled([pA, pB]);

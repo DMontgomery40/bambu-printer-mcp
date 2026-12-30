@@ -51,7 +51,10 @@ export declare const FILAMENT_NOZZLE_SCHEMA: {
     };
 };
 export declare function supportedNozzle(diameter: unknown, flow: unknown): FilamentNozzle | undefined;
-export declare function readFilamentNozzles(value: unknown): FilamentNozzle[];
+/** Studio's FilamentGroup.cpp:19 (`ENUM_MAX_FILAMENT_NUM = 64`) caps project filaments at 64,
+ * while H3C carries at most 9 physical hotends. */
+export declare const H3C_MAX_PROJECT_FILAMENTS = 64;
+export declare function readFilamentNozzles(value: unknown, maxFilaments?: number): FilamentNozzle[];
 export declare function studioFlow(nozzle: FilamentNozzle): StudioFlow;
 export declare function studioVolume(nozzle: FilamentNozzle): number;
 /** Read the profile's filament stock diameter, not the diameter of the nozzle. */

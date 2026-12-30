@@ -1,0 +1,161 @@
+/** A recorded test belongs to a specific spool, build, width, fixture,
+ * force, dwell and span. Direct readings win at a measured point. Report
+ * fitted flexure and shear separately, without silently extrapolating. */
+import type { Exposure, Treatment } from "./estimate.js";
+import type { ErrorSpec, Metric } from "./measurement-range.js";
+import { type PrintedLoad, type MeasuredSection } from "./printed-section.js";
+type RecordData = {
+    recordId?: string;
+    test: string;
+    setup?: Record<string, string>;
+    conditions: string;
+    source?: string;
+    regime?: string;
+    reusable?: boolean;
+    metrics?: Metric[];
+    referenceInput?: number;
+    errorSpec?: ErrorSpec;
+};
+export type SectionSelection = {
+    location: "loaded" | "spare";
+    index: number;
+    conditions: string;
+    setup: Record<string, string>;
+    regime: string;
+    record_id?: string;
+};
+export declare function sectionReading(o: RecordData): {
+    spans: {
+        span: number;
+        m: Metric;
+    }[];
+    force: number;
+    measured_section: MeasuredSection | undefined;
+    treatment?: Treatment | undefined;
+    exposure?: Exposure | undefined;
+    axis: "xy";
+    width_mm: number;
+    thickness_mm: number;
+} | undefined;
+export declare function recordedBeam(q: PrintedLoad, readings: RecordData[]): {
+    limits: string;
+    comparison?: {
+        limit_mm: number;
+        relation: string;
+    } | undefined;
+    apparent_stiffness_n_mm?: number[] | undefined;
+    range_mm: number[];
+    mean_mm: number;
+    status: "observed";
+    force_n: number;
+    travel_mm: number[];
+    measured_section?: MeasuredSection | undefined;
+    record_id?: string | undefined;
+    source?: string | undefined;
+    assumption?: string | undefined;
+    grade: string;
+    axis: import("./materials.js").Axis;
+    width_mm: number;
+    thickness_mm: number;
+    span_mm: number;
+    fixture: "cantilever" | "three_point" | undefined;
+    regime: string | undefined;
+    setup: Record<string, string> | undefined;
+    conditions: string;
+    record_ids: (string | undefined)[];
+    runs: number;
+} | {
+    limits: string;
+    comparison?: {
+        limit_mm: number;
+        relation: string;
+    } | undefined;
+    apparent_stiffness_n_mm?: number[] | undefined;
+    range_mm: number[];
+    run_means_mm: number[];
+    status: "observed";
+    force_n: number;
+    travel_mm: number[];
+    measured_section?: MeasuredSection | undefined;
+    record_id?: string | undefined;
+    source?: string | undefined;
+    assumption?: string | undefined;
+    grade: string;
+    axis: import("./materials.js").Axis;
+    width_mm: number;
+    thickness_mm: number;
+    span_mm: number;
+    fixture: "cantilever" | "three_point" | undefined;
+    regime: string | undefined;
+    setup: Record<string, string> | undefined;
+    conditions: string;
+    record_ids: (string | undefined)[];
+    runs: number;
+} | {
+    status: "unknown";
+    next: string;
+    measured_section?: MeasuredSection | undefined;
+    record_id?: string | undefined;
+    source?: string | undefined;
+    assumption?: string | undefined;
+    grade: string;
+    axis: import("./materials.js").Axis;
+    width_mm: number;
+    thickness_mm: number;
+    span_mm: number;
+    fixture: "cantilever" | "three_point" | undefined;
+    regime: string | undefined;
+    setup: Record<string, string> | undefined;
+    conditions: string;
+    record_ids: (string | undefined)[];
+    runs: number;
+} | {
+    limits: string;
+    travel_mm: (number | undefined)[];
+    force_at_travel_n: number[];
+    status: "estimate";
+    method: string;
+    tested_force_n: number;
+    measured_section?: MeasuredSection | undefined;
+    record_id?: string | undefined;
+    source?: string | undefined;
+    assumption?: string | undefined;
+    grade: string;
+    axis: import("./materials.js").Axis;
+    width_mm: number;
+    thickness_mm: number;
+    span_mm: number;
+    fixture: "cantilever" | "three_point" | undefined;
+    regime: string | undefined;
+    setup: Record<string, string> | undefined;
+    conditions: string;
+    record_ids: (string | undefined)[];
+    runs: number;
+} | {
+    limits: string;
+    comparison?: {
+        limit_mm: number;
+        relation: string;
+    } | undefined;
+    force_n: number;
+    travel_mm: number[];
+    status: "estimate";
+    method: string;
+    tested_force_n: number;
+    measured_section?: MeasuredSection | undefined;
+    record_id?: string | undefined;
+    source?: string | undefined;
+    assumption?: string | undefined;
+    grade: string;
+    axis: import("./materials.js").Axis;
+    width_mm: number;
+    thickness_mm: number;
+    span_mm: number;
+    fixture: "cantilever" | "three_point" | undefined;
+    regime: string | undefined;
+    setup: Record<string, string> | undefined;
+    conditions: string;
+    record_ids: (string | undefined)[];
+    runs: number;
+} | undefined;
+export {};

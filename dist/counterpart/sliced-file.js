@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import { nativeFeedback } from "../slicer/slice-notices.js";
+import { plateProcess } from "../slicer/plate-process.js";
 import { inspectSafe3mfEntries, readBoundedPrintFile } from "../safety/archive.js";
 import { plainSlicerError, UNKNOWN_SLICER_ERROR } from "../slicer/slicer-messages.js";
 const number = (value) => {
@@ -51,7 +53,9 @@ async function readFacts(filePath, plateIndex) {
             }
             return buffer.toString("latin1");
         };
-        return { plate_count: 1, settings: headerSettings(`${await read(0)}\n${await read(Math.max(0, stat.size - size))}`) };
+        const head = await read(0), tail = stat.size > size ? await read(Math.max(0, stat.size - size)) : "";
+        const block = plateProcess(head).block || plateProcess(tail).block;
+        return { plate_count: 1, settings: { ...headerSettings(head + "\n" + tail), ...headerSettings(block) } };
     }
     const archive = inspectSafe3mfEntries(await readBoundedPrintFile(filePath));
     const plates = new Set(archive.names().flatMap(name => /^Metadata\/plate_([1-9]\d*)\.gcode$/.exec(name)?.[1] ?? []));
@@ -73,9 +77,11 @@ async function readFacts(filePath, plateIndex) {
     }
     // Only the plate G-code's header, never the whole (often hundreds of MB) as a string.
     const gcode = await archive.read(`Metadata/plate_${plateIndex + 1}.gcode`);
-    // The project settings are authoritative; the plate's G-code header adds the layer count.
+    // An actual per-plate configuration takes precedence over project
+    // defaults. Free-form comments outside a block are only a fallback.
     if (gcode)
-        settings = { ...headerSettings(gcode.subarray(0, 64 * 1024).toString("latin1")), ...settings };
+        settings = { ...headerSettings(gcode.subarray(0, 64 * 1024).toString("latin1")),
+            ...settings, ...headerSettings(plateProcess(gcode).block) };
     let estimate;
     const info = await text("Metadata/slice_info.config");
     const plate = info?.match(/<plate(?:\s[^>]*)?>[\s\S]*?<\/plate>/g)
@@ -98,7 +104,10 @@ export function refusalReport(words) {
     const raw = clean(words).slice(0, 2000);
     return { failed: true, message: plainSlicerError(raw) ?? UNKNOWN_SLICER_ERROR, ...(raw ? { slicer_message: raw } : {}) };
 }
-export function slicerReport(result) {
+export function slicerReport(result, notices = []) {
+    // A successful CLI without result.json can still report a substitution.
+    if (result === undefined && notices.length)
+        result = { return_code: 0 };
     if (!result || typeof result !== "object" || Array.isArray(result))
         return undefined;
     const value = result;
@@ -112,5 +121,7 @@ export function slicerReport(result) {
     const words = [...new Set([...(failed && error ? [error] : []), ...warnings])].join("\n").slice(0, 2000);
     if (failed)
         return refusalReport(words || `return code ${String(value.return_code)}`);
-    return { failed, ...(words ? { message: words, slicer_message: words } : {}), ...(plateCount ? { plate_count: plateCount } : {}) };
+    const { review, advice } = nativeFeedback(value, warnings, notices);
+    return { failed, ...(review ? { message: review, slicer_message: words || review } : {}), ...(advice ? { advice } : {}),
+        ...(plateCount ? { plate_count: plateCount } : {}) };
 }

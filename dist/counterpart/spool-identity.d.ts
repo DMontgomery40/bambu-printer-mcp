@@ -7,11 +7,7 @@ export declare const NO_COLOUR_NAMES: ColourNames;
 export declare function loadColourNames(filamentProfileDir: string | undefined): ColourNames;
 export declare function bambuTrayLabel(amsId: number, trayId: number): string;
 export declare function spoolName(product: string, colourName: string | undefined): string;
-/**
- * Base Bambu material type for matching model/profile labels (e.g. "TPU 90A", "PLA Basic", "TPU for AMS")
- * against printer `tray_type` ("TPU", "PLA", "TPU-AMS"), while keeping hyphenated types like TPU-AMS and PLA-CF distinct.
- */
-export declare function materialKey(value: string | undefined): string | undefined;
+export { proposalMaterial as materialKey } from "../cad/grade-labels.js";
 export type SpoolObservation = {
     serial?: string;
     ams?: any;
@@ -27,6 +23,9 @@ export type SpoolIdentity = {
 type Tray = Record<string, any>;
 /** A tray being read can still carry every detail of the old spool, including its profile. */
 export declare function inventorySpool(tray: Tray | undefined, { ams, unit, local, external }: SpoolObservation): Tray | undefined;
+/** The printer can identify a tagged product even if Studio lacks a name
+ * for this swatch (or it is a multicolour spool). A guessed name or colour,
+ * a partial tag and the previous tray report during a read are insufficient. */
+export declare function taggedProfile(tray: Tray | undefined, observation: SpoolObservation): "rfid" | undefined;
 /** Report only the identity associated with this physical spool. Never resolve a manual spool by colour. */
 export declare function spoolIdentity(tray: Tray | undefined, observation: SpoolObservation, names: ColourNames): SpoolIdentity | undefined;
-export {};

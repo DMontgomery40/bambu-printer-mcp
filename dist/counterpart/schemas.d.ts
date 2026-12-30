@@ -125,6 +125,10 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
                     readonly type: "string";
                     readonly minLength: 1;
                 };
+                readonly pass: {
+                    readonly type: "string";
+                    readonly minLength: 1;
+                };
                 readonly onDemandTool: {
                     readonly type: "string";
                     readonly minLength: 1;
@@ -166,7 +170,7 @@ export declare const PRINTER_INFO_OUTPUT_SCHEMA: {
             properties: {
                 kind: {
                     type: string;
-                    enum: ("prusa" | "bambu" | "klipper" | "octoprint" | "duet" | "repetier" | "creality")[];
+                    enum: ("bambu" | "prusa" | "klipper" | "octoprint" | "duet" | "repetier" | "creality")[];
                 };
                 model: {
                     type: string;

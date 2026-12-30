@@ -33,7 +33,7 @@ export function stlTriangles(bytes) {
  * those deeper than `min_depth_mm` (about one layer: shallower bumps fall inside the layer that already has material).
  */
 export function floatingRegions(triangles, options = {}) {
-    const plate = options.plate_mm ?? 0.3, minDepth = options.min_depth_mm ?? 0.2, merge = options.merge_mm ?? 2, limit = options.limit ?? 12;
+    const plate = options.plate_mm ?? 0.15, minDepth = options.min_depth_mm ?? 0.2, merge = options.merge_mm ?? 2, limit = options.limit ?? 12;
     const nTri = Math.floor(triangles.length / 9);
     // Weld the triangle soup by position.
     const index = new Map();
@@ -84,9 +84,9 @@ export function floatingRegions(triangles, options = {}) {
     } return v; };
     const z = (v) => xyz[v * 3 + 2];
     const found = [];
-    const consider = (root, depth) => {
+    const consider = (root, depth, disconnected = false) => {
         const low = lowest[root];
-        if (z(low) - minZ > plate && depth >= minDepth && normalZ[low] < 0)
+        if (z(low) - minZ > plate && (disconnected || depth >= minDepth) && normalZ[low] < 0)
             found.push({ v: low, depth });
     };
     for (const v of order) {
@@ -105,13 +105,14 @@ export function floatingRegions(triangles, options = {}) {
         }
     }
     // Pieces that never joined a lower one: separate bodies; the one holding the lowest point sits on the plate.
+    // Never drop a disconnected floating body in mid-air just because it is thin (< minDepth).
     const tops = new Map();
     for (let v = 0; v < nV; v++) {
         const r = find(v);
         tops.set(r, Math.max(tops.get(r) ?? -Infinity, z(v)));
     }
     for (const [root, top] of tops)
-        consider(root, top - z(lowest[root]));
+        consider(root, top - z(lowest[root]), true);
     /**
      * The box of what hangs: the surface walked from the low point through every vertex below the height where it joins
      * the rest, with each edge that crosses that height cut there. The same for any facet order (Codex review, #169).

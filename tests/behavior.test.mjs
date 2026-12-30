@@ -1,3 +1,4 @@
+import { nativeFixture } from "./support/cache-executable.mjs";
 import {withSlicerTemp} from './support/slicer-temp.mjs';
 import {trackedMkdtempSync} from './support/temp.mjs';
 import assert from "node:assert/strict";
@@ -2183,7 +2184,9 @@ test("sliceSTL allows slicer executables resolved from PATH", async (t) => {
   const manipulator = new STLManipulator(tempRoot);
   const outputPath = await manipulator.sliceSTL(SAMPLE_STL, "prusaslicer", commandName);
 
-  assert.equal(outputPath, path.join(tempRoot, "sample_cube.gcode"));
+  assert.equal(path.basename(outputPath), "sample_cube.gcode");
+  assert.equal(path.dirname(path.dirname(outputPath)), path.join(tempRoot, "slices"));
+  assert.notEqual(path.dirname(outputPath), path.join(tempRoot, "slices"));
   assert.equal(fs.readFileSync(outputPath, "utf8"), "G1 X0\n");
 });
 
@@ -2886,6 +2889,7 @@ test("slicer stall settings and CPU times parse as ps writes them", async () => 
 test("slice_stl reuses an identical earlier slice, and slices again when an input changes", async (t) => {
   const fakeSlicer = await createFakeBambuSlicer({ result: "p1s-floating-cantilever.json" });
   t.after(() => fs.rmSync(fakeSlicer.tempDir, { recursive: true, force: true }));
+  await nativeFixture(fakeSlicer.fakeSlicerPath);
   const model = path.join(fakeSlicer.tempDir, "model;rev2.stl");
   fs.copyFileSync(SAMPLE_STL, model);
   const connect = async (extra = {}) => {
@@ -2927,7 +2931,7 @@ const studioResult = (name) => JSON.parse(fs.readFileSync(new URL(`./fixtures/st
 // Nov 6: opening Counterpart's Print sheet started four slices of one model at once, each named model.3mf. They all
 // wrote TEMP_DIR/model_sliced.3mf and TEMP_DIR/result.json, and each run deleted the result.json the others were about
 // to read. Overlapping slices of same-named inputs now each get their own folder, sliced file and result.json.
-async function startOverlapSlicer(t, { holdMs = 0, env = {}, helper = "" } = {}) {
+async function startOverlapSlicer(t, { holdMs = 0, env = {}, helper = "", native = false } = {}) {
   const fakeSlicer = await createFakeBambuSlicer();
   t.after(() => fs.rmSync(fakeSlicer.tempDir, { recursive: true, force: true }));
   const pids = path.join(fakeSlicer.tempDir, "pids");
@@ -2948,8 +2952,19 @@ fs.copyFileSync(path.join(${JSON.stringify(fixtures)}, refused ? "p1s-empty-laye
 if (${JSON.stringify(helper)} === "group") {
   // A helper the slicer starts: it shares the slicer's output pipes and keeps writing into the slice folder.
   const { spawn } = await import("node:child_process");
-  const child = spawn(process.execPath, ["-e", ${JSON.stringify('const fs=require("fs"),path=require("path");setInterval(()=>{fs.mkdirSync(process.argv[1],{recursive:true});fs.writeFileSync(path.join(process.argv[1],"helper.txt"),"late")},50)')}, outputDir], { stdio: "inherit" });
-  fs.writeFileSync(path.join(${JSON.stringify(pids)}, "helper-" + child.pid), "");
+  const worker = ${JSON.stringify(`
+    const fs = require("fs"), path = require("path");
+    function write() {
+      fs.mkdirSync(process.argv[1], { recursive: true });
+      fs.writeFileSync(path.join(process.argv[1], "helper.txt"), "late");
+    }
+    write();
+    setInterval(write, 50);
+    const started = path.join(process.argv[2], "writer-" + process.pid);
+    fs.writeFileSync(started, process.argv[1]);
+    fs.renameSync(started, path.join(process.argv[2], "helper-" + process.pid));
+  `)};
+  spawn(process.execPath, ["-e", worker, outputDir, ${JSON.stringify(pids)}], { stdio: "inherit" });
 } else if (${JSON.stringify(helper)} === "session") {
   console.error("starting helper");
   // A daemonized helper (its own session, as setsid makes it) that holds the slicer's output pipes open.
@@ -2963,6 +2978,7 @@ if (refused) process.exit(156);
 const {default:JSZip}=await import(${JSON.stringify(new URL('../node_modules/jszip/lib/index.js',import.meta.url).href)});
 fs.writeFileSync(path.join(outputDir,args[args.indexOf("--export-3mf")+1]),await new JSZip().file('fixture.txt','sliced '+input).generateAsync({type:'nodebuffer'}));
 `);
+  if (native) await nativeFixture(fakeSlicer.fakeSlicerPath);
   const transport = new StdioClientTransport({
     command: process.execPath, args: [SERVER_ENTRY], cwd: fakeSlicer.tempDir,
     env: { ...process.env, MCP_TRANSPORT: "stdio", BAMBU_MODEL: "p1s", BAMBU_SERIAL: "", BAMBU_TOKEN: "", BAMBU_SLICER_PROFILE: "",
@@ -3052,7 +3068,7 @@ test("overlapping slices of same-named models each keep their own sliced file an
 });
 
 test("an identical slice still reuses the kept one from its own folder", async (t) => {
-  const { model, slice, pids } = await startOverlapSlicer(t);
+  const { model, slice, pids } = await startOverlapSlicer(t, { native: true });
   const input = model("again");
   const first = await slice(input);
   assert.equal(first.isError, undefined, first.content?.[0]?.text);
@@ -3122,10 +3138,22 @@ test("a cancelled slice_stl call stops the slicer's helper processes before remo
   while (!helpers().length && Date.now() - started < 10000) await new Promise(resolve => setTimeout(resolve, 50));
   [helper] = helpers();
   assert.ok(helper, "the helper started");
+  // A PID issued by spawn doesn't prove that the helper ever wrote anything.
+  const output = fs.readFileSync(path.join(pids, "helper-" + helper), "utf8");
+  assert.ok(fs.existsSync(path.join(output, "helper.txt")), "the helper was writing before cancellation");
   controller.abort();
   await assert.rejects(call);
   await logged(/Removed the folder of the failed or cancelled slice: /);
-  assert.equal(alive(helper), false, "the helper was stopped with the slicer");
+  assert.equal(fs.existsSync(output), false, "the writer's output was removed");
+  // On POSIX an exited grandchild can still have a PID until its new parent
+  // reaps it. A zombie cannot write. Fail on a live process, including one
+  // that outlives its group leader after relinquishing its output pipes.
+  if (alive(helper)) {
+    const state = spawnSync("ps", ["-o", "stat=", "-p", String(helper)], { encoding: "utf8" });
+    assert.ok(/^Z/.test(state.stdout?.trim()) || !alive(helper), "the slicer helper is still running");
+  }
+  // Observe two write intervals even when the process table is already clear.
+  await new Promise(resolve => setTimeout(resolve, 125));
   const slices = path.join(fakeSlicer.tempDir, "out", "slices");
   assert.deepEqual(fs.existsSync(slices) ? fs.readdirSync(slices) : [], [], "nothing was written back after the removal");
 });

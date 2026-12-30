@@ -139,6 +139,8 @@ export declare function readSingleSpoolRequest(input: {
     sliced?: unknown;
     chosen?: unknown;
 }): Request;
+/** Whether an incomplete spool's known hardware gauge/flow can actually host the requested material. */
+export declare function incompleteCanHost(spool: IncompleteSpool, required?: string): boolean;
 export declare function proposeSingleSpool(input: SingleInput, contract: FilamentProposal["contract"]): FilamentProposal;
 /** Only a new identity-checked report can choose a filament profile. Do not turn
  * a missing tray address into an array index when preparing a physical mapping. */

@@ -23,6 +23,7 @@
  * BBL only. Other vendors are out of scope and rejected explicitly so we
  * fail loud rather than producing dangerous gcode for hardware we don't own.
  */
+import { chooseClearPrimeTowerPosition } from "./prime-tower-placement.js";
 import { FilamentSlotsError } from "../refusal.js";
 import fs from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
@@ -768,6 +769,13 @@ export async function flattenForCli(opts) {
     applyBedType(processFlat, opts.bedType);
     if (processFlat["wipe_tower_x"] === undefined && processFlat["wipe_tower_y"] === undefined) {
         Object.assign(processFlat, opts.projectTowerPosition);
+    }
+    if (opts.plateFootprints?.length) {
+        const clear = chooseClearPrimeTowerPosition(machineFlat, processFlat, opts.plateFootprints, filamentFlats.length);
+        if (clear) {
+            processFlat["wipe_tower_x"] = [String(clear.x)];
+            processFlat["wipe_tower_y"] = [String(clear.y)];
+        }
     }
     placePrimeTowerForAllNozzles(machineFlat, processFlat);
     // Mirror the GUI's auto-extend behavior: when the caller explicitly

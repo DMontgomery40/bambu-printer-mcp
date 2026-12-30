@@ -21,6 +21,7 @@ export async function withCadLock(data, options, work) {
     const lock = path.join(data, "operation.lock"), queue = path.join(data, "queue");
     const start = performance.now();
     let ticket, temporary;
+    let notifiedQueued = false;
     const queued = options.operation !== "setup";
     if (queued) {
         await fs.mkdir(queue, { recursive: true, mode: 0o700 });
@@ -100,6 +101,10 @@ export async function withCadLock(data, options, work) {
             }
             if (!queued)
                 throw new CadRefusal("cad-setup-busy", "Another CAD operation is already running or queued. Wait for it to finish; this request was not dispatched.");
+            if (!notifiedQueued) {
+                notifiedQueued = true;
+                options.onQueued?.();
+            }
             await delay(Math.min(50, Math.max(1, options.deadline - performance.now())), undefined, { signal: options.signal });
         }
     }

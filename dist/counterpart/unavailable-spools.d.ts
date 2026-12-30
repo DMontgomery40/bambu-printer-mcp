@@ -19,6 +19,9 @@ type ReportedSpool = Pick<LoadedSpool, "slot" | "label" | "feed"> & Partial<Pick
 /** A loaded spool missing its material, colour or filament ID. It can only be listed, never matched or chosen. */
 export type IncompleteSpool = ReportedSpool & {
     nozzleIssue?: string;
+    /** Hardware hotend flow or strand gauge when known, so an incompatible dock (e.g. TPU285) is never blamed for a 1.75 mm request. */
+    toolFlow?: "standard" | "high_flow" | "tpu285";
+    strandMm?: number;
 };
 /** Where a spool is, what is known of it and why it can't be used. Never a profile, a nozzle or anything else that could reach a slice. */
 export type UnavailableSpool = ReportedSpool & {

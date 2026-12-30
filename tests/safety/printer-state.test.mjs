@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { BambuImplementation, TolerantBambuClient, normalizeMqttSequenceIds } from '../../dist/printers/bambu.js';
-import { externalStorageState, mqttSignatureRequired } from '../../dist/safety/printer-state.js';
+import { assertLanBridgeStorage, externalStorageState, mqttSignatureRequired, reportedInternalPrintingSupported } from '../../dist/safety/printer-state.js';
 
 // A raw MQTT transport boundary; never contacts hardware.
 test('safety status uses fresh printer report, not configured serial model', async () => {
@@ -715,4 +715,23 @@ test('HT dispatch reads the shared mask when the single-tray unit has no mask of
   assert.throws(()=>validate('10000'),/reported empty/);
   unit.tray_exist_bits = '1';
   assert.doesNotThrow(()=>validate('0'));
+});
+
+test('assertLanBridgeStorage refuses only genuinely unwritable LAN bridge storage targets', () => {
+  assert.equal(reportedInternalPrintingSupported({ fun2: '1' }), true);
+  assert.equal(reportedInternalPrintingSupported({ fun2: '20' }), false);
+  assert.equal(reportedInternalPrintingSupported({}), undefined);
+
+  assert.throws(() => assertLanBridgeStorage({ sdcard: false, home_flag: 0, fun2: '0' }, false, false), /no ready SD card or USB drive.*eMMC/i);
+  assert.throws(() => assertLanBridgeStorage({ sdcard: true, home_flag: 3 << 8, fun2: '0' }, false, false), /read-only or abnormal.*eMMC/i);
+  assert.throws(() => assertLanBridgeStorage({ sdcard: true, home_flag: 1 << 8, fun2: '0' }, true, true), /eMMC.*not available/i);
+  assert.throws(() => assertLanBridgeStorage({ sdcard: false, home_flag: 0, fun2: '1' }, false, true), /try_emmc_print is false/i);
+
+  assert.doesNotThrow(() => assertLanBridgeStorage({ sdcard: true, home_flag: 1 << 8, fun2: '0' }, false, false));
+  assert.doesNotThrow(() => assertLanBridgeStorage({ sdcard: false, home_flag: 0, fun2: '1' }, true, false));
+  assert.doesNotThrow(() => assertLanBridgeStorage({ sdcard: true, home_flag: 3 << 8, fun2: '1' }, true, false));
+  assert.doesNotThrow(() => assertLanBridgeStorage({}, false, false));
+  assert.doesNotThrow(() => assertLanBridgeStorage({ sdcard: false, home_flag: 0 }, false, false));
+  assert.doesNotThrow(() => assertLanBridgeStorage({ sdcard: false, home_flag: 0 }, false, true));
+  assert.doesNotThrow(() => assertLanBridgeStorage({ sdcard: false, home_flag: 0 }, true, true));
 });

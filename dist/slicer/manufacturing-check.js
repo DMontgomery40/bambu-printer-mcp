@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import JSZip from "jszip";
+import { plateProcess, processValues } from "./plate-process.js";
+import { sectionKeys, regionTools, inspectedRegions, sectionSettings, sectionNote } from "./section-settings.js";
 const CELL_MM = 1.0;
 const GRID_STRIDE = 8192;
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
@@ -10,7 +12,9 @@ const MAX_ANALYZED_SEGMENTS = 1500000;
 const MAX_INDEXED_ENTRIES_PER_SLAB = 350000;
 const CROSSING_INFILL_PATTERNS = new Set(["grid", "triangles", "tri-hexagon", "trihexagon", "cubic"]);
 function cellKey(gx, gy) {
-    return (gx + 4096) * GRID_STRIDE + (gy + 4096);
+    const cx = gx < -4095 ? -4095 : gx > 4095 ? 4095 : gx;
+    const cy = gy < -4095 ? -4095 : gy > 4095 ? 4095 : gy;
+    return (cx + 4096) * GRID_STRIDE + (cy + 4096);
 }
 function pushCell(slab, gx, gy, idx) {
     if (slab.indexedEntries >= MAX_INDEXED_ENTRIES_PER_SLAB)
@@ -104,6 +108,26 @@ function pointToSegDistSq(px, py, s) {
     const ey = py - cy;
     return ex * ex + ey * ey;
 }
+function closestPointOnSeg(px, py, s) {
+    const dx = s.x1 - s.x0;
+    const dy = s.y1 - s.y0;
+    const len2 = dx * dx + dy * dy;
+    if (len2 <= 1e-12) {
+        const ex = px - s.x0;
+        const ey = py - s.y0;
+        return { cx: s.x0, cy: s.y0, distSq: ex * ex + ey * ey };
+    }
+    let t = ((px - s.x0) * dx + (py - s.y0) * dy) / len2;
+    if (t < 0)
+        t = 0;
+    else if (t > 1)
+        t = 1;
+    const cx = s.x0 + t * dx;
+    const cy = s.y0 + t * dy;
+    const ex = px - cx;
+    const ey = py - cy;
+    return { cx, cy, distSq: ex * ex + ey * ey };
+}
 function orient2d(ax, ay, bx, by, cx, cy) {
     return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
 }
@@ -151,10 +175,12 @@ function normalizeRole(raw) {
         return "support_interface";
     if (s.includes("support"))
         return "support";
-    if (s.includes("prime") || s.includes("wipe tower"))
+    if (s.includes("prime") || s.includes("wipe tower") || s.includes("purge tower"))
         return "prime_tower";
     if (s.includes("skirt") || s.includes("brim"))
         return "skirt_brim";
+    if (s === "custom" || s === "flush" || s === "wipe" || s === "raft" || s === "travel" || s === "none" || s === "prime line" || s === "ironing")
+        return "non_model";
     if (s.includes("internal") && s.includes("bridge"))
         return "internal_bridge";
     if (s.includes("bridge"))
@@ -167,7 +193,7 @@ function normalizeRole(raw) {
         return "inner_wall";
     if (s.includes("sparse") || s === "infill" || s === "fill" || s === "internal infill")
         return "sparse_infill";
-    if (s.includes("solid") || s.includes("top") || s.includes("bottom") || s.includes("skin") || s.includes("ironing"))
+    if (s.includes("solid") || s.includes("top") || s.includes("bottom") || s.includes("skin"))
         return "solid_infill";
     return "other";
 }
@@ -177,6 +203,13 @@ function listVals(v) {
     if (v === undefined || v === null)
         return [];
     return String(v).split(/[;,]/).map(s => s.trim()).filter(Boolean);
+}
+// Filament position is meaningful. Filtering an empty entry would give every
+// subsequent tool the wrong material, temperature, diameter and bridge settings.
+function toolValues(v) {
+    if (v == null)
+        return [];
+    return (Array.isArray(v) ? v : String(v).split(/[;,]/)).map(x => String(x ?? "").trim());
 }
 function firstVal(v) {
     return listVals(v)[0];
@@ -276,10 +309,10 @@ function round2(n) {
 }
 function bridgeThresholdMm(material) {
     const m = (material ?? "").toUpperCase();
-    if (/PETG|PET-G|TPU|TPE|ASA|ABS|PA|NYLON|PC|PCTG|PVB|HIPS/.test(m)) {
+    if (/(?<![A-Z0-9])(?:PET[- ]?G|TPU|TPE|ASA|ABS|P?PA(?:HT)?|NYLON|PC(?:TG)?|PVB|HIPS)(?![A-Z])/.test(m)) {
         return { roofSpanMm: 15, mouthSpanMm: 12 };
     }
-    if (/PLA/.test(m)) {
+    if (/(?<![A-Z0-9])PLA(?![A-Z])/.test(m)) {
         return { roofSpanMm: 24, mouthSpanMm: 18 };
     }
     return { roofSpanMm: 18, mouthSpanMm: 14 };
@@ -337,18 +370,24 @@ function boxesTouch(a, b, pad) {
         a.minY <= b.maxY + pad &&
         a.maxY >= b.minY - pad);
 }
-function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, supportMargin) {
+function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, supportMarginForTool) {
     // Stitch contiguous deposited model segments into continuous runs so curved/segmented
     // paths and wall-to-overhang-to-wall runs keep their true anchor endpoints.
+    // A thick bridge can report a round strand diameter. Recover the physical
+    // build increment from this tool's neighbouring walls in the same Z slab.
+    const wallSteps = new Map();
     const runs = [];
     let current = [];
     for (const seg of layer.segs) {
-        if (seg.isSupport || seg.role === "skirt_brim" || seg.role === "prime_tower") {
+        if (seg.isSupport || seg.role === "skirt_brim" || seg.role === "prime_tower" || seg.role === "non_model") {
             if (current.length) {
                 runs.push(current);
                 current = [];
             }
             continue;
+        }
+        if (seg.stackStep && (seg.role === "outer_wall" || seg.role === "inner_wall")) {
+            wallSteps.set(seg.tool, Math.min(wallSteps.get(seg.tool) ?? Infinity, seg.stackStep));
         }
         if (current.length) {
             const prev = current[current.length - 1];
@@ -367,6 +406,15 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
     }
     if (current.length)
         runs.push(current);
+    // Share the same Z rules for direct support and already-printed lateral walls.
+    // The wall step can establish a search depth for bridges, never bed contact.
+    function supportBands(seg) {
+        const onBed = seg.stackStep !== undefined && Math.abs(layer.z - seg.stackStep) <= 0.015;
+        const step = seg.stackStep ?? wallSteps.get(seg.tool);
+        const band = step === undefined ? modelZBandMm : step * 1.15 + 0.02;
+        const supportBand = step === undefined ? supportZBandMm : Math.min(supportZBandMm, band + 0.25);
+        return { onBed, band, supportBand };
+    }
     const intervals = [];
     const runMetas = [];
     const supportedRuns = [];
@@ -378,6 +426,7 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
         let inAir = false;
         let airLen = 0;
         let airStartAnchored = false;
+        let airStartX = 0, airStartY = 0, airEndX = 0, airEndY = 0;
         let airMinX = Infinity, airMinY = Infinity, airMaxX = -Infinity, airMaxY = -Infinity;
         let airSegs = [];
         let airRole = run[0].role;
@@ -395,6 +444,10 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
                     len: airLen,
                     startAnchored: airStartAnchored,
                     endAnchored,
+                    startX: airStartX,
+                    startY: airStartY,
+                    endX: airEndX,
+                    endY: airEndY,
                     minX: airMinX,
                     minY: airMinY,
                     maxX: airMaxX,
@@ -431,11 +484,15 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
             let segAddedToAir = false;
             const steps = Math.max(1, Math.ceil(seg.len / sampleStep));
             const ds = seg.len / steps;
+            // A 0.4 mm bead can start on the plate at the fourth 0.1 mm Z event.
+            // Keep the narrow tool's band narrow even when the thick tool ran first.
+            const { onBed, band, supportBand } = supportBands(seg);
+            const segMargin = supportMarginForTool(seg.tool);
             for (let k = 0; k < steps; k++) {
                 const t = (k + 0.5) / steps;
                 const px = seg.x0 + (seg.x1 - seg.x0) * t;
                 const py = seg.y0 + (seg.y1 - seg.y0) * t;
-                const sup = isPointSupported(px, py, layer.z, below, modelZBandMm, supportZBandMm, supportMargin);
+                const sup = onBed || isPointSupported(px, py, layer.z, below, band, supportBand, segMargin);
                 if (sup) {
                     runSupportedSamples++;
                     if (inAir) {
@@ -449,13 +506,17 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
                         inAir = true;
                         airLen = 0;
                         airStartAnchored = hadSupportBefore;
+                        airStartX = px;
+                        airStartY = py;
+                        airEndX = px;
+                        airEndY = py;
                         airMinX = px;
                         airMinY = py;
                         airMaxX = px;
                         airMaxY = py;
                         airSegs = [];
                         airRole = seg.role;
-                        airAllInternalBridge = seg.role === "internal_bridge";
+                        airAllInternalBridge = seg.role === "internal_bridge" || seg.role === "sparse_infill";
                         airTool = seg.tool;
                         airSpeedWeighted = 0;
                         airLine = seg.line;
@@ -466,8 +527,10 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
                         segAddedToAir = true;
                     }
                     airLen += ds;
+                    airEndX = px;
+                    airEndY = py;
                     airSpeedWeighted += seg.speedMms * ds;
-                    if (seg.role !== "internal_bridge")
+                    if (seg.role !== "internal_bridge" && seg.role !== "sparse_infill")
                         airAllInternalBridge = false;
                     if (px < airMinX)
                         airMinX = px;
@@ -505,22 +568,26 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
     const floatingClusters = [];
     if (runMetas.length) {
         const anchoredOnLayer = new Uint8Array(runMetas.length);
-        const anchorQueue = [...supportedRuns];
+        // Bound transitive lateral chaining to <= 4 hops (typical multi-perimeter wall stack) so
+        // an isolated mid-air extrusion far from supported material cannot chain indefinitely.
+        const anchorQueue = supportedRuns.map(run => ({ run, depth: 0 }));
         while (anchorQueue.length) {
-            const src = anchorQueue.pop();
+            const { run: src, depth } = anchorQueue.pop();
+            if (depth >= 4)
+                continue;
             for (let i = 0; i < runMetas.length; i++) {
                 if (anchoredOnLayer[i])
                     continue;
                 if (runsPhysicallyTouch(runMetas[i], src, 0.35)) {
                     anchoredOnLayer[i] = 1;
-                    anchorQueue.push(runMetas[i]);
+                    anchorQueue.push({ run: runMetas[i], depth: depth + 1 });
                 }
             }
         }
         const isolated = runMetas.filter((r, i) => {
             if (anchoredOnLayer[i])
                 return false;
-            if (r.segs.every(s => s.role === "internal_bridge"))
+            if (r.segs.every(s => s.role === "internal_bridge" || s.role === "sparse_infill"))
                 return false;
             return true;
         });
@@ -593,7 +660,7 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
             totalUnsupportedMm += iv.len;
             if (iv.len > maxSpanMm)
                 maxSpanMm = iv.len;
-            if (iv.role === "overhang_wall" || iv.role === "outer_wall" || iv.role === "inner_wall") {
+            if (iv.role === "overhang_wall" || iv.role === "outer_wall" || iv.role === "inner_wall" || !iv.startAnchored || !iv.endAnchored) {
                 if (iv.len > mouthSpanMm)
                     mouthSpanMm = iv.len;
             }
@@ -620,7 +687,86 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
             maxY,
         });
     }
-    return { regions, floatingClusters };
+    // Detect long free-air hairpin returns across open gaps without adding global per-sample overhead:
+    // only rare return-shaped external intervals (arc >= 10 mm and >= 2x actual start-to-end chord)
+    // are re-checked against prior same-layer supported material in print order.
+    const hairpins = [];
+    for (const iv of intervals) {
+        if (iv.len < 10.0 || iv.segs.length < 2)
+            continue;
+        if (iv.segs.every(s => s.role === "sparse_infill" || s.role === "internal_bridge"))
+            continue;
+        const chord = Math.hypot(iv.endX - iv.startX, iv.endY - iv.startY);
+        if (iv.len < chord * 2.0)
+            continue;
+        let freeAirLen = 0;
+        let maxExcursionSq = 0;
+        for (const seg of iv.segs) {
+            const steps = Math.max(1, Math.ceil(seg.len / sampleStep));
+            const ds = seg.len / steps;
+            const { onBed, band, supportBand } = supportBands(seg);
+            const segMargin = supportMarginForTool(seg.tool);
+            for (let k = 0; k < steps; k++) {
+                const t = (k + 0.5) / steps;
+                const px = seg.x0 + (seg.x1 - seg.x0) * t;
+                const py = seg.y0 + (seg.y1 - seg.y0) * t;
+                if (px < iv.minX - 0.5 || px > iv.maxX + 0.5 ||
+                    py < iv.minY - 0.5 || py > iv.maxY + 0.5) {
+                    continue;
+                }
+                if (onBed || isPointSupported(px, py, layer.z, below, band, supportBand, segMargin))
+                    continue;
+                const dStartSq = (px - iv.startX) ** 2 + (py - iv.startY) ** 2;
+                const dEndSq = (px - iv.endX) ** 2 + (py - iv.endY) ** 2;
+                const excursionSq = Math.min(dStartSq, dEndSq);
+                if (excursionSq > maxExcursionSq)
+                    maxExcursionSq = excursionSq;
+                let sideSupported = false;
+                const gx = Math.floor(px / CELL_MM);
+                const gy = Math.floor(py / CELL_MM);
+                for (let dx = -1; dx <= 1 && !sideSupported; dx++) {
+                    for (let dy = -1; dy <= 1 && !sideSupported; dy++) {
+                        const bucket = layer.grid.get(cellKey(gx + dx, gy + dy));
+                        if (!bucket)
+                            continue;
+                        for (let bi = 0; bi < bucket.length; bi++) {
+                            const ps = layer.segs[bucket[bi]];
+                            if (ps.line >= iv.line)
+                                continue;
+                            if (ps.isSupport || ps.role === "skirt_brim" || ps.role === "prime_tower" || ps.role === "non_model")
+                                continue;
+                            const touch = ps.halfWidth + seg.halfWidth + 0.12;
+                            const { cx, cy, distSq } = closestPointOnSeg(px, py, ps);
+                            if (distSq > touch * touch)
+                                continue;
+                            const prior = supportBands(ps);
+                            if (prior.onBed || isPointSupported(cx, cy, layer.z, below, prior.band, prior.supportBand, supportMarginForTool(ps.tool))) {
+                                sideSupported = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!sideSupported)
+                    freeAirLen += ds;
+            }
+        }
+        if (maxExcursionSq >= 3.0 * 3.0 && freeAirLen >= 8.0) {
+            hairpins.push({
+                layerIndex: layer.layerIndex,
+                z: layer.z,
+                tool: iv.tool,
+                pathLenMm: iv.len,
+                freeAirLenMm: freeAirLen,
+                chordMm: chord,
+                minX: iv.minX,
+                minY: iv.minY,
+                maxX: iv.maxX,
+                maxY: iv.maxY,
+            });
+        }
+    }
+    return { regions, hairpins, floatingClusters };
 }
 /**
  * Analyze textual G-code (+ optional 3MF project_settings / slice_info metadata) using
@@ -672,29 +818,60 @@ export function analyzeSlicedGcode(gcode, options = {}) {
             pos = nl + 1;
         }
     }
-    const meta = (key) => project[key] ?? headerMeta[key];
-    const materials = listVals(meta("filament_type"));
-    const material = materials[0];
-    const materialForTool = (tool) => materials[tool] ?? material;
-    const nozzleDiam = firstNum(meta("nozzle_diameter")) ?? 0.4;
-    const layerHeight = firstNum(meta("layer_height")) ?? 0.2;
-    const nozzleTemp = firstNum(meta("nozzle_temperature"));
-    const bedTemp = selectBedTempForPlate(meta);
+    const { block, prusa } = plateProcess(gcode);
+    const emitted = processValues(block, [
+        ...sectionKeys(prusa), ...regionTools, "nozzle_diameter", "filament_type", "filament_diameter",
+        "bridge_speed", "enable_support", "thick_bridges", "spiral_mode", "spiral_vase",
+        "filament_bridge_speed", "override_process_overhang_speed", "nozzle_temperature",
+        "curr_bed_type", "bed_temperature", "textured_plate_temp", "hot_plate_temp",
+        "cool_plate_temp", "eng_plate_temp", "supertack_plate_temp",
+        "filament_diameter_map", "multi_nozzle_diameter_mode",
+    ]);
+    const meta = (key) => project[key] ?? emitted[key] ?? headerMeta[key];
+    const construction = sectionSettings(project, { ...headerMeta, ...emitted }, gcode, options.regionalSectionSettings);
+    const materials = toolValues(emitted.filament_type ?? meta("filament_type"));
+    const materialForTool = (tool) => materials[materials.length === 1 ? 0 : tool] || undefined;
+    const toolSettings = (tool) => {
+        const field = (key) => {
+            const values = toolValues(meta(key));
+            return values[values.length === 1 ? 0 : tool];
+        };
+        return {
+            tool,
+            material: materialForTool(tool),
+            nozzle_temp_c: firstNum(field("nozzle_temperature")),
+            bed_temp_c: selectBedTempForPlate(key => key === "curr_bed_type" ? meta(key) : field(key)),
+            filament_bridge_speed_mms: firstNum(field("filament_bridge_speed")),
+            override_process_overhang_speed: firstBool(field("override_process_overhang_speed")),
+        };
+    };
+    const nozzleDiams = toolValues(meta("nozzle_diameter"))
+        .map(v => Number.parseFloat(v))
+        .map(n => (Number.isFinite(n) && n > 0.05 && n < 5 ? n : 0.4));
+    const nozzleDiam = nozzleDiams[0] ?? 0.4;
+    const supportMarginForTool = (tool) => {
+        const d = nozzleDiams[tool] ?? nozzleDiam;
+        return Math.max(0.35, d * 1.15);
+    };
+    const layerHeight = firstNum(emitted.layer_height ?? meta("layer_height")) ?? 0.2;
+    // In independent-height mode the merged Z schedule contains events for
+    // several nozzle diameters. The first tool at a Z cannot define the height
+    // of all the others. Prefer the nozzle map in the emitted plate settings.
+    const diameterMap = listVals(meta("filament_diameter_map")).map(Number);
+    const independentHeights = firstBool(meta("multi_nozzle_diameter_mode"))
+        && diameterMap.every(d => d > 0 && Number.isFinite(d)) && new Set(diameterMap).size > 1;
     const supportEnabled = firstBool(meta("enable_support")) ?? false;
     const spiralVaseDeclared = firstBool(meta("spiral_mode")) ?? firstBool(meta("spiral_vase")) ?? false;
-    const infillPattern = firstVal(meta("sparse_infill_pattern"))?.toLowerCase();
+    const infillPattern = firstVal(emitted.sparse_infill_pattern ?? emitted.fill_pattern ?? meta("sparse_infill_pattern") ?? meta("fill_pattern"))?.toLowerCase();
     const bridgeSpeed = firstNum(meta("bridge_speed"));
-    const filamentBridgeSpeed = firstNum(meta("filament_bridge_speed"));
-    const overrideProcessOverhang = firstBool(meta("override_process_overhang_speed"));
     const thickBridges = firstBool(meta("thick_bridges"));
-    const filamentDiams = listVals(meta("filament_diameter"))
+    const filamentDiams = toolValues(meta("filament_diameter"))
         .map(v => Number.parseFloat(v))
         .map(n => (Number.isFinite(n) && n > 0.5 && n < 5 ? n : 1.75));
     const filamentAreaForTool = (tool) => {
         const d = filamentDiams[tool] ?? filamentDiams[0] ?? 1.75;
         return Math.PI * (d / 2) ** 2;
     };
-    const supportMargin = Math.max(0.35, nozzleDiam * 1.15);
     const baseSupportZBandMm = Math.max(layerHeight * 2.5, 0.55);
     const LAYER_MARKER_RE = /^\s*;\s*(?:CHANGE_LAYER|LAYER_CHANGE|LAYER:)/;
     const hasLayerMarkers = /(?:^|\n)\s*;\s*(?:CHANGE_LAYER|LAYER_CHANGE|LAYER:)/.test(headSlice) ||
@@ -702,6 +879,9 @@ export function analyzeSlicedGcode(gcode, options = {}) {
     // Streaming modal state.
     let absXYZ = true;
     let absE = true;
+    let absIJ = false;
+    let inFilamentChange = false;
+    let ironingActive = false;
     let unitScale = 1.0;
     let x = 0, y = 0, z = 0, e = 0;
     const retractDebtByTool = new Map();
@@ -738,10 +918,11 @@ export function analyzeSlicedGcode(gcode, options = {}) {
     const toolDepositedLen = new Map();
     let sustainedMaxMvs = 0;
     let peakFirstLayerMvs = 0;
-    let sparseInfillLengthMm = 0;
+    let petgSparseInfillLengthMm = 0;
     const recentSlabs = [];
     let activeSlab;
     const allBridgeRegions = [];
+    const allHairpins = [];
     const allFloatingClusters = [];
     const fastOverlayAlerts = [];
     const recordToolMvs = (tool, len, volMm3, vMms, isFirstLayer) => {
@@ -810,7 +991,7 @@ export function analyzeSlicedGcode(gcode, options = {}) {
             const modelZBandMm = prevModelZ !== undefined && slab.z - prevModelZ <= maxSingleLayerStep
                 ? Math.max(baselineModelBand, (slab.z - prevModelZ) + 0.04)
                 : baselineModelBand;
-            const supportZBandMm = Math.max(modelZBandMm + 0.25, baseSupportZBandMm);
+            const supportZBandMm = Math.max(modelZBandMm + 0.25, baseSupportZBandMm, (slab.maxStackStep ?? 0) * 1.15 + 0.27);
             const below = recentSlabs.filter(s => s.z < slab.z - 0.01 && slab.z - s.z <= supportZBandMm);
             const evictedWithinWindow = highestEvictedSlabZ >= slab.z - supportZBandMm && highestEvictedSlabZ < slab.z - 0.01;
             const anyBelowIncomplete = evictedWithinWindow || below.some(s => !s.indexComplete);
@@ -820,9 +1001,11 @@ export function analyzeSlicedGcode(gcode, options = {}) {
                 coverageReason = coverageReason ?? "Underlying layer support map was incomplete or evicted.";
             }
             else {
-                const { regions, floatingClusters } = analyzeLayerAgainstBelow(slab, below, modelZBandMm, supportZBandMm, supportMargin);
+                const { regions, hairpins, floatingClusters } = analyzeLayerAgainstBelow(slab, below, modelZBandMm, supportZBandMm, supportMarginForTool);
                 for (const r of regions)
                     allBridgeRegions.push(r);
+                for (const h of hairpins)
+                    allHairpins.push(h);
                 for (const fc of floatingClusters)
                     allFloatingClusters.push(fc);
                 // Check if this layer prints fast solid infill directly over a flagged bridge region on the previous layer.
@@ -830,7 +1013,7 @@ export function analyzeSlicedGcode(gcode, options = {}) {
                     const br = allBridgeRegions[bi];
                     if (slab.z - br.z <= 0.05)
                         continue;
-                    if (slab.z - br.z > Math.max(expectedStep, layerHeight) * 1.6)
+                    if (slab.z - br.z > Math.max(expectedStep, layerHeight, slab.maxStackStep ?? 0) * 1.6)
                         break;
                     const t = bridgeThresholdMm(materialForTool(br.tool));
                     if (br.maxSpanMm < t.roofSpanMm && br.mouthSpanMm < t.mouthSpanMm)
@@ -838,6 +1021,8 @@ export function analyzeSlicedGcode(gcode, options = {}) {
                     let overlapLen = 0, maxSpd = 0, maxOverlayMvs = 0;
                     for (const seg of slab.segs) {
                         if (seg.role !== "solid_infill")
+                            continue;
+                        if (seg.stackStep && slab.z - br.z > seg.stackStep * 1.15 + 0.02)
                             continue;
                         const mx = (seg.x0 + seg.x1) * 0.5;
                         const my = (seg.y0 + seg.y1) * 0.5;
@@ -940,7 +1125,9 @@ export function analyzeSlicedGcode(gcode, options = {}) {
         const zKey = Math.round(segZ * 100);
         if (!activeSlab || activeSlab.zKey !== zKey) {
             if (activeSlab) {
-                if (segZ < activeSlab.z - 1.5) {
+                const returnedToBed = sequenceFirstDepositZ !== undefined &&
+                    segZ <= sequenceFirstDepositZ + 0.05 && activeSlab.z > segZ + Math.max(0.15, layerHeight * 0.9);
+                if (segZ < activeSlab.z - 1.5 || returnedToBed) {
                     // Sequential by-object printing: Z dropped back down for the next object.
                     finalizeSlab(activeSlab);
                     recentSlabs.length = 0;
@@ -978,11 +1165,21 @@ export function analyzeSlicedGcode(gcode, options = {}) {
         const isSupport = curRole === "support" || curRole === "support_interface";
         if (isSupport)
             supportUsedInGcode = true;
-        else if (curRole !== "skirt_brim" && curRole !== "prime_tower")
+        else if (curRole !== "skirt_brim" && curRole !== "prime_tower" && curRole !== "non_model")
             activeSlab.hasModelSeg = true;
-        if (curRole === "sparse_infill")
-            sparseInfillLengthMm += len;
-        const isFirst = sequenceFirstDepositZ === undefined || segZ <= sequenceFirstDepositZ + 0.05;
+        if (curRole === "sparse_infill" && /PET-?G/i.test(materialForTool(activeTool) ?? "")) {
+            petgSparseInfillLengthMm += len;
+        }
+        // Studio uses the extrusion diameter as LAYER_HEIGHT on thick bridges.
+        // It cannot establish support or bed contact for those strands.
+        const diameter = independentHeights ? diameterMap[activeTool] : undefined;
+        const stackStep = diameter && curDeclaredLayerHeight && curDeclaredLayerHeight <= diameter
+            && curRole !== "bridge" && curRole !== "internal_bridge" && curRole !== "prime_tower"
+            ? curDeclaredLayerHeight : undefined;
+        if (stackStep)
+            activeSlab.maxStackStep = Math.max(activeSlab.maxStackStep ?? 0, stackStep);
+        const isFirst = sequenceFirstDepositZ === undefined || segZ <= sequenceFirstDepositZ + 0.05
+            || (stackStep !== undefined && Math.abs(segZ - stackStep) <= 0.015);
         recordToolMvs(activeTool, len, volMm3, vMms, isFirst);
         const seg = {
             x0,
@@ -991,6 +1188,7 @@ export function analyzeSlicedGcode(gcode, options = {}) {
             y1,
             len,
             halfWidth: curLineWidth * 0.5,
+            stackStep,
             role: curRole,
             speedMms: vMms,
             mvs,
@@ -1106,6 +1304,8 @@ export function analyzeSlicedGcode(gcode, options = {}) {
             const ev = pe * unitScale;
             const rawDeltaE = absE ? ev - e : ev;
             e = absE ? ev : e + ev;
+            if (inFilamentChange)
+                return 0;
             let debt = retractDebtByTool.get(activeTool) ?? 0;
             let effectiveDeltaE = 0;
             if (rawDeltaE < 0) {
@@ -1129,8 +1329,15 @@ export function analyzeSlicedGcode(gcode, options = {}) {
             return effectiveDeltaE;
         };
         if (c0 === 71 || c0 === 103) {
+            const codeFloat = Number.parseFloat(cmdLine.slice(1));
             const code = Number.parseInt(cmdLine.slice(1), 10);
-            if (code === 0 || code === 1) {
+            if (codeFloat === 90.1) {
+                absIJ = true;
+            }
+            else if (codeFloat === 91.1) {
+                absIJ = false;
+            }
+            else if (code === 0 || code === 1) {
                 const px = parseWord(cmdLine, "X");
                 const py = parseWord(cmdLine, "Y");
                 const pz = parseWord(cmdLine, "Z");
@@ -1142,7 +1349,7 @@ export function analyzeSlicedGcode(gcode, options = {}) {
                 const ny = py !== undefined ? (absXYZ ? py * unitScale : y + py * unitScale) : y;
                 const nz = pz !== undefined ? (absXYZ ? pz * unitScale : z + pz * unitScale) : z;
                 const effectiveDeltaE = consumeExtrusion(pe);
-                if (inPrintBody && effectiveDeltaE > 1e-6 && (nx !== x || ny !== y)) {
+                if (inPrintBody && !inFilamentChange && !ironingActive && effectiveDeltaE > 1e-6 && (nx !== x || ny !== y)) {
                     addDepositSegment(x, y, nx, ny, nz, effectiveDeltaE, lineNo);
                 }
                 x = nx;
@@ -1164,13 +1371,13 @@ export function analyzeSlicedGcode(gcode, options = {}) {
                 const ny = py !== undefined ? (absXYZ ? py * unitScale : y + py * unitScale) : y;
                 const nz = pz !== undefined ? (absXYZ ? pz * unitScale : z + pz * unitScale) : z;
                 const effectiveDeltaE = consumeExtrusion(pe);
-                if (inPrintBody && effectiveDeltaE > 1e-6) {
+                if (inPrintBody && !inFilamentChange && !ironingActive && effectiveDeltaE > 1e-6) {
                     let cx;
                     let cy;
                     const cw = code === 2;
                     if (pi !== undefined || pj !== undefined) {
-                        cx = x + (pi ?? 0) * unitScale;
-                        cy = y + (pj ?? 0) * unitScale;
+                        cx = absIJ ? (pi ?? x) * unitScale : x + (pi ?? 0) * unitScale;
+                        cy = absIJ ? (pj ?? y) * unitScale : y + (pj ?? 0) * unitScale;
                     }
                     else if (pr !== undefined) {
                         // Radius-form G2/G3 arc center calculation.
@@ -1200,20 +1407,24 @@ export function analyzeSlicedGcode(gcode, options = {}) {
                         if (radius > 1e-4) {
                             const a0 = Math.atan2(y - cy, x - cx);
                             const a1 = Math.atan2(ny - cy, nx - cx);
-                            let sweep = cw ? a0 - a1 : a1 - a0;
-                            if (sweep <= 1e-6)
+                            const fullCircle = Math.hypot(nx - x, ny - y) <= 1e-6;
+                            let sweep = fullCircle ? Math.PI * 2 : (cw ? a0 - a1 : a1 - a0);
+                            if (!fullCircle && sweep < 0)
                                 sweep += Math.PI * 2;
                             const arcLen = radius * sweep;
-                            const steps = Math.min(64, Math.max(1, Math.ceil(arcLen / 1.0)));
-                            let ax = x, ay = y;
-                            for (let s = 1; s <= steps; s++) {
-                                const frac = s / steps;
-                                const ang = cw ? a0 - sweep * frac : a0 + sweep * frac;
-                                const bx = s === steps ? nx : cx + radius * Math.cos(ang);
-                                const by = s === steps ? ny : cy + radius * Math.sin(ang);
-                                addDepositSegment(ax, ay, bx, by, nz, effectiveDeltaE / steps, lineNo);
-                                ax = bx;
-                                ay = by;
+                            if (arcLen > 1e-6) {
+                                const steps = Math.min(512, Math.max(1, Math.ceil(arcLen / 1.0)));
+                                let ax = x, ay = y;
+                                for (let s = 1; s <= steps; s++) {
+                                    const frac = s / steps;
+                                    const ang = cw ? a0 - sweep * frac : a0 + sweep * frac;
+                                    const bx = s === steps ? nx : cx + radius * Math.cos(ang);
+                                    const by = s === steps ? ny : cy + radius * Math.sin(ang);
+                                    const bz = z + (nz - z) * frac;
+                                    addDepositSegment(ax, ay, bx, by, bz, effectiveDeltaE / steps, lineNo);
+                                    ax = bx;
+                                    ay = by;
+                                }
                             }
                         }
                     }
@@ -1228,7 +1439,7 @@ export function analyzeSlicedGcode(gcode, options = {}) {
             }
             else if (code === 10) {
                 // Firmware retract (when not setting tool temperature with S/R).
-                if (parseWord(cmdLine, "S") === undefined && parseWord(cmdLine, "R") === undefined) {
+                if (!inFilamentChange && parseWord(cmdLine, "S") === undefined && parseWord(cmdLine, "R") === undefined) {
                     retractDebtByTool.set(activeTool, Math.min(25, (retractDebtByTool.get(activeTool) ?? 0) + 0.8));
                 }
             }
@@ -1252,8 +1463,11 @@ export function analyzeSlicedGcode(gcode, options = {}) {
                     y = py * unitScale;
                 if (pz !== undefined)
                     z = pz * unitScale;
-                if (pe !== undefined)
+                if (pe !== undefined) {
                     e = pe * unitScale;
+                    if (Math.abs(pe) < 1e-6)
+                        retractDebtByTool.set(activeTool, 0);
+                }
             }
             else if (code === 20) {
                 unitScale = 25.4;
@@ -1278,6 +1492,25 @@ export function analyzeSlicedGcode(gcode, options = {}) {
                 if (s !== undefined && s > 0)
                     flowFactor = s / 100;
             }
+            else if (code === 620) {
+                if (parseWord(cmdLine, "S") !== undefined) {
+                    inFilamentChange = true;
+                    retractDebtByTool.set(activeTool, 0);
+                }
+            }
+            else if (code === 621) {
+                if (parseWord(cmdLine, "S") !== undefined) {
+                    inFilamentChange = false;
+                    retractDebtByTool.set(activeTool, 0);
+                }
+            }
+            else if (code === 1031) {
+                const s = parseWord(cmdLine, "S");
+                if (s === 1)
+                    ironingActive = true;
+                else if (s === 0)
+                    ironingActive = false;
+            }
             else if (code === 624 || code === 486) {
                 labelEnabledFromGcode = true;
             }
@@ -1286,6 +1519,7 @@ export function analyzeSlicedGcode(gcode, options = {}) {
             const toolIdx = Number.parseInt(cmdLine.slice(1), 10);
             if (Number.isInteger(toolIdx) && toolIdx >= 0 && toolIdx < 64) {
                 activeTool = toolIdx;
+                retractDebtByTool.set(activeTool, 0);
             }
         }
     }
@@ -1342,6 +1576,25 @@ export function analyzeSlicedGcode(gcode, options = {}) {
             action: "Redesign the underside so it does not require a broad unsupported ceiling (especially on a mating surface), reorient the part, or enable supports and verify support coverage under this region.",
         });
     }
+    // 2b. Long free-air hairpin returns across open gaps (advisory only).
+    if (allHairpins.length) {
+        const worst = allHairpins.reduce((a, b) => b.freeAirLenMm > a.freeAirLenMm || (b.freeAirLenMm === a.freeAirLenMm && b.pathLenMm > a.pathLenMm) ? b : a);
+        const worstLayerCount = allHairpins.filter(h => h.layerIndex === worst.layerIndex).length;
+        const totalFreeAirMm = allHairpins.reduce((sum, h) => sum + h.freeAirLenMm, 0);
+        findings.push({
+            id: `free-air-hairpin-L${worst.layerIndex}`,
+            code: "free_air_hairpin",
+            severity: "advisory",
+            layer_range: [allHairpins[0].layerIndex, allHairpins[allHairpins.length - 1].layerIndex],
+            z_range: [round2(allHairpins[0].z), round2(allHairpins[allHairpins.length - 1].z)],
+            bounds_mm: { min: [round2(worst.minX), round2(worst.minY)], max: [round2(worst.maxX), round2(worst.maxY)] },
+            max_unsupported_span_mm: round2(worst.pathLenMm),
+            unsupported_length_mm: round2(totalFreeAirMm),
+            span_count: allHairpins.length,
+            detail: `Layer ${worst.layerIndex} (Z=${round2(worst.z)} mm) reverses direction in mid-air across an open gap (${round2(worst.pathLenMm)} mm unsupported path returning within ${round2(worst.chordMm)} mm of its start, ${round2(worst.freeAirLenMm)} mm without prior adjacent support${worstLayerCount > 1 ? ` and ${worstLayerCount} returns on this layer` : ""}).`,
+            action: "Rotate the part or bridge direction so strands span the narrowest gap directly, or support the underside if surface quality matters.",
+        });
+    }
     // 3. Fast solid infill printed immediately atop a fragile external bridge.
     if (fastOverlayAlerts.length && severeBridges.length) {
         const first = fastOverlayAlerts[0];
@@ -1357,16 +1610,23 @@ export function analyzeSlicedGcode(gcode, options = {}) {
         });
     }
     // 4. Dormant filament_bridge_speed override (only when there IS a real external bridge).
-    if (severeBridges.length &&
-        filamentBridgeSpeed !== undefined &&
-        bridgeSpeed !== undefined &&
-        overrideProcessOverhang === false &&
-        bridgeSpeed > filamentBridgeSpeed + 5) {
+    const depositingTools = [...toolDepositedLen.keys()].sort((a, b) => a - b).map(toolSettings);
+    const shared = (key) => {
+        const first = depositingTools[0]?.[key];
+        return depositingTools.every(t => t[key] === first) ? first : undefined;
+    };
+    const bridgeTools = new Set(severeBridges.map(r => r.tool));
+    for (const settings of depositingTools) {
+        const filamentBridgeSpeed = settings.filament_bridge_speed_mms;
+        if (!bridgeTools.has(settings.tool) || filamentBridgeSpeed === undefined ||
+            bridgeSpeed === undefined || settings.override_process_overhang_speed !== false ||
+            bridgeSpeed <= filamentBridgeSpeed + 5)
+            continue;
         findings.push({
-            id: "dormant-bridge-speed",
+            id: bridgeTools.size > 1 ? `dormant-bridge-speed-T${settings.tool}` : "dormant-bridge-speed",
             code: "dormant_bridge_speed_override",
             severity: "advisory",
-            detail: `Filament profile sets filament_bridge_speed=${filamentBridgeSpeed} mm/s, but override_process_overhang_speed=0 let process bridge_speed=${bridgeSpeed} mm/s win on this unsupported bridge.`,
+            detail: `T${settings.tool} filament profile sets filament_bridge_speed=${filamentBridgeSpeed} mm/s, but override_process_overhang_speed=0 let process bridge_speed=${bridgeSpeed} mm/s win on this unsupported bridge.`,
             action: "Lower process bridge_speed (not blanket overhang overrides) if an intentional bridge is kept.",
         });
     }
@@ -1397,10 +1657,9 @@ export function analyzeSlicedGcode(gcode, options = {}) {
         }
     }
     // 6. PETG + same-layer crossing infill advisory.
-    if (materials.some(m => /PETG|PET-G/i.test(m)) &&
-        infillPattern &&
+    if (infillPattern &&
         CROSSING_INFILL_PATTERNS.has(infillPattern) &&
-        sparseInfillLengthMm >= 500) {
+        petgSparseInfillLengthMm >= 500) {
         findings.push({
             id: "petg-crossing-infill",
             code: "petg_crossing_infill",
@@ -1449,17 +1708,19 @@ export function analyzeSlicedGcode(gcode, options = {}) {
             skip_object_ready: objectCountFromGcode >= 2 && labelEnabledFromGcode,
         },
         resolved_process: {
-            material,
+            material: shared("material"),
+            depositing_tools: depositingTools,
             nozzle_diameter_mm: nozzleDiam,
             layer_height_mm: layerHeight,
-            nozzle_temp_c: nozzleTemp,
-            bed_temp_c: bedTemp,
+            nozzle_temp_c: shared("nozzle_temp_c"),
+            bed_temp_c: shared("bed_temp_c"),
             support_enabled: supportEnabled,
             support_used: supportUsedInGcode,
             sparse_infill_pattern: infillPattern,
+            ...(construction ? { construction, construction_note: sectionNote(construction) } : {}),
             bridge_speed_mms: bridgeSpeed,
-            filament_bridge_speed_mms: filamentBridgeSpeed,
-            override_process_overhang_speed: overrideProcessOverhang,
+            filament_bridge_speed_mms: shared("filament_bridge_speed_mms"),
+            override_process_overhang_speed: shared("override_process_overhang_speed"),
             thick_bridges: thickBridges,
             sustained_max_mvs_mm3s: sustainedMaxMvs > 0 ? round2(sustainedMaxMvs) : undefined,
             peak_first_layer_mvs_mm3s: peakFirstLayerMvs > 0 ? round2(peakFirstLayerMvs) : undefined,
@@ -1511,6 +1772,9 @@ export async function analyzeSlicedArtifact(filePath, options = {}) {
         const sha256 = createHash("sha256").update(bytes).digest("hex");
         if (/\.3mf$/i.test(filePath)) {
             const zip = await JSZip.loadAsync(bytes);
+            // A bad or oversized local settings file affects only the scope of
+            // these defaults. It cannot suppress the existing toolpath checks.
+            const regionalSectionSettings = await inspectedRegions(bytes, options.regionalSectionSettings);
             let projectSettings;
             const cfgEntry = zip.file("Metadata/project_settings.config");
             if (cfgEntry) {
@@ -1547,6 +1811,7 @@ export async function analyzeSlicedArtifact(filePath, options = {}) {
                     plateIndex: pIdx,
                     artifactSha256: sha256,
                     projectSettings,
+                    regionalSectionSettings,
                     sliceInfoXml,
                 });
             };
@@ -1587,6 +1852,9 @@ export async function analyzeSlicedArtifact(filePath, options = {}) {
                         .join(" ");
                     return {
                         ...primary,
+                        // An aggregate report must not lend plate 1's bending
+                        // inputs to the other plates in a kit.
+                        resolved_process: { ...primary.resolved_process, construction: undefined, construction_note: undefined },
                         plates_checked: plateNums,
                         coverage: worstCov,
                         verdict: worstVer,

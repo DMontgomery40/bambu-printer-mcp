@@ -1,3 +1,4 @@
+import { type NativeNotice } from "../slicer/slice-notices.js";
 /**
  * What a client shows about a sliced file, read here so it never parses slicer formats itself (Counterpart PRD
  * §8.0 item 9): the selected plate's estimate and slice settings, and how many printable plates the file has.
@@ -30,7 +31,8 @@ export interface SlicerReport {
     message?: string;
     slicer_message?: string;
     plate_count?: number;
+    advice?: string;
 }
 /** A refusal's report: the plain sentence, and the slicer's words kept beside it. */
 export declare function refusalReport(words: string): SlicerReport;
-export declare function slicerReport(result: unknown): SlicerReport | undefined;
+export declare function slicerReport(result: unknown, notices?: NativeNotice[]): SlicerReport | undefined;

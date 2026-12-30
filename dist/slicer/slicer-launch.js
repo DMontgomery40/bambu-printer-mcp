@@ -35,7 +35,9 @@ export async function prepareSlicerLaunch(slicerType, tempDir, platform = proces
     await fs.promises.mkdir(tempDir, { recursive: true });
     const home = await fs.promises.mkdtemp(path.join(tempDir, "slicer-home-"));
     return {
-        env: { ...process.env, CFFIXED_USER_HOME: home },
+        // Studio writes its recovery files to TMPDIR/bamboo_model even in CLI
+        // mode. Scope them to this slice so concurrent jobs never share backups.
+        env: { ...process.env, CFFIXED_USER_HOME: home, TMPDIR: home, TMP: home, TEMP: home },
         stallSeconds: slicerStallSeconds(),
         cleanup: () => fs.promises.rm(home, { recursive: true, force: true }).catch(() => undefined),
     };
@@ -147,4 +149,26 @@ export function stalledSlicerError(slicerType, seconds) {
     return new SlicerStalled(`${name} stopped slicing: it used no processor time and wrote nothing for ${seconds} seconds, which is what it does ` +
         `while it waits on a window nobody can answer, such as a question it asks after a crash. It was stopped, and nothing ` +
         `was sent to the printer. Open ${name} once, answer any question it shows, quit it, then slice again.`);
+}
+/**
+ * The CLI can exit and close both pipes while a helper in its process
+ * group is still exiting. Only inspect a group we have already stopped.
+ * Signal 0 checks existence without signalling a new process. Bound the
+ * drain because a host's init can leave a zombie visible indefinitely.
+ */
+export async function drainStoppedSlicerGroup(pid) {
+    if (process.platform === "win32" || pid === undefined || !Number.isSafeInteger(pid) || pid <= 1)
+        return;
+    for (const ms of [10, 20, 40, 80, 160, 320, 370]) {
+        try {
+            process.kill(-pid, 0);
+        }
+        catch (error) {
+            if (error.code !== "ESRCH") {
+                console.error("Could not check the stopped slicer group", error);
+            }
+            return;
+        }
+        await new Promise(resolve => setTimeout(resolve, ms));
+    }
 }

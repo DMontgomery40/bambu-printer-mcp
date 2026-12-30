@@ -1,6 +1,11 @@
+import { type NativeNotice } from "../slicer/slice-notices.js";
+import type { RegionalSetting } from "../slicer/section-settings.js";
+import { type SlicePlan } from "../slicer/process-slice.js";
 import { type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
+import { type InsertPlan } from "../slicer/insert-check.js";
 import type * as THREE from 'three';
 import { EventEmitter } from 'events';
+import { type SliceProbe } from '../slicer/slice-cache.js';
 import { type ProcessOverrides } from '../slicer/process-overrides.js';
 export type ProgressCallback = (progress: number, message?: string) => void;
 export type OperationResult = {
@@ -55,7 +60,15 @@ export interface BambuSliceOptions {
     skipModifiedGcodes?: boolean;
     slicePlate?: number;
     processOverrides?: ProcessOverrides;
+    /** Internal. One-based active finish slots, empty for a common process. */
+    clearSlots?: number[];
+    cacheOnly?: boolean;
+    probe?: SliceProbe;
+    insertMaps?: boolean;
     pauseAtLayers?: number[];
+    fixedInsertLayout?: boolean;
+    /** The initial project still owns filament declarations if Studio reopens its native plate for a pause. */
+    originalFilamentProject?: string;
     customGcodesFile?: string;
 }
 /** Bambu Studio's or OrcaSlicer's own result.json, parsed verbatim. */
@@ -63,6 +76,10 @@ export type SlicerResult = Record<string, unknown>;
 /** A sliced file, with the slicer's own result.json when it wrote one. */
 export type SliceOutput = {
     path: string;
+    insert_plan?: InsertPlan;
+    process_plan?: SlicePlan;
+    source_regions?: RegionalSetting[];
+    notices?: NativeNotice[];
     slicer_result?: SlicerResult;
 };
 /**

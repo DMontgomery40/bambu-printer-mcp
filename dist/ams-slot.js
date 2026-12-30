@@ -9,7 +9,7 @@
  * A declaration only records what the caller said. It does not prove what is physically loaded.
  */
 import { AMS_3H, h3cTrayIndex } from "./ams-rack.js";
-import { isDualNozzleModel, normalizeModel } from "./safety/limits.js";
+import { isDualNozzleModel, normalizeModel, MACHINE_LIMITS, validateTemperature } from "./safety/limits.js";
 import { reportedAt, trayIdNumber } from "./counterpart/tray-presence.js";
 export const AMS_SLOT_DECLARATION_NOTE = "Manual declaration: the printer stores what was sent. Without RFID it does not prove which filament is physically loaded.";
 /** Bambu Studio VIRTUAL_TRAY_MAIN_ID / VIRTUAL_TRAY_DEPUTY_ID. */
@@ -65,9 +65,9 @@ export function readSpoolName(value) {
 }
 /**
  * Build the filament fields from a resolved profile and/or explicit arguments. Explicit
- * arguments win over the profile. Temperatures are integers with 0 < min <= max <= 300.
+ * arguments win over the profile. Use the identified machine ceiling. Without model evidence preserve the legacy 300 °C maximum.
  */
-export function buildAmsSlotRequest(args, profile) {
+export function buildAmsSlotRequest(args, profile, machine) {
     const target = parseAmsSlotTarget(args);
     if (args.clear !== undefined && typeof args.clear !== "boolean")
         throw new Error("clear must be a boolean.");
@@ -96,8 +96,12 @@ export function buildAmsSlotRequest(args, profile) {
     if (args.color === undefined)
         throw new Error("color is required (#RRGGBB): it is part of how slicers match a slot.");
     const color = normalizeTrayColor(args.color);
-    const tempMin = integerIn(args.nozzle_temp_min ?? profile?.tempLow, "nozzle_temp_min", 1, 300);
-    const tempMax = integerIn(args.nozzle_temp_max ?? profile?.tempHigh, "nozzle_temp_max", 1, 300);
+    const model = normalizeModel(machine);
+    const limit = model ? MACHINE_LIMITS[model].nozzle : 300;
+    const tempMin = integerIn(args.nozzle_temp_min ?? profile?.tempLow, "nozzle_temp_min", 1, limit);
+    const tempMax = integerIn(args.nozzle_temp_max ?? profile?.tempHigh, "nozzle_temp_max", 1, limit);
+    if (tempMax > 300)
+        validateTemperature("nozzle", tempMax, model, [trayType]);
     if (tempMin > tempMax)
         throw new Error("nozzle_temp_min must not be above nozzle_temp_max.");
     // A hand-given filament id carries the profile's setting id only when it is that profile's own filament id.
@@ -130,6 +134,9 @@ export function amsSlotWireIds(target, model) {
 export function buildAmsSlotPayload(request, model, sequenceId) {
     const ids = amsSlotWireIds(request.target, model);
     const f = request.filament;
+    // The observed machine, not only the configured serial, must support a high-temperature declaration.
+    if (f.tempMax > 300)
+        validateTemperature("nozzle", f.tempMax, model, [f.trayType]);
     return {
         print: {
             command: "ams_filament_setting",

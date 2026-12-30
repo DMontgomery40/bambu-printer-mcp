@@ -23,6 +23,7 @@
  * BBL only. Other vendors are out of scope and rejected explicitly so we
  * fail loud rather than producing dangerous gcode for hardware we don't own.
  */
+import { type PlateRect } from "./prime-tower-placement.js";
 import { type FilamentNozzle, type StudioFlow } from "../h3c-nozzles.js";
 export type ProfileKind = "machine" | "process" | "filament";
 export interface FlattenedProfiles {
@@ -84,6 +85,8 @@ export interface FlattenOptions {
         wipe_tower_x?: unknown;
         wipe_tower_y?: unknown;
     };
+    /** Transformed XY object bounding boxes on the selected plate, for collision-free prime tower placement. */
+    plateFootprints?: PlateRect[];
 }
 interface IndexedProfile {
     filePath: string;

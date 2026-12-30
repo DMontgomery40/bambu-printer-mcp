@@ -1,6 +1,86 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+const DEFAULT_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+const DEFAULT_TRUNCATE_HEAD_BYTES = 8 * 1024;
+const DEFAULT_TRUNCATE_TAIL_BYTES = 180 * 1024;
+/** Strictly bounded stream accumulator: O(1) memory and O(1) work per chunk. */
+class BoundedStream {
+    constructor(mode, maxBytes) {
+        this.headChunks = [];
+        this.headBytes = 0;
+        this.tailChunks = [];
+        this.tailBytes = 0;
+        this.totalBytes = 0;
+        this.truncated = false;
+        this.mode = mode;
+        if (mode === "fail") {
+            this.maxBytes = maxBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+            this.headLimit = this.maxBytes;
+            this.tailLimit = 0;
+        }
+        else {
+            const cap = Math.max(256, maxBytes ?? (DEFAULT_TRUNCATE_HEAD_BYTES + DEFAULT_TRUNCATE_TAIL_BYTES));
+            this.maxBytes = cap;
+            this.headLimit = Math.min(DEFAULT_TRUNCATE_HEAD_BYTES, Math.floor(cap / 4));
+            this.tailLimit = Math.max(128, cap - this.headLimit);
+        }
+    }
+    /** Returns false when fail-mode limit is exceeded. */
+    push(chunk) {
+        if (!chunk.length)
+            return true;
+        this.totalBytes += chunk.length;
+        if (this.mode === "fail") {
+            if (this.totalBytes > this.maxBytes)
+                return false;
+            this.headChunks.push(chunk);
+            this.headBytes += chunk.length;
+            return true;
+        }
+        let rest = chunk;
+        if (this.headBytes < this.headLimit) {
+            const take = Math.min(rest.length, this.headLimit - this.headBytes);
+            this.headChunks.push(take === rest.length ? rest : rest.subarray(0, take));
+            this.headBytes += take;
+            rest = take === rest.length ? Buffer.alloc(0) : rest.subarray(take);
+        }
+        if (!rest.length)
+            return true;
+        if (rest.length >= this.tailLimit) {
+            this.tailChunks = [rest.subarray(rest.length - this.tailLimit)];
+            this.tailBytes = this.tailLimit;
+            this.truncated = this.totalBytes > this.headLimit + this.tailLimit;
+            return true;
+        }
+        this.tailChunks.push(rest);
+        this.tailBytes += rest.length;
+        while (this.tailBytes > this.tailLimit && this.tailChunks.length > 0) {
+            const excess = this.tailBytes - this.tailLimit;
+            const first = this.tailChunks[0];
+            if (first.length <= excess) {
+                this.tailChunks.shift();
+                this.tailBytes -= first.length;
+            }
+            else {
+                this.tailChunks[0] = first.subarray(excess);
+                this.tailBytes -= excess;
+            }
+            this.truncated = true;
+        }
+        return true;
+    }
+    text() {
+        const head = Buffer.concat(this.headChunks, this.headBytes).toString("utf8");
+        if (this.mode === "fail" || this.tailBytes === 0)
+            return head;
+        const tail = Buffer.concat(this.tailChunks, this.tailBytes).toString("utf8");
+        if (!this.truncated)
+            return head + tail;
+        const omitted = Math.max(0, this.totalBytes - this.headBytes - this.tailBytes);
+        return `${head}\n...[output truncated: omitted ${omitted} bytes]...\n${tail}`;
+    }
+}
 /** No shell, no inherited printer/provider environment, bounded output, and kill the entire dispatched group. */
 export function runCadProcess(file, args, options) {
     return new Promise((resolve, reject) => {
@@ -11,7 +91,9 @@ export function runCadProcess(file, args, options) {
             stdio: [options.exportsReady ? "pipe" : "ignore", "pipe", "pipe"],
             detached: process.platform !== "win32",
         });
-        let stdout = "", stderr = "", failure;
+        const stdoutBuf = new BoundedStream(options.stdoutOverflow ?? "fail", options.maxOutputBytes);
+        const stderrBuf = new BoundedStream("truncate", options.maxOutputBytes);
+        let failure;
         const kill = () => {
             try {
                 if (child.pid)
@@ -36,14 +118,11 @@ export function runCadProcess(file, args, options) {
                 stop(new Error("CAD build failed before inspection.")); });
         }
         child.stdout.on("data", (b) => {
-            stdout += b.toString();
-            if (Buffer.byteLength(stdout) > 2 * 1024 * 1024)
+            if (!stdoutBuf.push(Buffer.isBuffer(b) ? b : Buffer.from(b)))
                 stop(new Error("CAD process exceeded its output limit."));
         });
         child.stderr.on("data", (b) => {
-            stderr += b.toString();
-            if (Buffer.byteLength(stderr) > 2 * 1024 * 1024)
-                stop(new Error("CAD diagnostics exceeded their output limit."));
+            stderrBuf.push(Buffer.isBuffer(b) ? b : Buffer.from(b));
         });
         child.once("error", (e) => {
             failure = e;
@@ -52,12 +131,19 @@ export function runCadProcess(file, args, options) {
             clearTimeout(timer);
             options.signal?.removeEventListener("abort", abort);
             kill();
+            const stdout = stdoutBuf.text();
+            const stderr = stderrBuf.text();
             if (failure)
                 reject(failure);
             else if (code !== 0)
                 reject(new Error(`CAD process failed (${code}): ${(stderr || stdout).slice(-6000)}`));
             else
-                resolve({ stdout, stderr });
+                resolve({
+                    stdout,
+                    stderr,
+                    ...(stdoutBuf.truncated ? { stdoutTruncated: true } : {}),
+                    ...(stderrBuf.truncated ? { stderrTruncated: true } : {}),
+                });
         });
     });
 }

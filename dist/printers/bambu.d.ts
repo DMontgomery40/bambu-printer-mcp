@@ -286,13 +286,14 @@ export declare class BambuImplementation {
         printRequested: boolean;
         inspected: boolean;
     } | {
+        jobName: string;
+        message: string;
+        insert_plan?: import("../slicer/insert-check.js").InsertPlan | undefined;
         status: string;
         uploaded: boolean;
         printRequested: boolean;
         dispatch: "unconfirmed" | "started";
         remotePath: string;
-        jobName: string;
-        message: string;
     }>;
     private printRawPrepared;
     /**
@@ -303,13 +304,14 @@ export declare class BambuImplementation {
      */
     private watchDispatch;
     startJob(host: string, serial: string, token: string, filename: string, bambuModel?: string, signal?: AbortSignal): Promise<{
+        jobName: string;
+        message: string;
+        insert_plan?: import("../slicer/insert-check.js").InsertPlan | undefined;
         status: string;
         uploaded: boolean;
         printRequested: boolean;
         dispatch: "unconfirmed" | "started";
         remotePath: string;
-        jobName: string;
-        message: string;
     }>;
     private ftpDownload;
     /**

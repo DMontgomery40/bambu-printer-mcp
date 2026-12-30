@@ -4,6 +4,7 @@
  * resolved, using Bambu Studio/Orca keys and their string forms ("0.2", "2",
  * "15%"), so the machine preset and every other process value stay as resolved.
  */
+import { applyPlan, intent } from "./process-plan.js";
 export const PROCESS_OVERRIDE_KEYS = ["layer_height", "wall_loops", "sparse_infill_density", "enable_support", "support_type", "support_threshold_angle"];
 /** Minimums from a strength choice: the resolved process keeps its own value when it is already higher. */
 export const PROCESS_FLOOR_KEYS = ["wall_loops_floor", "sparse_infill_density_floor"];
@@ -12,6 +13,12 @@ export const SUPPORT_TYPES = ["normal(auto)", "tree(auto)", "normal(manual)", "t
 /** Validate the tool arguments; undefined when none are given. */
 export function parseProcessOverrides(args, nozzleDiameter) {
     const overrides = {};
+    if (args?.process_intent !== undefined) {
+        const plan = intent(args.process_intent);
+        if (plan.trial && plan.trial !== "preset" && nozzleDiameter !== 0.4)
+            throw new Error("The selected 0.4 mm trial is not transferable to this nozzle. Use the resolved preset.");
+        overrides.process_intent = JSON.stringify(plan);
+    }
     const layerHeight = args?.layer_height;
     if (layerHeight !== undefined) {
         if (typeof layerHeight !== "number" || !Number.isFinite(layerHeight) || layerHeight <= 0 ||
@@ -65,7 +72,7 @@ export function parseProcessOverrides(args, nozzleDiameter) {
 }
 /** The process profile with the overrides written over its values. */
 export function applyProcessOverrides(profile, overrides, slicer) {
-    const { wall_loops_floor: wallFloor, sparse_infill_density_floor: densityFloor, ...exact } = overrides;
+    const { process_intent, wall_loops_floor: wallFloor, sparse_infill_density_floor: densityFloor, ...exact } = overrides;
     const out = { ...profile };
     const number = (value) => {
         const parsed = Number.parseFloat(String(Array.isArray(value) ? value[0] : value ?? ""));
@@ -77,11 +84,11 @@ export function applyProcessOverrides(profile, overrides, slicer) {
         out.sparse_infill_density = densityFloor;
     // At 100% the slicer only accepts sparse patterns it can also use on a top surface.
     // Studio offers Rectilinear here in its UI. Its preset spells that "zig-zag", distinct from "zigzag".
-    if (exact.sparse_infill_density === "100%") {
+    if ((exact.sparse_infill_density ?? densityFloor) === "100%") {
         const rectilinear = slicer === "bambustudio" ? "zig-zag" : "rectilinear";
         const solid = [rectilinear, "concentric", "alignedrectilinear", "hilbertcurve", "archimedeanchords", "octagramspiral"];
         if (!solid.includes(String(out.sparse_infill_pattern)))
             out.sparse_infill_pattern = rectilinear;
     }
-    return { ...out, ...exact };
+    return { ...applyPlan(out, process_intent, slicer === "bambustudio", exact), ...exact };
 }

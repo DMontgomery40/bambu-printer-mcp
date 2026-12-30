@@ -24,6 +24,7 @@
  * fail loud rather than producing dangerous gcode for hardware we don't own.
  */
 
+import { chooseClearPrimeTowerPosition, type PlateRect } from "./prime-tower-placement.js";
 import { FilamentSlotsError } from "../refusal.js";
 import fs from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
@@ -92,6 +93,8 @@ export interface FlattenOptions {
   filamentColours?: (string | undefined)[];
   /** Saved per-plate positions, used only when the process sets no position. */
   projectTowerPosition?: { wipe_tower_x?: unknown; wipe_tower_y?: unknown };
+  /** Transformed XY object bounding boxes on the selected plate, for collision-free prime tower placement. */
+  plateFootprints?: PlateRect[];
 }
 
 interface IndexedProfile {
@@ -935,6 +938,13 @@ export async function flattenForCli(opts: FlattenOptions): Promise<FlattenedProf
   applyBedType(processFlat, opts.bedType);
   if (processFlat["wipe_tower_x"] === undefined && processFlat["wipe_tower_y"] === undefined) {
     Object.assign(processFlat, opts.projectTowerPosition);
+  }
+  if (opts.plateFootprints?.length) {
+    const clear = chooseClearPrimeTowerPosition(machineFlat, processFlat, opts.plateFootprints, filamentFlats.length);
+    if (clear) {
+      processFlat["wipe_tower_x"] = [String(clear.x)];
+      processFlat["wipe_tower_y"] = [String(clear.y)];
+    }
   }
   placePrimeTowerForAllNozzles(machineFlat, processFlat);
 

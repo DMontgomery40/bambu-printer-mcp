@@ -67,9 +67,12 @@ export function supportedNozzle(diameter, flow) {
         return;
     return { diameter, flow };
 }
-export function readFilamentNozzles(value) {
-    if (!Array.isArray(value) || value.length < 1 || value.length > 9)
-        throw new Error("H3C needs one nozzle per project filament, up to nine.");
+/** Studio's FilamentGroup.cpp:19 (`ENUM_MAX_FILAMENT_NUM = 64`) caps project filaments at 64,
+ * while H3C carries at most 9 physical hotends. */
+export const H3C_MAX_PROJECT_FILAMENTS = 64;
+export function readFilamentNozzles(value, maxFilaments = H3C_MAX_PROJECT_FILAMENTS) {
+    if (!Array.isArray(value) || value.length < 1 || value.length > maxFilaments)
+        throw new Error(`H3C needs one nozzle per project filament, up to ${maxFilaments}.`);
     return Array.from(value, (entry, i) => {
         const nozzle = entry && typeof entry === "object" && !Array.isArray(entry) &&
             Object.keys(entry).every(key => key === "diameter" || key === "flow") &&
@@ -100,6 +103,8 @@ export function is285Filament(diameter) {
  * tray numbers only enter the job at print time. Studio parses strings
  * with semicolons but parses the enum and numeric vectors with commas. */
 export function h3cNozzleArgs(nozzles) {
+    if (nozzles.length > 9)
+        throw new Error("H3C Nozzle Manual slicing supports at most 9 hotends.");
     const diameters = nozzles.map(n => n.diameter);
     const mixed = new Set(diameters).size > 1;
     return [
