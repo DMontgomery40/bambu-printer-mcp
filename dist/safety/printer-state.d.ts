@@ -60,7 +60,7 @@ export declare function finiteNumber(value: unknown): number | undefined;
 export declare const TASK_CANCELLED = 50348044;
 export declare const CANCELLED_JOB_MODELS: ReadonlySet<string>;
 /**
- * X2D, H2C, H2D, H3C and P2S retain FAILED after a canceled job.
+ * X1C, X2D, H2C, H2D, H3C and P2S retain FAILED after a canceled job.
  * Bambu Studio classifies FAILED as a finished job; its v02.08.02.61
  * hms_en_20P table (926a7192574bcb9b3a732e1ec59a46d79cb45466)
  * calls 0300400C "The task was canceled."
