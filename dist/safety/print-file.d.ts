@@ -39,4 +39,5 @@ export declare function inspectPrintFile(filePath: string, options: {
     nozzleDiameters?: number[];
     plateIndex?: number;
     bedType?: string;
+    bedTypeSource?: string;
 }): Promise<PrintFileInspection>;

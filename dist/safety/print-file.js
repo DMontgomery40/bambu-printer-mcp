@@ -26,6 +26,7 @@ const BED_NAMES = {
     hot_plate: ['high temp plate', 'smooth pei plate', 'smooth pei plate / high temp plate', 'high temperature plate'],
     textured_plate: ['textured pei plate'],
     supertack_plate: ['supertack plate', 'bambu cool plate supertack', 'cool plate supertack'],
+    '3d_effect_plate': ['3d effect plate', '3deffect'],
 };
 const BED_TOKENS = new Map(Object.entries(BED_NAMES).flatMap(([token, names]) => [token, ...names].map(name => [name.replace(/[_-]/g, ' '), token])));
 function normalizeBed(value) {
@@ -543,8 +544,21 @@ export async function inspectPrintFile(filePath, options) {
     }
     const bedValues = metadataValues([...metadata, plate], ['curr_bed_type', 'bed_type']);
     const bedType = bedValues.length ? consistent(bedValues, normalizeBed, 'bed type') : undefined;
-    if (options.bedType && (!bedType || normalizeBed(options.bedType) !== bedType))
-        return fail('selected bed type cannot be verified or contradicts the sliced file; re-slice with the intended bed');
+    if (options.bedType) {
+        const expectedBed = normalizeBed(options.bedType);
+        const source = options.bedTypeSource ? `${options.bedTypeSource} (${options.bedType})` : options.bedType;
+        if (!bedType) {
+            return fail(`selected bed type ${source} cannot be verified because the sliced file declares no bed type; re-slice with the intended bed`);
+        }
+        if (expectedBed !== bedType) {
+            const suggestedBed = bedType === 'eng_plate' ? 'engineering_plate' : bedType;
+            const supportedBed = Object.prototype.hasOwnProperty.call(BED_NAMES, bedType);
+            const hint = supportedBed && options.bedTypeSource && options.bedTypeSource !== 'bed_type argument'
+                ? `pass bed_type: "${suggestedBed}" if that plate is installed, or re-slice with the intended bed`
+                : 're-slice with the intended bed';
+            return fail(`selected bed type ${source} contradicts the sliced file (${suggestedBed}); ${hint}`);
+        }
+    }
     validateBounds(metadata, model, plate);
     const used = new Set();
     const requirePosition = (position) => {
