@@ -1,11 +1,32 @@
 /**
- * Lightweight, comment-aware, quote-aware XML lexical scanner for 3MF metadata files.
+ * Lightweight, comment-aware, quote-aware, DTD-aware XML lexical scanner for 3MF metadata files.
  * Avoids regex pitfalls such as `>` inside attribute values, single-quoted attributes,
- * commented-out elements (`<!-- </plate> -->`, `<!-- <build> -->`), and self-closing
+ * commented-out elements (`<!-- </plate> -->`, `<!-- </resources><build> -->`), DTD internal
+ * subsets (`<!DOCTYPE ... [ <!ENTITY ...> ]>`), namespaced attribute shadowing, and self-closing
  * sibling tags (`<part/>` followed by `<part>...</part>`).
  */
 export function stripXmlComments(xml) {
     return xml.includes("<!--") ? xml.replace(/<!--[\s\S]*?-->/g, "") : xml;
+}
+/** Applies non-overlapping string splices in O(n) time by collecting retained spans and joining once. */
+export function applyXmlSplices(xml, splices) {
+    if (!splices.length)
+        return xml;
+    const ordered = splices.length > 1 ? [...splices].sort((a, b) => a.start - b.start) : splices;
+    const chunks = [];
+    let cursor = 0;
+    for (const s of ordered) {
+        if (s.start < cursor)
+            continue;
+        if (s.start > cursor)
+            chunks.push(xml.slice(cursor, s.start));
+        if (s.text)
+            chunks.push(s.text);
+        cursor = s.end;
+    }
+    if (cursor < xml.length)
+        chunks.push(xml.slice(cursor));
+    return chunks.join("");
 }
 function isNameChar(code) {
     return ((code >= 65 && code <= 90) || // A-Z
@@ -26,7 +47,99 @@ function isNameStart(code) {
 function isWs(code) {
     return code === 32 || code === 9 || code === 10 || code === 13;
 }
-/** Scans real XML open, self-closing, and close tags, skipping comments, CDATA, PIs, and declarations. */
+/**
+ * Skips an XML declaration (`<!DOCTYPE ...>`, `<!ENTITY ...>`, etc.) starting at `lt`,
+ * honoring quoted strings, comments inside DTD subsets, and `[ ... ]` internal DTD subsets.
+ */
+function skipXmlDeclaration(xml, lt) {
+    const n = xml.length;
+    let p = lt + 2;
+    let bracketDepth = 0;
+    let quote = 0;
+    while (p < n) {
+        const ch = xml.charCodeAt(p);
+        if (quote !== 0) {
+            if (ch === quote)
+                quote = 0;
+            p++;
+            continue;
+        }
+        if (ch === 60 && xml.startsWith("<!--", p)) {
+            const end = xml.indexOf("-->", p + 4);
+            if (end === -1)
+                return n;
+            p = end + 3;
+            continue;
+        }
+        if (ch === 60 && xml.startsWith("<?", p)) {
+            const end = xml.indexOf("?>", p + 2);
+            if (end === -1)
+                return n;
+            p = end + 2;
+            continue;
+        }
+        if (ch === 34 || ch === 39) {
+            quote = ch;
+        }
+        else if (ch === 91) {
+            bracketDepth++;
+        }
+        else if (ch === 93) {
+            if (bracketDepth > 0)
+                bracketDepth--;
+        }
+        else if (ch === 62 && bracketDepth === 0) {
+            return p + 1;
+        }
+        p++;
+    }
+    return n;
+}
+function skipXmlDeclarationBuf(buf, lt) {
+    const n = buf.length;
+    let p = lt + 2;
+    let bracketDepth = 0;
+    let quote = 0;
+    while (p < n) {
+        const ch = buf[p];
+        if (quote !== 0) {
+            if (ch === quote)
+                quote = 0;
+            p++;
+            continue;
+        }
+        if (ch === 60 && p + 3 < n && buf[p + 1] === 33 && buf[p + 2] === 45 && buf[p + 3] === 45) {
+            const end = buf.indexOf("-->", p + 4);
+            if (end === -1)
+                return n;
+            p = end + 3;
+            continue;
+        }
+        if (ch === 60 && p + 1 < n && buf[p + 1] === 63) {
+            const end = buf.indexOf("?>", p + 2);
+            if (end === -1)
+                return n;
+            p = end + 2;
+            continue;
+        }
+        if (ch === 34 || ch === 39) {
+            quote = ch;
+        }
+        else if (ch === 91) {
+            bracketDepth++;
+        }
+        else if (ch === 93) {
+            if (bracketDepth > 0)
+                bracketDepth--;
+        }
+        else if (ch === 62 && bracketDepth === 0) {
+            return p + 1;
+        }
+        p++;
+    }
+    return n;
+}
+/** Scans real XML open, self-closing, and close tags, skipping comments, CDATA, PIs, and declarations/DTD subsets. */
 export function scanXmlTags(xml) {
     const tags = [];
     const n = xml.length;
@@ -51,8 +164,7 @@ export function scanXmlTags(xml) {
             continue;
         }
         if (xml.startsWith("<!", lt)) {
-            const end = xml.indexOf(">", lt + 2);
-            i = end === -1 ? n : end + 1;
+            i = skipXmlDeclaration(xml, lt);
             continue;
         }
         if (xml.charCodeAt(lt + 1) === 47) {
@@ -117,9 +229,20 @@ export function scanXmlTags(xml) {
     }
     return tags;
 }
-/** Lexically parses an XML attribute string into exact-name and local-name lookups (handles single/double quotes and `>` inside values). */
-export function parseXmlAttrs(attrsText, caseInsensitive = false) {
-    const map = new Map();
+/**
+ * Lexically parses an XML attribute string into exact-name lookups (handles single/double quotes,
+ * arbitrary whitespace around `=`, and `>` inside values).
+ * Exact attribute names ALWAYS take precedence over namespace-prefixed attributes, and local-name
+ * namespace fallback is opt-in per attribute via `namespaceFallback` (e.g. `p:path` -> `path`).
+ */
+export function parseXmlAttrs(attrsText, options = false) {
+    const caseInsensitive = typeof options === "boolean" ? options : (options.caseInsensitive ?? false);
+    const rawFallback = typeof options === "boolean" ? undefined : options.namespaceFallback;
+    const fallbackSet = rawFallback?.length
+        ? new Set(caseInsensitive ? rawFallback.map((k) => k.toLowerCase()) : rawFallback)
+        : undefined;
+    const exact = new Map();
+    const nsFallback = fallbackSet ? new Map() : undefined;
     const n = attrsText.length;
     let i = 0;
     while (i < n) {
@@ -153,22 +276,31 @@ export function parseXmlAttrs(attrsText, caseInsensitive = false) {
             break;
         const val = attrsText.slice(valStart, valEnd);
         const key = caseInsensitive ? rawName.toLowerCase() : rawName;
-        if (!map.has(key))
-            map.set(key, val);
-        const colon = key.indexOf(":");
-        if (colon >= 0) {
-            const local = key.slice(colon + 1);
-            if (!map.has(local))
-                map.set(local, val);
+        if (!exact.has(key))
+            exact.set(key, val);
+        if (fallbackSet && nsFallback) {
+            const colon = key.indexOf(":");
+            if (colon >= 0) {
+                const local = key.slice(colon + 1);
+                if (fallbackSet.has(local) && !nsFallback.has(local))
+                    nsFallback.set(local, val);
+            }
         }
         i = valEnd + 1;
     }
-    return map;
+    if (nsFallback) {
+        for (const [local, val] of nsFallback) {
+            if (!exact.has(local))
+                exact.set(local, val);
+        }
+    }
+    return exact;
 }
-export function readXmlAttr(attrsText, name, caseInsensitive = false) {
-    return parseXmlAttrs(attrsText, caseInsensitive).get(caseInsensitive ? name.toLowerCase() : name);
+export function readXmlAttr(attrsText, name, options = false) {
+    const caseInsensitive = typeof options === "boolean" ? options : (options.caseInsensitive ?? false);
+    return parseXmlAttrs(attrsText, options).get(caseInsensitive ? name.toLowerCase() : name);
 }
-/** Replaces the quoted value of an attribute in an opening or self-closing XML tag while preserving tag structure and quote style. */
+/** Replaces the quoted value of an exact attribute in an opening or self-closing XML tag while preserving tag structure and quote style. */
 export function replaceXmlAttrValue(tagText, attrName, newValue) {
     const n = tagText.length;
     let i = 1;
@@ -210,7 +342,7 @@ export function replaceXmlAttrValue(tagText, attrName, newValue) {
     }
     return tagText;
 }
-/** Extracts top-level (non-nested) elements matching `localName`, handling both self-closing and paired forms while ignoring comments. */
+/** Extracts top-level (non-nested) elements matching `localName`, handling both self-closing and paired forms while ignoring comments and DTDs. */
 export function extractXmlElements(xml, localName, caseInsensitive = false) {
     const target = caseInsensitive ? localName.toLowerCase() : localName;
     const elements = [];
@@ -259,7 +391,7 @@ export function extractXmlElements(xml, localName, caseInsensitive = false) {
     }
     return elements;
 }
-/** Collects `<metadata key="..." value="..."/>` values inside an XML block, skipping comments and handling arbitrary attribute order and `>` in values. */
+/** Collects `<metadata key="..." value="..."/>` values inside an XML block, skipping comments/DTDs and handling arbitrary attribute order and `>` in values. */
 export function readMetadataMap(block, caseInsensitive = false) {
     const map = new Map();
     for (const tag of scanXmlTags(block)) {
@@ -296,28 +428,188 @@ export function readMetadataValues(block, keyName, caseInsensitive = false) {
     }
     return out;
 }
-/** Extracts the last real (uncommented) `<build>...</build>` element from a 3MF model buffer, even when huge meshes precede it or comments follow it. */
+function bufAsciiEquals(buf, start, end, expected) {
+    if (end - start !== expected.length)
+        return false;
+    for (let i = 0; i < expected.length; i++) {
+        if (buf[start + i] !== expected.charCodeAt(i))
+            return false;
+    }
+    return true;
+}
+const CDATA_OPEN = Buffer.from("<![CDATA[");
+/**
+ * Lexically scans a raw 3MF `3D/3dmodel.model` UTF-8 buffer from byte 0 in O(n) time without
+ * converting huge meshes to JS strings, preserving exact comment, CDATA, and DTD lexical state.
+ */
+export function scan3mfModelBuffer(modelBytes) {
+    if (!modelBytes || !modelBytes.length) {
+        return { hasModel: false, hasMesh: false, hasComponent: false, hasBuildItem: false };
+    }
+    const buf = modelBytes;
+    const n = buf.length;
+    let i = 0;
+    let hasModel = false;
+    let hasMesh = false;
+    let hasComponent = false;
+    let hasBuildItem = false;
+    let buildDepth = 0;
+    let openBuild;
+    let lastBuildRange;
+    while (i < n) {
+        const lt = buf.indexOf(0x3c, i); // '<'
+        if (lt === -1)
+            break;
+        const next = lt + 1 < n ? buf[lt + 1] : 0;
+        if (next === 33) {
+            // '!' -> comment, CDATA, or DTD/declaration
+            if (lt + 3 < n && buf[lt + 2] === 45 && buf[lt + 3] === 45) {
+                const end = buf.indexOf("-->", lt + 4);
+                i = end === -1 ? n : end + 3;
+                continue;
+            }
+            if (lt + 8 < n && buf[lt + 2] === 91 && buf.subarray(lt, lt + 9).equals(CDATA_OPEN)) {
+                const end = buf.indexOf("]]>", lt + 9);
+                i = end === -1 ? n : end + 3;
+                continue;
+            }
+            i = skipXmlDeclarationBuf(buf, lt);
+            continue;
+        }
+        if (next === 63) {
+            // '<?' processing instruction
+            const end = buf.indexOf("?>", lt + 2);
+            i = end === -1 ? n : end + 2;
+            continue;
+        }
+        if (next === 47) {
+            // '</name>' closing tag
+            const gt = buf.indexOf(0x3e, lt + 2); // '>'
+            if (gt === -1)
+                break;
+            let ns = lt + 2;
+            let ne = gt;
+            while (ns < ne && isWs(buf[ns]))
+                ns++;
+            while (ne > ns && isWs(buf[ne - 1]))
+                ne--;
+            let localStart = ns;
+            for (let k = ns; k < ne; k++) {
+                if (buf[k] === 58) {
+                    localStart = k + 1;
+                    break;
+                }
+            }
+            if (buildDepth > 0 && bufAsciiEquals(buf, localStart, ne, "build")) {
+                buildDepth--;
+                if (buildDepth === 0 && openBuild) {
+                    lastBuildRange = { ...openBuild, bodyEnd: lt, end: gt + 1, selfClosing: false };
+                    openBuild = undefined;
+                }
+            }
+            i = gt + 1;
+            continue;
+        }
+        if (lt + 1 >= n || !isNameStart(next)) {
+            i = lt + 1;
+            continue;
+        }
+        let nameEnd = lt + 2;
+        let localStart = lt + 1;
+        let seenColon = next === 58;
+        if (seenColon)
+            localStart = lt + 2;
+        while (nameEnd < n && isNameChar(buf[nameEnd])) {
+            if (!seenColon && buf[nameEnd] === 58) {
+                seenColon = true;
+                localStart = nameEnd + 1;
+            }
+            nameEnd++;
+        }
+        let p = nameEnd;
+        let quote = 0;
+        while (p < n) {
+            const ch = buf[p];
+            if (quote === 0) {
+                if (ch === 34 || ch === 39)
+                    quote = ch;
+                else if (ch === 62)
+                    break;
+            }
+            else if (ch === quote) {
+                quote = 0;
+            }
+            p++;
+        }
+        if (p >= n)
+            break;
+        let tail = p - 1;
+        while (tail >= nameEnd && isWs(buf[tail]))
+            tail--;
+        const selfClosing = tail >= nameEnd && buf[tail] === 47;
+        const localLen = nameEnd - localStart;
+        if (localLen === 5 && bufAsciiEquals(buf, localStart, nameEnd, "model")) {
+            hasModel = true;
+        }
+        else if (localLen === 4 && bufAsciiEquals(buf, localStart, nameEnd, "mesh")) {
+            hasMesh = true;
+        }
+        else if (localLen === 9 && bufAsciiEquals(buf, localStart, nameEnd, "component")) {
+            hasComponent = true;
+        }
+        else if (localLen === 4 && buildDepth > 0 && bufAsciiEquals(buf, localStart, nameEnd, "item")) {
+            hasBuildItem = true;
+        }
+        else if (localLen === 5 && bufAsciiEquals(buf, localStart, nameEnd, "build")) {
+            if (selfClosing) {
+                if (buildDepth === 0) {
+                    lastBuildRange = {
+                        start: lt,
+                        end: p + 1,
+                        nameStart: lt + 1,
+                        nameEnd,
+                        attrsStart: nameEnd,
+                        attrsEnd: tail,
+                        bodyStart: p + 1,
+                        bodyEnd: p + 1,
+                        selfClosing: true,
+                    };
+                }
+            }
+            else {
+                if (buildDepth === 0) {
+                    openBuild = {
+                        start: lt,
+                        nameStart: lt + 1,
+                        nameEnd,
+                        attrsStart: nameEnd,
+                        attrsEnd: p,
+                        bodyStart: p + 1,
+                    };
+                }
+                buildDepth++;
+            }
+        }
+        i = p + 1;
+    }
+    let lastBuild;
+    if (lastBuildRange) {
+        const rawName = buf.subarray(lastBuildRange.nameStart, lastBuildRange.nameEnd).toString("utf8");
+        const colon = rawName.indexOf(":");
+        lastBuild = {
+            name: rawName,
+            localName: colon >= 0 ? rawName.slice(colon + 1) : rawName,
+            attrsText: buf.subarray(lastBuildRange.attrsStart, lastBuildRange.attrsEnd).toString("utf8"),
+            body: lastBuildRange.selfClosing ? "" : buf.subarray(lastBuildRange.bodyStart, lastBuildRange.bodyEnd).toString("utf8"),
+            bodyStart: lastBuildRange.bodyStart,
+            selfClosing: lastBuildRange.selfClosing,
+            start: lastBuildRange.start,
+            end: lastBuildRange.end,
+        };
+    }
+    return { hasModel, hasMesh, hasComponent, hasBuildItem, lastBuild };
+}
+/** Extracts the last real (uncommented) `<build>...</build>` element from a 3MF model buffer while preserving full lexical context. */
 export function extractBuildElementFromModelBytes(modelBytes) {
-    if (!modelBytes || !modelBytes.length)
-        return undefined;
-    const trySlice = (buf) => {
-        const builds = extractXmlElements(buf.toString("utf8"), "build");
-        return builds.length ? builds[builds.length - 1] : undefined;
-    };
-    const resourcesEnd = modelBytes.lastIndexOf("</resources>");
-    if (resourcesEnd >= 0) {
-        const found = trySlice(modelBytes.subarray(resourcesEnd));
-        if (found)
-            return found;
-    }
-    const tailWindow = 4 * 1024 * 1024;
-    if (modelBytes.length > tailWindow) {
-        const found = trySlice(modelBytes.subarray(-tailWindow));
-        if (found)
-            return found;
-    }
-    if (modelBytes.length <= 128 * 1024 * 1024) {
-        return trySlice(modelBytes);
-    }
-    return undefined;
+    return scan3mfModelBuffer(modelBytes).lastBuild;
 }

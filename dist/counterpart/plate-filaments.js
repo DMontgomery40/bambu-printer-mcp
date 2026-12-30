@@ -22,7 +22,7 @@ const MAX_FILAMENT = 64;
 const words = (value) => value
     .replace(/&(?:amp|lt|gt|quot|apos);/g, entity => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'" }[entity]))
     .replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256);
-import { extractXmlElements, parseXmlAttrs, readMetadataMap, readXmlAttr, scanXmlTags } from "../slicer/xml-scan.js";
+import { applyXmlSplices, extractXmlElements, parseXmlAttrs, readMetadataMap, readXmlAttr, scanXmlTags } from "../slicer/xml-scan.js";
 const metadataOf = (block) => readMetadataMap(block);
 /** model_settings.config objects with their own settings and parts (parts never nest). */
 export function readModelObjects(settings) {
@@ -38,11 +38,8 @@ export function readModelObjects(settings) {
             const subtype = attrs.get("subtype");
             return { id: pid && /^\d+$/.test(pid) ? pid : "", subtype: subtype ?? "normal_part", name: words(own.get("name") ?? ""), settings: own };
         });
-        // Strip part spans before reading object-level metadata so part metadata never leaks to the object.
-        let ownXml = obj.body;
-        for (const part of [...partEls].sort((a, b) => b.start - a.start)) {
-            ownXml = ownXml.slice(0, part.start) + ownXml.slice(part.end);
-        }
+        // Strip part spans in O(n) before reading object-level metadata so part metadata never leaks to the object.
+        const ownXml = applyXmlSplices(obj.body, partEls.map(part => ({ start: part.start, end: part.end, text: "" })));
         const own = metadataOf(ownXml);
         return [{ id, name: words(own.get("name") ?? ""), settings: own, parts }];
     });
@@ -135,7 +132,7 @@ async function readPainting(zip, paths, limits) {
             unread.add(path);
             continue;
         }
-        if (!bytes.includes("paint_color=") && !bytes.includes("paint_color ="))
+        if (!bytes.includes("paint_color"))
             continue;
         const text = bytes.toString("utf8");
         for (const obj of extractXmlElements(text, "object")) {
@@ -146,7 +143,7 @@ async function readPainting(zip, paths, limits) {
             for (const tag of scanXmlTags(obj.body)) {
                 if (tag.kind === "close" || tag.localName !== "triangle")
                     continue;
-                const value = readXmlAttr(tag.attrsText, "paint_color");
+                const value = tag.attrsText.includes("paint_color") ? readXmlAttr(tag.attrsText, "paint_color") : undefined;
                 if (!value || !/^[0-9A-Fa-f]*$/.test(value)) {
                     paint.ownFilament = true;
                     continue;
@@ -197,7 +194,8 @@ export async function studioSettings(zip, model) {
     catch { /* a project without readable settings declares no filaments */ }
     // The Studio loader supplies filament 1 for an unassigned object. A simple project
     // without Studio settings can instead declare only project-wide feature colours.
-    const studioProject = Array.isArray(config.filament_settings_id) || /<metadata\b[^>]*\bname="BambuStudio:3mfVersion"/.test(model);
+    const studioProject = Array.isArray(config.filament_settings_id) ||
+        scanXmlTags(model.slice(0, 65536)).some(tag => tag.kind !== "close" && tag.localName === "metadata" && readXmlAttr(tag.attrsText, "name") === "BambuStudio:3mfVersion");
     return { config, studioProject };
 }
 /**
@@ -234,7 +232,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
             if (tag.localName === "mesh")
                 rootMeshes.add(objectId);
             else if (tag.localName === "component") {
-                const compAttrs = parseXmlAttrs(tag.attrsText);
+                const compAttrs = parseXmlAttrs(tag.attrsText, { namespaceFallback: ["path"] });
                 const compPath = compAttrs.get("path")?.replace(/^\/+/, "");
                 const id = compAttrs.get("objectid");
                 // Studio keys a component by (path, objectid); one without p:path names a mesh object in the root model
@@ -252,7 +250,7 @@ export async function plateFilaments(zip, settings, model, plates, limits = PAIN
     }
     // Model object order (1-based in layer_config_ranges.xml): the build items' order, as Studio creates the objects.
     const buildEls = extractXmlElements(model, "build");
-    const buildBody = buildEls.length ? buildEls[buildEls.length - 1].body : model;
+    const buildBody = buildEls.length ? buildEls[buildEls.length - 1].body : "";
     const buildItems = scanXmlTags(buildBody)
         .filter(tag => tag.kind !== "close" && tag.localName === "item")
         .map(tag => parseXmlAttrs(tag.attrsText));
