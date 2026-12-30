@@ -201,7 +201,9 @@ test('H3C accepts only the exact G34 M7 self-test in startup',async()=>{
   const marker='G34 M6 F84000 D1';
   assert.ok(job.includes(marker));
   const withCommand=cmd=>job.replace(marker,cmd+'\n'+marker);
-  await inspect(withCommand('G34 M7'));
-  for(const cmd of ['G34 M7 G1 X1','G34 M7 M104 S250','G34 M7 D1','G34 M7.0','G34 M70','G034 M7'])
+  for(const ok of ['G34 M7','G34 M7 ; brake hall sensor selfcheck','G34\tM7'])
+    await inspect(withCommand(ok));
+  await assert.rejects(inspect(header+'G34 M7\n'+startup),/multiple commands/i,'before executable startup');
+  for(const cmd of ['G34 M7 G1 X1','G34 M7 M104 S250','G34 M7 D1','G34 M7.0','G34 M70','G34 m7'])
     await assert.rejects(inspect(withCommand(cmd)),/multiple commands/i,cmd);
 });

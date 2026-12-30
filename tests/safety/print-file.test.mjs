@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import JSZip from 'jszip';
 import { resolveBblMachineProfile } from '../../dist/slicer/profile-flatten.js';
@@ -1109,7 +1110,7 @@ test('real Bambu Studio 02.08.02.61 slices on the Engineering and SuperTack plat
   // macOS CLI slices of a 20 mm cube (Nov 6 2026): plate_1.json bed_type eng_plate / supertack_plate,
   // curr_bed_type "Engineering Plate" / "Supertack Plate".
   const {inspectPrintFile}=await load();
-  const file=name=>new URL(`../fixtures/studio-02.08.02.61/${name}`,import.meta.url).pathname;
+  const file=name=>fileURLToPath(new URL(`../fixtures/studio-02.08.02.61/${name}`,import.meta.url));
   for(const [name,bed,other] of [['p1s-engineering-plate-petg.3mf','engineering_plate','textured_plate'],['p1s-supertack-plate-pla.3mf','supertack_plate','cool_plate']]) {
     const result=await inspectPrintFile(file(name),{model:'p1s',nozzleDiameters:[0.4],plateIndex:0,bedType:bed});
     assert.equal(result.model,'p1s');
