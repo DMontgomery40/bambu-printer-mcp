@@ -2976,7 +2976,7 @@ if (${JSON.stringify(helper)} === "group") {
 await new Promise(resolve => setTimeout(resolve, ${holdMs} || 400));
 if (refused) process.exit(156);
 const {default:JSZip}=await import(${JSON.stringify(new URL('../node_modules/jszip/lib/index.js',import.meta.url).href)});
-fs.writeFileSync(path.join(outputDir,args[args.indexOf("--export-3mf")+1]),await new JSZip().file('fixture.txt','sliced '+input).file('Metadata/plate_1.gcode','; fixture\n').generateAsync({type:'nodebuffer'}));
+fs.writeFileSync(path.join(outputDir,args[args.indexOf("--export-3mf")+1]),await new JSZip().file('fixture.txt','sliced '+input).file('Metadata/plate_1.gcode','; fixture\\n').generateAsync({type:'nodebuffer'}));
 `);
   if (native) await nativeFixture(fakeSlicer.fakeSlicerPath);
   const transport = new StdioClientTransport({
