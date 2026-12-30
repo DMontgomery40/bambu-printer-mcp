@@ -9,10 +9,22 @@ export declare function definedPlates(threeMfPath: string): Promise<number>;
 /** The plates of a sliced 3MF that hold G-code, 1-based. */
 export declare function slicedPlates(threeMfPath: string): Promise<number[]>;
 /**
+ * A copy of a several-plate 3MF whose plates sit in the grid of the bed it is sliced for. Studio moves the plates
+ * itself when the project names its printer. A project without one, such as cad_run writes, keeps the grid of the
+ * bed it was written for, and on a larger or smaller bed its later plates miss theirs. Objects keep their places
+ * on the plate relative to its centre. Returns the same path when nothing has to move or the layout is not clear.
+ */
+export declare function fitPlatesToBed(threeMfPath: string, printableArea: unknown, workDir: string): Promise<string>;
+/**
  * Extracts exact transformed XY bounding boxes for all build items on the selected plate of a 3MF,
  * without modifying the source file. Returns `[]` for non-3MF or unreadable inputs.
  */
 export declare function extractPlateFootprints(threeMfPath: string, plate?: number, printableArea?: unknown): Promise<PlateRect[]>;
+/**
+ * The footprints on each plate once fitPlatesToBed has placed them on this bed, plate 1 first. With one plate
+ * selected the others come back empty, since nothing on them is sliced.
+ */
+export declare function fittedPlateFootprints(threeMfPath: string, plate: number | undefined, printableArea: unknown, workDir: string): Promise<PlateRect[][]>;
 /**
  * When a multi-material plate has no explicit `wipe_tower_x`/`wipe_tower_y` and Bambu Studio's
  * default prime tower position collides with a model or bed exclusion zone, deterministically

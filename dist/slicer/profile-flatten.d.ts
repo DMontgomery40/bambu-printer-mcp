@@ -85,8 +85,8 @@ export interface FlattenOptions {
         wipe_tower_x?: unknown;
         wipe_tower_y?: unknown;
     };
-    /** Transformed XY object bounding boxes on the selected plate, for collision-free prime tower placement. The plate's place in the build grid depends on the bed. */
-    plateFootprints?: PlateRect[] | ((printableArea: unknown) => Promise<PlateRect[]>);
+    /** Transformed XY object bounding boxes, for collision-free prime tower placement: one plate's, or a function giving every plate's. A plate's place in the build grid depends on the bed. */
+    plateFootprints?: PlateRect[] | ((printableArea: unknown) => Promise<PlateRect[][]>);
 }
 interface IndexedProfile {
     filePath: string;

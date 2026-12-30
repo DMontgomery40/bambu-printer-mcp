@@ -37,7 +37,7 @@ import { spawn } from 'child_process';
 import { keepSlice, recordRemoteSliceRecipe, restoreSlice, sliceCacheKey, SliceCacheMiss } from '../slicer/slice-cache.js';
 import { listModelPlates } from '../counterpart/model-plates.js';
 import { assertSlicedMaterialsMatchProject, inspectProjectFilaments, resolveProjectFilamentPaths } from '../slicer/project-filaments.js';
-import { definedPlates, extractPlateFootprints, slicedPlates } from '../slicer/prime-tower-placement.js';
+import { definedPlates, fitPlatesToBed, fittedPlateFootprints, slicedPlates } from '../slicer/prime-tower-placement.js';
 import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, resolveFilamentColoursForBundle, stripMismatchedFlushVolumes } from '../slicer/profile-flatten.js';
 import { plainSlicerError, UNKNOWN_SLICER_ERROR } from '../slicer/slicer-messages.js';
 import { bambuCliExitCode } from '../slicer/cli-exit-codes.js';
@@ -571,7 +571,7 @@ export class STLManipulator extends EventEmitter {
             return name;
         };
         const plateFootprints = stlFilePath && filaments.length >= 2
-            ? (area) => extractPlateFootprints(stlFilePath, bambuOptions?.slicePlate, area)
+            ? (area) => fittedPlateFootprints(stlFilePath, bambuOptions?.slicePlate, area, this.tempDir)
             : undefined;
         const flat = await flattenForCli({
             machineLeaf: leafName(machinePath, machine),
@@ -1748,9 +1748,18 @@ export class STLManipulator extends EventEmitter {
                         if (!is3mf && bambuOptions?.repetitions !== undefined && bambuOptions.cloneObjects) {
                             throw new Error("Use either repetitions or clone_objects for an STL, not both.");
                         }
+                        // Left alone, Studio rearranges a project it did not write. That moves
+                        // parts and packs every plate onto the first, so a layout is kept.
+                        const keepLayout = is3mf && bambuOptions?.arrange === undefined && !bambuOptions?.orient &&
+                            await definedPlates(stlFilePath) > 1;
+                        const machineFile = cliBundle.settingsArg?.split(';')[0];
+                        const placedPath = keepLayout && machineFile
+                            ? await fitPlatesToBed(stlFilePath, this.readJsonFile(machineFile).printable_area, outputDir) : stlFilePath;
+                        if (placedPath !== stlFilePath)
+                            temporaryFiles.push(placedPath);
                         const inputPath = meshTransform
                             ? await this.transformMeshForCli(stlFilePath, bambuOptions)
-                            : is3mf ? await sanitizePartialStudio3mf(stlFilePath, outputDir) : stlFilePath;
+                            : is3mf ? await sanitizePartialStudio3mf(placedPath, outputDir) : stlFilePath;
                         if (inputPath !== stlFilePath)
                             temporaryFiles.push(inputPath);
                         cliResult = { resultPath: path.join(outputDir, 'result.json'), startedAt: Date.now() };
@@ -1790,10 +1799,6 @@ export class STLManipulator extends EventEmitter {
                             args.push('--skip-modified-gcodes');
                         if (bambuOptions?.orient !== undefined)
                             args.push('--orient', bambuOptions.orient ? '1' : '0');
-                        // Left alone, Studio rearranges a project it did not write. That moves
-                        // parts and packs every plate onto the first, so a layout is kept.
-                        const keepLayout = is3mf && bambuOptions?.arrange === undefined && !bambuOptions?.orient &&
-                            await definedPlates(stlFilePath) > 1;
                         if (bambuOptions?.arrange !== undefined)
                             args.push('--arrange', bambuOptions.arrange ? '1' : '0');
                         else if (keepLayout)
@@ -1971,7 +1976,7 @@ export class STLManipulator extends EventEmitter {
                 // The CLI can report success for a plate it left empty.
                 const written = await slicedPlates(outputFilePath);
                 const wanted = bambuOptions?.slicePlate;
-                if ((!written.length && await definedPlates(outputFilePath) > 0) || (wanted && written.length > 1 && !written.includes(wanted)))
+                if (written.length ? wanted && !written.includes(wanted) : await definedPlates(outputFilePath) > 0)
                     throw new SlicerRunError(`The slicer wrote no G-code for ${wanted ? `plate ${wanted}` : "any plate"}. Check that the plate exists and that its objects lie inside this printer's bed.`, slicerResult);
                 await normalize3mfMetadata(outputFilePath);
                 const explicitPerSlot = Boolean(bambuOptions?.loadFilaments && bambuOptions.loadFilaments.split(';').map(s => s.trim()).filter(Boolean).length > 1);

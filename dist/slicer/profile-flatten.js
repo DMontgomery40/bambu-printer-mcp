@@ -409,7 +409,7 @@ function parseArea(area) {
  * printable area". When the process sets no position and the default does
  * not fit, move the tower inside the area all nozzles share.
  */
-function placePrimeTowerForAllNozzles(machineFlat, processFlat) {
+function towerForAllNozzles(machineFlat, processFlat) {
     if (processFlat["wipe_tower_x"] !== undefined || processFlat["wipe_tower_y"] !== undefined)
         return;
     if (["0", "false"].includes(String(processFlat["enable_prime_tower"]).toLowerCase()))
@@ -438,8 +438,7 @@ function placePrimeTowerForAllNozzles(machineFlat, processFlat) {
     const y = clamp(DEFAULT_WIPE_TOWER_Y, shared.minY, shared.maxY - size);
     if (x === DEFAULT_WIPE_TOWER_X && y === DEFAULT_WIPE_TOWER_Y)
         return;
-    processFlat["wipe_tower_x"] = [String(x)];
-    processFlat["wipe_tower_y"] = [String(y)];
+    return { x, y };
 }
 function inferExtruderCount(flat) {
     for (const key of ["nozzle_diameter", "extruder_type", "extruder_variant_list"]) {
@@ -770,16 +769,14 @@ export async function flattenForCli(opts) {
     if (processFlat["wipe_tower_x"] === undefined && processFlat["wipe_tower_y"] === undefined) {
         Object.assign(processFlat, opts.projectTowerPosition);
     }
-    const footprints = typeof opts.plateFootprints === "function" && filamentFlats.length >= 2
-        ? await opts.plateFootprints(machineFlat["printable_area"]) : Array.isArray(opts.plateFootprints) ? opts.plateFootprints : [];
-    if (footprints.length) {
-        const clear = chooseClearPrimeTowerPosition(machineFlat, processFlat, footprints, filamentFlats.length);
-        if (clear) {
-            processFlat["wipe_tower_x"] = [String(clear.x)];
-            processFlat["wipe_tower_y"] = [String(clear.y)];
-        }
+    const byPlate = typeof opts.plateFootprints === "function" && filamentFlats.length >= 2
+        ? await opts.plateFootprints(machineFlat["printable_area"]) : Array.isArray(opts.plateFootprints) ? [opts.plateFootprints] : [];
+    // Studio keeps one tower position per plate and puts a plate without one at its own default.
+    const towers = (byPlate.length ? byPlate : [[]]).map(footprints => chooseClearPrimeTowerPosition(machineFlat, processFlat, footprints, filamentFlats.length) ?? towerForAllNozzles(machineFlat, processFlat));
+    if (towers.some(Boolean)) {
+        processFlat["wipe_tower_x"] = towers.map(tower => String(tower?.x ?? DEFAULT_WIPE_TOWER_X));
+        processFlat["wipe_tower_y"] = towers.map(tower => String(tower?.y ?? DEFAULT_WIPE_TOWER_Y));
     }
-    placePrimeTowerForAllNozzles(machineFlat, processFlat);
     // Mirror the GUI's auto-extend behavior: when the caller explicitly
     // chose a process or filament that wasn't pre-declared compatible with
     // the chosen machine (e.g. "0.20mm Standard @BBL P1P" used on a P1S),
