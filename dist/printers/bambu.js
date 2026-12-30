@@ -1360,11 +1360,8 @@ export class BambuImplementation {
             this.recordFlightDispatch(host, serial, remotePath, requirements, file);
             this.flightRecords.accept(flightKey(host, serial), remotePath);
         }
-        if (acknowledgedCleared !== undefined) {
+        if (acknowledgedCleared?.length) {
             this.clearedErrors.acknowledge(serial, acknowledgedCleared);
-        }
-        else {
-            this.clearedErrors.delete(serial);
         }
     }
     /** Feed one merged report to the resume record (internal; the client store calls it for every report). */
@@ -2896,7 +2893,7 @@ export class BambuImplementation {
             watcher.dispose();
             throw error;
         }
-        this.recordCheckedJob(host, serial, remotePath, requirements, resumeFile);
+        this.recordCheckedJob(host, serial, remotePath, requirements, resumeFile, true, preflight.clearedCodes ?? []);
         const dispatch = await watcher.settled();
         return {
             status: "success", uploaded: true, printRequested: true, dispatch, remotePath,

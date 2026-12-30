@@ -1516,10 +1516,8 @@ export class BambuImplementation {
       this.recordFlightDispatch(host,serial,remotePath,requirements,file);
       this.flightRecords.accept(flightKey(host,serial),remotePath);
     }
-    if (acknowledgedCleared !== undefined) {
+    if (acknowledgedCleared?.length) {
       this.clearedErrors.acknowledge(serial, acknowledgedCleared);
-    } else {
-      this.clearedErrors.delete(serial);
     }
   }
 
@@ -3098,7 +3096,7 @@ export class BambuImplementation {
     this.recordFlightDispatch(host,serial,remotePath,requirements,resumeFile);
     markPrintCommandSent();
     try { await invokeWithoutAck(printer, new GCodeFileCommand({ fileName: remotePath })); } catch (error) { watcher.dispose(); throw error; }
-    this.recordCheckedJob(host, serial, remotePath, requirements, resumeFile);
+    this.recordCheckedJob(host, serial, remotePath, requirements, resumeFile, true, preflight.clearedCodes ?? []);
     const dispatch = await watcher.settled();
     return {
       status: "success", uploaded: true, printRequested: true, dispatch, remotePath,

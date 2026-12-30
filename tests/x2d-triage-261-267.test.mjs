@@ -152,6 +152,17 @@ test("#261: pending HMS clear confirmation persists across server restarts and s
     }, true, preflight.clearedCodes);
     assert.deepEqual(sessionC.clearedErrors.get(serial), ["print_error:99"]);
 
+    // Calling recordCheckedJob without acknowledgedCleared must never wipe pending clears.
+    sessionC.recordCheckedJob("127.0.0.1", serial, "raw.gcode", fakeInspection, {
+      sha256: "b".repeat(64),
+      model: "x2d",
+      maxNozzleTemperature: 210,
+      maxBedTemperature: 55,
+      maxChamberTemperature: 0,
+      materials: ["PLA"],
+    });
+    assert.deepEqual(sessionC.clearedErrors.get(serial), ["print_error:99"]);
+
     // Acknowledging the remaining code removes the record cleanly.
     sessionC.clearedErrors.acknowledge(serial, ["print_error:99"]);
     assert.equal(sessionC.clearedErrors.get(serial), undefined);
