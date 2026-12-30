@@ -107,7 +107,7 @@ export declare function replaceXmlAttrValue(tagText: string, attrName: string, n
  * without truncation, extracting model metadata, resource objects/components, and direct-child core `<build>` items.
  * Descendants MUST match the root `<model>`'s namespace (rejecting `<build xmlns="">` resets inside namespaced 3MFs).
  */
-export declare function parse3mfModel(input: Buffer | string | undefined): Parsed3mfModel;
+export declare function parse3mfModel(input: Buffer | string | undefined, defaultPath?: string): Parsed3mfModel;
 /** Parses mesh vertex coordinates, component references, and printable core `<build>` items from a 3MF model file. */
 export declare function parse3mfModelGeometry(xml: string): Parsed3mfGeometry;
 /** Streams a 3MF mesh file and visits each `<triangle>` under `<model>/<resources>/<object>/<mesh>/<triangles>`. */

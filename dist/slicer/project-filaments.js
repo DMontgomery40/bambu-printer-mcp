@@ -104,15 +104,13 @@ export function isHeterogeneousProject(slots, usedSlots) {
 async function extractUsedSlots(zip, settingsXml, parsedModel, plate, slotCount, projectConfig) {
     const parsedSettings = parseModelSettingsConfig(settingsXml);
     const allSettingsObjectIds = parsedSettings.objects.flatMap((obj) => (obj.id && /^\d+$/.test(obj.id) ? [obj.id] : []));
-    const layouts = [];
+    const allLayouts = [];
     for (const plateEl of parsedSettings.plates) {
         const pid = plateEl.metadata.get("plater_id");
         if (!pid || !/^\d+$/.test(pid))
             continue;
         const number = Number(pid);
         if (number < 1)
-            continue;
-        if (plate && plate > 0 && number !== plate)
             continue;
         const objectIds = plateEl.instances.flatMap((m) => {
             const oid = m.get("object_id");
@@ -124,19 +122,30 @@ async function extractUsedSlots(zip, settingsXml, parsedModel, plate, slotCount,
             const instanceId = instanceRaw && /^\d+$/.test(instanceRaw) ? Number(instanceRaw) : undefined;
             return objectId && /^\d+$/.test(objectId) ? [{ objectId, ...(instanceId !== undefined ? { instanceId } : {}) }] : [];
         });
-        layouts.push({ number, objectIds, ...(instances.length ? { instances } : {}) });
+        allLayouts.push({ number, objectIds, ...(instances.length ? { instances } : {}) });
     }
-    if (!layouts.length) {
+    let targetPlateNumbers;
+    if (!allLayouts.length) {
         if (parsedSettings.plates.length > 0 && plate && plate > 0)
             return undefined;
-        layouts.push({ number: plate && plate > 0 ? plate : 1, objectIds: allSettingsObjectIds, allItems: true });
+        const fallbackNum = plate && plate > 0 ? plate : 1;
+        allLayouts.push({ number: fallbackNum, objectIds: allSettingsObjectIds, allItems: true });
+        targetPlateNumbers = new Set([fallbackNum]);
     }
-    const derived = await plateFilaments(zip, settingsXml, parsedModel, layouts, PAINT_LIMITS, {
+    else if (plate && plate > 0) {
+        if (!allLayouts.some((l) => l.number === plate))
+            return undefined;
+        targetPlateNumbers = new Set([plate]);
+    }
+    // Pass all defined plates to plateFilaments so explicit instance_id ownership across plates is resolved first.
+    const derived = await plateFilaments(zip, settingsXml, parsedModel, allLayouts, PAINT_LIMITS, {
         declaredCount: slotCount,
         projectConfig,
     });
     const used = new Set();
-    for (const layout of layouts) {
+    for (const layout of allLayouts) {
+        if (targetPlateNumbers && !targetPlateNumbers.has(layout.number))
+            continue;
         for (const filament of derived.plates.get(layout.number) ?? []) {
             if (filament.index >= 1 && filament.index <= slotCount)
                 used.add(filament.index);

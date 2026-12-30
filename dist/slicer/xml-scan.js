@@ -172,7 +172,7 @@ export function replaceXmlAttrValue(tagText, attrName, newValue) {
  * without truncation, extracting model metadata, resource objects/components, and direct-child core `<build>` items.
  * Descendants MUST match the root `<model>`'s namespace (rejecting `<build xmlns="">` resets inside namespaced 3MFs).
  */
-export function parse3mfModel(input) {
+export function parse3mfModel(input, defaultPath = "3D/3dmodel.model") {
     const metadata = new Map();
     const objectNames = new Map();
     const rootMeshes = new Set();
@@ -268,7 +268,7 @@ export function parse3mfModel(input) {
             hasComponent = true;
             const cid = exactAttr(tag.attributes, "objectid");
             if (cid && /^\d+$/.test(cid)) {
-                const cpath = productionPathAttr(tag.attributes, pBoundCount > 0)?.replace(/^\/+/, "") || "3D/3dmodel.model";
+                const cpath = productionPathAttr(tag.attributes, pBoundCount > 0)?.replace(/^\/+/, "") || defaultPath;
                 let parts = components.get(currentObjectId);
                 let refs = componentRefs.get(currentObjectId);
                 let refIdx = componentRefIndex.get(currentObjectId);

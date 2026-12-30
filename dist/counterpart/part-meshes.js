@@ -283,6 +283,7 @@ export async function partMeshes(args) {
     const folder = await newFolder(args.out_dir, path.basename(source, path.extname(source)));
     const parts = [];
     const skipped = [];
+    const seenIds = new Map();
     let written = 0;
     try {
         for (const plate of plates.plates)
@@ -305,11 +306,17 @@ export async function partMeshes(args) {
                             .map(match => match[1]).filter(attrs => /\bobjectid="(\d+)"/.exec(attrs)?.[1] === String(part.object_id)
                             && (/\b(?:\w+:)?path="\/?([^"]+)"/.exec(attrs)?.[1] ?? ROOT) === file);
                     if (!placements.length) {
-                        skipped.push({ id: `${itemIndex + 1}/${part.object_id}`, name: part.name, reason: `its component is missing from object ${objectId}` });
+                        const baseId = `${itemIndex + 1}/${part.object_id}`;
+                        const seq = (seenIds.get(baseId) ?? 0) + 1;
+                        seenIds.set(baseId, seq);
+                        skipped.push({ id: seq === 1 ? baseId : `${baseId}/${seq}`, name: part.name, reason: `its component is missing from object ${objectId}` });
                         continue;
                     }
-                    for (const [copy, component] of placements.entries()) {
-                        const id = copy ? `${itemIndex + 1}/${part.object_id}/${copy + 1}` : `${itemIndex + 1}/${part.object_id}`;
+                    for (const component of placements) {
+                        const baseId = `${itemIndex + 1}/${part.object_id}`;
+                        const seq = (seenIds.get(baseId) ?? 0) + 1;
+                        seenIds.set(baseId, seq);
+                        const id = seq === 1 ? baseId : `${baseId}/${seq}`;
                         const triangles = [];
                         let problem;
                         try {
