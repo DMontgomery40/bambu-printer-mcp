@@ -11,6 +11,7 @@ export declare const CAMERA_STREAM_TOOLS: ({
             camera: {
                 type: string;
                 enum: ("main" | "birdseye")[];
+                description: string;
             };
             host: {
                 type: string;
