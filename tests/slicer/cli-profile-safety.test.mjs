@@ -1024,6 +1024,19 @@ test('pauses on a multi-plate project need one plate, or the other plates would 
   assert.deepEqual((await customGcodes(f)).gcodes.map(g => [g.type, Number(g.print_z.toFixed(4))]), [['PausePrint', 1.6]]);
 });
 
+test('a project with several plates keeps its layout, and a plate that comes out empty is an error', async t => {
+  const f = await fixture(t);
+  const input = await studioProject(f, 2);
+  const arrange = async () => { const a = await f.args(); return a[a.indexOf('--arrange') + 1]; };
+  await f.slice({ slicePlate: 1 }, undefined, input);
+  assert.equal(await arrange(), '0');
+  await f.slice({ slicePlate: 0 }, undefined, input);
+  assert.equal(await arrange(), '0');
+  // The CLI can exit 0 with a project that lists its plates and holds no G-code for the one asked for.
+  await fs.copyFile(input, f.capture + '.sliced.3mf');
+  await assert.rejects(f.slice({ slicePlate: 2, bedType: 'cool_plate' }, undefined, input), /no G-code for plate 2/);
+});
+
 test('supertack_plate reaches the CLI as Bambu Studio\'s own "Supertack Plate" bed type', async t => {
   // curr_bed_type's enum key (Bambu Studio 02.08.02.61 PrintConfig.cpp:437-445). A real slice with it on Nov 6
   // wrote plate_1.json bed_type supertack_plate and heated the bed to the SuperTack temperature.

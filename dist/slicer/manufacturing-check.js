@@ -307,8 +307,16 @@ function parseWord(line, letter) {
 function round2(n) {
     return Math.round(n * 100) / 100;
 }
-// One-sided overhang that needs review, about 80° from vertical at 0.2 mm layers.
+// One-sided overhangs. A long lip needs review from LEDGE_MM. An arm held at
+// one end needs it from ARM_MM however narrow it is. A slope that steps out
+// STEEP_LINES line widths leaves its outer bead on air, and needs review once
+// it does so for STEEP_LAYERS layers. Crowns of ordinary holes close sooner.
 const LEDGE_MM = 1.1;
+const ARM_MM = 3;
+const STEEP_LINES = 1.5;
+const STEEP_LAYERS = 5;
+// Beads this close to closing over a gap count as a bridge, not a ledge.
+const CLOSING_GAP_MM = 8;
 // Real opening widths. Sag starts a little earlier in the materials that run hot.
 function bridgeThresholdMm(material) {
     const m = (material ?? "").toUpperCase();
@@ -382,7 +390,7 @@ function hangAt(px, py, curZ, slabs, modelZBandMm, supportZBandMm, ownHalfWidth)
     const found = [];
     for (let ring = 0; ring <= REACH_LIMIT_MM / CELL_MM; ring++) {
         // Everything within three reaches decides whether a far side exists.
-        if (best < Infinity && (ring - 1) * CELL_MM > Math.max(best * 3, best + 1))
+        if (best < Infinity && (ring - 1) * CELL_MM > Math.max(best * 3, best + 1, best + ownHalfWidth < 1.5 ? CLOSING_GAP_MM : 0))
             break;
         for (let dx = -ring; dx <= ring; dx++) {
             const edge = Math.abs(dx) === ring;
@@ -412,12 +420,14 @@ function hangAt(px, py, curZ, slabs, modelZBandMm, supportZBandMm, ownHalfWidth)
     }
     if (best === Infinity)
         return { reachMm: REACH_LIMIT_MM, twoSided: false };
-    const far = 3 * (best + ownHalfWidth) + ownHalfWidth;
+    const reachMm = best + ownHalfWidth;
+    // A narrow gap closing from both sides holds its beads better than an open edge.
+    const far = Math.max(3 * reachMm + ownHalfWidth, reachMm < 1.5 ? CLOSING_GAP_MM : 0);
     const twoSided = found.some(({ cx, cy }) => {
         const dx = cx - px, dy = cy - py, d = Math.hypot(dx, dy);
         return d > 0 && d <= far && (dx * ux + dy * uy) / d < -0.5;
     });
-    return { reachMm: best + ownHalfWidth, twoSided };
+    return { reachMm, twoSided };
 }
 function boxesTouch(a, b, pad) {
     return (a.minX <= b.maxX + pad &&
@@ -708,7 +718,7 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
                 }
             }
         }
-        let maxSpanMm = 0, mouthSpanMm = 0, totalUnsupportedMm = 0, ledgeMm = 0, longestPathMm = 0;
+        let maxSpanMm = 0, mouthSpanMm = 0, totalUnsupportedMm = 0, ledgeMm = 0, armMm = 0, steepMm = 0, steepLenMm = 0, longestPathMm = 0;
         // Sample evenly along the whole region, capped so a large ceiling stays quick.
         const regionLen = members.reduce((sum, iv) => sum + iv.len, 0);
         const spacing = Math.max(0.8, regionLen / 600);
@@ -730,12 +740,15 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
                     if (px < iv.minX - 0.01 || px > iv.maxX + 0.01 || py < iv.minY - 0.01 || py > iv.maxY + 0.01)
                         continue;
                     const hang = hangAt(px, py, layer.z, below, band, supportBand, seg.halfWidth);
-                    // The widest circle that fits in the gap. A one-sided ledge of the
-                    // same reach is no easier to print than a bridge twice as wide.
+                    // The widest circle that fits in the gap.
                     gapMm = Math.max(gapMm, 2 * hang.reachMm);
                     if (!hang.twoSided && hang.reachMm >= LEDGE_MM) {
                         ledge = Math.max(ledge, hang.reachMm);
                         ledgeLen += spacing;
+                    }
+                    if (!hang.twoSided && hang.reachMm >= STEEP_LINES * 2 * seg.halfWidth) {
+                        steepMm = Math.max(steepMm, hang.reachMm);
+                        steepLenMm += spacing;
                     }
                 }
                 next -= seg.len;
@@ -743,13 +756,16 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
             // Across a real opening a straight strand spans its own length, which is
             // longer than the opening when it crosses at an angle or lengthwise.
             const chord = Math.hypot(iv.endX - iv.startX, iv.endY - iv.startY);
-            const strand = iv.startAnchored && iv.endAnchored && iv.len <= chord * 1.05 && gapMm >= 8 ? iv.len : 0;
+            const straight = iv.startAnchored && iv.endAnchored && iv.len <= chord * 1.05;
+            const strand = straight && gapMm >= 8 ? iv.len : 0;
             // A single short strand cannot span more than its own length plus the bead at each end.
             const spanMm = Math.max(Math.min(gapMm, iv.len + 1), strand);
             if (spanMm > maxSpanMm)
                 maxSpanMm = spanMm;
             if (ledge > ledgeMm)
                 ledgeMm = ledge;
+            if (!straight && ledge > armMm)
+                armMm = ledge;
             if (iv.role === "overhang_wall" || iv.role === "outer_wall" || iv.role === "inner_wall" || !iv.startAnchored || !iv.endAnchored) {
                 mouthSpanMm = Math.max(mouthSpanMm, spanMm, ledgeLen);
             }
@@ -771,6 +787,10 @@ function analyzeLayerAgainstBelow(layer, below, modelZBandMm, supportZBandMm, su
             spanCount: members.length,
             mouthSpanMm,
             ledgeMm,
+            armMm,
+            steepMm,
+            steepLenMm,
+            steepLayers: 0,
             longestPathMm,
             minX,
             minY,
@@ -1679,17 +1699,30 @@ export function analyzeSlicedGcode(gcode, options = {}) {
         });
     }
     // 2. Broad unsupported external bridges / open-mouth roofs (per clustered region).
+    // Count how many layers in a row a shallow slope keeps stepping out in one place.
+    const byLayer = new Map();
+    for (const r of allBridgeRegions) {
+        if (r.steepLenMm < bridgeThresholdMm(materialForTool(r.tool)).mouthSpanMm)
+            continue;
+        const near = (byLayer.get(r.layerIndex - 1) ?? []).filter(b => b.minX <= r.maxX + 3 && b.maxX >= r.minX - 3 && b.minY <= r.maxY + 3 && b.maxY >= r.minY - 3);
+        r.steepLayers = 1 + near.reduce((most, b) => Math.max(most, b.steepLayers), 0);
+        byLayer.set(r.layerIndex, [...(byLayer.get(r.layerIndex) ?? []), r]);
+    }
     const severeBridges = allBridgeRegions.filter(r => {
         const t = bridgeThresholdMm(materialForTool(r.tool));
-        return (r.maxSpanMm >= t.roofSpanMm && r.totalUnsupportedMm >= 60) || r.mouthSpanMm >= t.mouthSpanMm;
+        return (r.maxSpanMm >= t.roofSpanMm && r.totalUnsupportedMm >= 60) || r.mouthSpanMm >= t.mouthSpanMm ||
+            (r.armMm >= ARM_MM && r.totalUnsupportedMm >= 40) || r.steepLayers >= STEEP_LAYERS;
     });
     if (severeBridges.length) {
         const worst = severeBridges.reduce((a, b) => (b.totalUnsupportedMm > a.totalUnsupportedMm ? b : a));
         const worstMat = materialForTool(worst.tool);
         const matLabel = worstMat || "this filament";
-        const ledge = worst.ledgeMm > 0 && 2 * worst.ledgeMm >= worst.maxSpanMm - 0.5;
+        const worstThresholds = bridgeThresholdMm(worstMat);
+        const bridged = worst.maxSpanMm >= worstThresholds.mouthSpanMm && 2 * worst.ledgeMm < worst.maxSpanMm - 0.5;
+        const hangMm = Math.max(worst.ledgeMm, worst.steepMm);
+        const ledge = hangMm > 0 && !bridged;
         const what = ledge
-            ? `hangs up to ${round2(worst.ledgeMm)} mm past the layer below, with nothing on the far side,`
+            ? `hangs up to ${round2(hangMm)} mm past the layer below, with nothing on the far side${worst.steepLayers >= STEEP_LAYERS && worst.armMm < ARM_MM ? `, as ${worst.steepLayers} layers in a row do` : ""},`
             : `bridges up to ${round2(worst.maxSpanMm)} mm across open air`;
         const supportNote = supportEnabled
             ? "Supports were enabled, but no support paths reached underneath this region."
@@ -1701,7 +1734,7 @@ export function analyzeSlicedGcode(gcode, options = {}) {
             layer_range: [severeBridges[0].layerIndex, severeBridges[severeBridges.length - 1].layerIndex],
             z_range: [round2(severeBridges[0].z), round2(severeBridges[severeBridges.length - 1].z)],
             bounds_mm: { min: [round2(worst.minX), round2(worst.minY)], max: [round2(worst.maxX), round2(worst.maxY)] },
-            max_unsupported_span_mm: round2(ledge ? worst.ledgeMm : worst.maxSpanMm),
+            max_unsupported_span_mm: round2(ledge ? hangMm : worst.maxSpanMm),
             longest_unsupported_path_mm: round2(worst.longestPathMm),
             unsupported_length_mm: round2(worst.totalUnsupportedMm),
             span_count: worst.spanCount,

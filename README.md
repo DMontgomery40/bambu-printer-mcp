@@ -1444,7 +1444,7 @@ When `slicer_type` is `bambustudio` (the default), these additional parameters a
 | `sparse_infill_density` | string | Sparse infill density, such as `"15%"` |
 | `enable_support` | boolean | Turn support generation on or off |
 | `support_type` | string | `normal(auto)`, `tree(auto)`, `normal(manual)` or `tree(manual)` |
-| `support_threshold_angle` | integer | Overhang threshold for automatic supports, 0 to 90 degrees (0 lets the slicer decide) |
+| `support_threshold_angle` | integer | Overhang threshold for automatic supports, 0 to 90 degrees (0 leaves it to the slicer: Bambu Studio keeps its preset's angle) |
 
 `quality` and `strength` let a client send the person's choice without slicer numbers; an explicit `layer_height`, `wall_loops` or `sparse_infill_density` wins over them. `layer_height`, `wall_loops`, `sparse_infill_density` and the three support arguments are written as a process override on top of the machine and process preset the tool resolves, using Bambu Studio's keys and string forms (`"0.2"`, `"2"`, `"15%"`). Every other preset value, and the machine preset, stay as resolved, and your own profile files are not changed. They work with every Bambu-compatible slicer, including remote `orca-slicer-api` slicing, and are refused for PrusaSlicer, Slic3r and Cura.
 

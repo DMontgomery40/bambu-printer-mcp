@@ -46,7 +46,7 @@ import { spawn, type ChildProcess } from 'child_process';
 import { keepSlice, recordRemoteSliceRecipe, restoreSlice, sliceCacheKey, SliceCacheMiss, type SliceProbe } from '../slicer/slice-cache.js';
 import { listModelPlates } from '../counterpart/model-plates.js';
 import { assertSlicedMaterialsMatchProject, inspectProjectFilaments, resolveProjectFilamentPaths } from '../slicer/project-filaments.js';
-import { extractPlateFootprints } from '../slicer/prime-tower-placement.js';
+import { definedPlates, extractPlateFootprints, slicedPlates } from '../slicer/prime-tower-placement.js';
 import { flattenForCli, detectProfilesRoot, resolveBblMachineProfile, resolveFilamentColoursForBundle, stripMismatchedFlushVolumes } from '../slicer/profile-flatten.js';
 import { plainSlicerError, UNKNOWN_SLICER_ERROR } from '../slicer/slicer-messages.js';
 import { bambuCliExitCode } from '../slicer/cli-exit-codes.js';
@@ -783,7 +783,7 @@ export class STLManipulator extends EventEmitter {
       return name;
     };
     const plateFootprints = stlFilePath && filaments.length >= 2
-      ? await extractPlateFootprints(stlFilePath, bambuOptions?.slicePlate)
+      ? (area: unknown) => extractPlateFootprints(stlFilePath, bambuOptions?.slicePlate, area)
       : undefined;
     const flat = await flattenForCli({
       machineLeaf: leafName(machinePath, machine),
@@ -802,7 +802,7 @@ export class STLManipulator extends EventEmitter {
       filamentNozzles: bambuOptions?.filamentNozzles,
       filamentColours: resolveFilamentColoursForBundle(bambuOptions?.filamentColours, bundle.filamentColours, filaments.length, bundle.expandedFromSingle),
       projectTowerPosition: bundle.projectTowerPosition,
-      ...(plateFootprints?.length ? { plateFootprints } : {}),
+      ...(plateFootprints ? { plateFootprints } : {}),
       sourceProfiles: {
         machine: isBundledFile(machinePath) ? undefined : machine,
         process: isBundledFile(processPath) ? undefined : processProfile,
@@ -2225,7 +2225,12 @@ export class STLManipulator extends EventEmitter {
             if (bambuOptions?.minSave) args.push('--min-save');
             if (bambuOptions?.skipModifiedGcodes) args.push('--skip-modified-gcodes');
             if (bambuOptions?.orient !== undefined) args.push('--orient', bambuOptions.orient ? '1' : '0');
+            // Left alone, Studio rearranges a project it did not write. That moves
+            // parts and packs every plate onto the first, so a layout is kept.
+            const keepLayout = is3mf && bambuOptions?.arrange === undefined && !bambuOptions?.orient &&
+              await definedPlates(stlFilePath) > 1;
             if (bambuOptions?.arrange !== undefined) args.push('--arrange', bambuOptions.arrange ? '1' : '0');
+            else if (keepLayout) args.push('--arrange', '0');
             if (bambuOptions?.repetitions !== undefined) {
               // Both Bambu Studio and Orca count STL copies with --clone-objects.
               // --repetitions > 1 requires a selected existing plate and rejects --slice 0.
@@ -2381,6 +2386,11 @@ export class STLManipulator extends EventEmitter {
       }
 
       if (/\.3mf$/i.test(outputFilePath)) {
+        // The CLI can report success for a plate it left empty.
+        const written = await slicedPlates(outputFilePath);
+        const wanted = bambuOptions?.slicePlate;
+        if ((!written.length && await definedPlates(outputFilePath) > 0) || (wanted && written.length > 1 && !written.includes(wanted)))
+          throw new SlicerRunError(`The slicer wrote no G-code for ${wanted ? `plate ${wanted}` : "any plate"}. Check that the plate exists and that its objects lie inside this printer's bed.`, slicerResult);
         await normalize3mfMetadata(outputFilePath);
         const explicitPerSlot = Boolean(bambuOptions?.loadFilaments && bambuOptions.loadFilaments.split(';').map(s => s.trim()).filter(Boolean).length > 1);
         await assertSlicedMaterialsMatchProject(bambuOptions?.originalFilamentProject ?? stlFilePath, outputFilePath, bambuOptions?.slicePlate, explicitPerSlot);

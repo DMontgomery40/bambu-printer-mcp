@@ -62,7 +62,7 @@ export function parseProcessOverrides(args, nozzleDiameter) {
     }
     const threshold = args?.support_threshold_angle;
     if (threshold !== undefined) {
-        // Studio's threshold angle runs 0-90 degrees; 0 lets the slicer pick by its own rule.
+        // Studio's threshold angle runs 0-90 degrees; 0 leaves the choice to the slicer.
         if (typeof threshold !== "number" || !Number.isInteger(threshold) || threshold < 0 || threshold > 90) {
             throw new Error("support_threshold_angle must be an integer number of degrees from 0 to 90.");
         }
@@ -90,5 +90,8 @@ export function applyProcessOverrides(profile, overrides, slicer) {
         if (!solid.includes(String(out.sparse_infill_pattern)))
             out.sparse_infill_pattern = rectilinear;
     }
+    // Studio refuses an angle of 0, so its preset keeps its own. Orca accepts 0.
+    if (slicer === "bambustudio" && exact.support_threshold_angle === "0")
+        delete exact.support_threshold_angle;
     return { ...applyPlan(out, process_intent, slicer === "bambustudio", exact), ...exact };
 }

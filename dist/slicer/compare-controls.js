@@ -58,7 +58,7 @@ export function compareControls(cfg, prusa, plate, req, strength = false, limits
                 say("support_type", req.support_type, type);
         }
         const a = numeric(req.support_threshold_angle), v = numeric(cfg[angle]);
-        if (a !== undefined && !String(type).includes("manual")) {
+        if (a !== undefined && a !== 0 && !String(type).includes("manual")) {
             if (v === undefined)
                 missing(angle);
             else if (a !== v)

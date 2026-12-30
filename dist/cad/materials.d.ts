@@ -5683,11 +5683,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     shear_mm: number[];
     travel_mm: [number, number];
@@ -5832,11 +5833,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     shear_mm: number[];
     travel_mm: [number, number];
@@ -5978,11 +5980,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     shear_mm: number[];
     travel_mm: [number, number];
@@ -6124,11 +6127,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     shear_mm: number[];
     travel_mm: [number, number];
@@ -6273,11 +6277,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     shear_mm: number[];
     travel_mm: [number, number];
@@ -6419,11 +6424,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     shear_mm: number[];
     travel_mm: [number, number];
@@ -6565,11 +6571,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     status: "reference";
     prediction_status: "estimate";
@@ -6715,11 +6722,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     status: "reference";
     prediction_status: "estimate";
@@ -6862,11 +6870,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     status: "reference";
     prediction_status: "estimate";
@@ -7009,11 +7018,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     status: "reference";
     prediction_status: "estimate";
@@ -7159,11 +7169,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     status: "reference";
     prediction_status: "estimate";
@@ -7306,11 +7317,12 @@ export declare function cadMaterials(args: unknown, server?: Parameters<typeof d
     } | undefined;
     strength: {
         reason: string;
+        limits: string;
+        damp_low_mpa?: number | undefined;
         status: string;
         root_stress_mpa: number;
         published_mpa: [number, number];
         basis: string;
-        limits: string;
     };
     status: "reference";
     prediction_status: "estimate";

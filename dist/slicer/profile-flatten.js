@@ -770,8 +770,10 @@ export async function flattenForCli(opts) {
     if (processFlat["wipe_tower_x"] === undefined && processFlat["wipe_tower_y"] === undefined) {
         Object.assign(processFlat, opts.projectTowerPosition);
     }
-    if (opts.plateFootprints?.length) {
-        const clear = chooseClearPrimeTowerPosition(machineFlat, processFlat, opts.plateFootprints, filamentFlats.length);
+    const footprints = typeof opts.plateFootprints === "function" && filamentFlats.length >= 2
+        ? await opts.plateFootprints(machineFlat["printable_area"]) : Array.isArray(opts.plateFootprints) ? opts.plateFootprints : [];
+    if (footprints.length) {
+        const clear = chooseClearPrimeTowerPosition(machineFlat, processFlat, footprints, filamentFlats.length);
         if (clear) {
             processFlat["wipe_tower_x"] = [String(clear.x)];
             processFlat["wipe_tower_y"] = [String(clear.y)];
