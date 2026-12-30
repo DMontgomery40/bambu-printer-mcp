@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import JSZip from "jszip";
 import { plateProcess, processValues } from "./plate-process.js";
 import { sectionKeys, regionTools, inspectedRegions, sectionSettings, sectionNote } from "./section-settings.js";
+import { extractXmlElements, readMetadataMap, readXmlAttr, scanXmlTags } from "./xml-scan.js";
 const CELL_MM = 1.0;
 const GRID_STRIDE = 8192;
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
@@ -233,46 +234,26 @@ function firstBool(v) {
 function parseSliceInfoForPlate(xml, plateIndex) {
     if (!xml)
         return { count: 0, labelEnabled: false, supportUsed: false };
-    const cleanXml = xml.replace(/<!--[\s\S]*?-->/g, "");
     const targetIndex = String(plateIndex + 1);
-    const plateBlocks = cleanXml.match(/<plate\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/plate>/gi) ?? [];
-    const metaValue = (block, keyName) => {
-        for (const m of block.matchAll(/<metadata\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/gi)) {
-            const attrs = m[1];
-            const k = /(?:^|\s)key\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
-            const key = k?.[1] ?? k?.[2];
-            if (key?.toLowerCase() === keyName) {
-                const v = /(?:^|\s)value\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
-                return v?.[1] ?? v?.[2];
-            }
-        }
-        return undefined;
-    };
-    let chosen;
-    for (const block of plateBlocks) {
-        const idxVal = metaValue(block, "index");
-        if (idxVal !== undefined && idxVal.trim() === targetIndex) {
-            chosen = block;
-            break;
-        }
-    }
-    if (!chosen && plateBlocks.length === 1 && plateIndex === 0) {
-        chosen = plateBlocks[0];
+    const plateEls = extractXmlElements(xml, "plate", true);
+    let chosen = plateEls.find((el) => readMetadataMap(el.body, true).get("index")?.trim() === targetIndex);
+    if (!chosen && plateEls.length === 1 && plateIndex === 0) {
+        chosen = plateEls[0];
     }
     if (!chosen)
         return { count: 0, labelEnabled: false, supportUsed: false };
-    const objTags = chosen.match(/<object\b[^>]*>/gi) ?? [];
     let activeCount = 0;
-    for (const tag of objTags) {
-        if (!/\bskipped="true"/i.test(tag))
+    for (const tag of scanXmlTags(chosen.body)) {
+        if (tag.kind === "close" || tag.localName.toLowerCase() !== "object")
+            continue;
+        if (readXmlAttr(tag.attrsText, "skipped", true)?.toLowerCase() !== "true")
             activeCount++;
     }
-    const labelVal = metaValue(chosen, "label_object_enabled");
-    const supportVal = metaValue(chosen, "support_used");
+    const chosenMeta = readMetadataMap(chosen.body, true);
     return {
         count: activeCount,
-        labelEnabled: labelVal?.toLowerCase() === "true",
-        supportUsed: supportVal?.toLowerCase() === "true",
+        labelEnabled: chosenMeta.get("label_object_enabled")?.toLowerCase() === "true",
+        supportUsed: chosenMeta.get("support_used")?.toLowerCase() === "true",
     };
 }
 function parseWord(line, letter) {
