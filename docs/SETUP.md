@@ -69,7 +69,7 @@ BAMBU_TOKEN=your_access_token     # LAN access token from printer touchscreen
 # --- Printer model (CRITICAL for safe operation) ---
 BAMBU_MODEL=p1s                   # Your printer model: p1s, p1p, p2s, x1c, x1e, a1, a1mini, h2d, h2dpro, h2s, h2c, h3c, x2d
 # Alias also accepted: BAMBU_PRINTER_MODEL
-BED_TYPE=textured_plate           # Bed plate type: textured_plate, cool_plate, engineering_plate, hot_plate, supertack_plate
+BED_TYPE=textured_plate           # Bed plate type: textured_plate, cool_plate, engineering_plate, hot_plate, supertack_plate, 3d_effect_plate
 NOZZLE_DIAMETER=0.4               # Nozzle diameter in mm (default: 0.4)
 
 # --- Slicer configuration (required for slice_stl and print_3mf auto-slice) ---
@@ -121,7 +121,11 @@ FUSION_MCP_PORT=9877
 | `BAMBU_MODEL` | | **Slicing and printing** | Printer model: `p1s`, `p1p`, `p2s`, `x1c`, `x1e`, `a1`, `a1mini`, `h2d`, `h2dpro`, `h2s`, `h2c`, `h3c`, `x2d`. **Required** for model-specific routing and preset selection; it does not itself validate a pre-sliced file or prove a successful physical print. The macOS npm release includes the native helper for X2D and for H3C printing without a USB drive. Install the networking plug-in in Bambu Studio. X2D also supports x86-64 Linux ([Linux setup](https://github.com/DMontgomery40/bambu-printer-mcp/blob/main/README.md#x2d-native-transport-linux)). Windows native printing and legacy X2D FTPS/remote-file starts remain unsupported. Alias: `BAMBU_PRINTER_MODEL`. If omitted and the MCP client supports elicitation, the server will ask you interactively. Use `h2dpro` for H2D Pro, `h2c` for H2C, `h3c` for [H3C with AMS-3H](./SLICING.md#h3c-with-ams-3h) and `x2d` for X2D; do not use `h2d` as a fallback. |
 | `BAMBU_DEFAULT_CONNECTION_MODE` | model route (`bambu_native` for X2D, else `lan_mqtt_ftps`) | No | The printer's connection: `lan_mqtt_ftps`, `bambu_network` (FULU), `bambu_native` or `bambu_connect`. `print_3mf`, `cancel_print`, `pause_print` and `resume_print` all use it, so a job is always controlled over the connection that started it. Native controls are X2D-only: an X1C job started with the opt-in `bambu_native` route is controlled over direct MQTT. A tool's `connection_mode` argument overrides it. |
 | `BAMBU_DEFAULT_CONNECTION_TYPE` | `cloud` | No | With `bambu_network`: `lan` (authenticated local bridge) or `cloud`. Stop, Pause and Resume over FULU need `lan`. A tool's `connection_type` argument overrides it. |
-| `BED_TYPE` | `textured_plate` | No | Bed plate type: `textured_plate`, `cool_plate`, `engineering_plate`, `hot_plate`, `supertack_plate` |
+| `BED_TYPE` | `textured_plate` | No | Bed plate type: `textured_plate`, `cool_plate`, `engineering_plate`, `hot_plate`, `supertack_plate`, `3d_effect_plate` |
+| `BAMBU_DEFAULT_TIMELAPSE` | `false` | No | Default `timelapse` flag for `print_3mf`, `print_3mf_bambu_network`, and `print_collar_charm` (`true`/`false`); an explicit `timelapse` argument always wins. |
+| `BAMBU_HMS_CLEAR_STATE_DIR` | `~/.config/bambu-printer-mcp/hms-clear` | No | Directory storing pending `clear_hms_errors` physical-check confirmations per printer serial across server restarts and sibling stdio sessions. |
+| `BAMBU_MQTT_HOST` | printer `PRINTER_HOST` | No | Operator-only override routing only the default printer's MQTT connection through a local broker/bridge (e.g. Mosquitto) while FTPS, camera, native plug-in, and explicit other `host` calls stay direct. Sends the LAN access code over TLS (`rejectUnauthorized: false`) and ignores retained MQTT packets. |
+| `BAMBU_MQTT_PORT` | `8883` | No | Operator-only MQTT broker/bridge port (`1`–`65535`) used with the default printer host. |
 | `NOZZLE_DIAMETER` | `0.4` | No | Nozzle diameter in mm. Used to select the correct model/nozzle machine preset. |
 | `BAMBU_NOZZLE_TYPE` | model preset's stock nozzle | No | Installed nozzle for slicing: `stainless_steel`, `hardened_steel`, `tungsten_carbide`, or `brass`. Set it if you replaced the stock nozzle; printing requires the job's nozzle type to match the printer's report. |
 | `BAMBU_NOZZLE_VOLUME_TYPE` | `standard` | No | Installed nozzle flow type for slicing: `standard` or `high_flow`. Set `high_flow` if a High Flow nozzle is installed; printing requires the job's flow type to match the printer's report. |

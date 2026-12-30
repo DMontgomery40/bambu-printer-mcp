@@ -42,6 +42,7 @@ type InspectionOptions = {
     nozzleDiameters?: number[];
     plateIndex?: number;
     bedType?: string;
+    bedTypeSource?: string;
 };
 export declare function inspectPrintFile(filePath: string, options: InspectionOptions): Promise<PrintFileInspection>;
 /** Check the actual machine, commands and per-filament tool mapping even on an

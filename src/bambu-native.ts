@@ -361,10 +361,15 @@ export function bambuNativeUnavailableReason(): string | undefined {
 
 function resolveLinuxHelper(): string {
   const configured = process.env.BAMBU_NATIVE_HELPER?.trim();
+  if (configured) {
+    if (!firstExistingExecutable([configured])) {
+      throw new Error(`BAMBU_NATIVE_HELPER is ${configured}, which is not an executable file. Correct it, or remove it to use the managed helper.`);
+    }
+    return configured;
+  }
   // Linux uses only the setup-managed helper, whose receipt proves it matches
   // this package; a package-local build could be stale after an update.
-  const candidates = [configured, bambuNativeManagedPaths().helper].filter((value): value is string => Boolean(value));
-  const helper = firstExistingExecutable(candidates);
+  const helper = firstExistingExecutable([bambuNativeManagedPaths().helper]);
   if (!helper) {
     throw new Error(`Bambu native helper is not installed. ${linuxSetupHint()} Alternatively set BAMBU_NATIVE_HELPER.`);
   }

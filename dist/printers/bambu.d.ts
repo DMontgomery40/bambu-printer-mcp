@@ -35,6 +35,7 @@ interface BambuPrintOptionsInternal {
     useAMS?: boolean;
     plateIndex?: number;
     bedType?: string;
+    bedTypeSource?: string;
     bedLeveling?: boolean;
     flowCalibration?: boolean;
     vibrationCalibration?: boolean;
@@ -86,6 +87,21 @@ export declare class TolerantBambuClient extends BambuClient {
      */
     connect(): Promise<[void]>;
 }
+export type MqttTarget = {
+    host: string;
+    port?: number;
+};
+export declare function resolveTimelapse(arg: unknown, env?: NodeJS.ProcessEnv): boolean;
+export declare function compactPrintResult<T>(result: T): T;
+/**
+ * Optional local MQTT broker/bridge override (BAMBU_MQTT_HOST / BAMBU_MQTT_PORT).
+ * Operator-only environment settings; callers scope this strictly to the configured
+ * default printer host so explicit multi-printer hosts are never hijacked.
+ */
+export declare function resolveMqttBrokerConfig(env?: NodeJS.ProcessEnv): {
+    host?: string;
+    port?: number;
+};
 /** A merged MQTT report and when it last arrived (ms since epoch). */
 export type ProgressReport = {
     raw: Record<string, any>;
@@ -113,6 +129,22 @@ export type CheckedFile = {
  * re-read bytes or its unique name, and a person for an unverified file.
  */
 export declare function defaultResumeStateDir(env?: NodeJS.ProcessEnv): string;
+/**
+ * Where pending HMS-clear confirmations are stored per printer serial so a server
+ * restart or a sibling stdio session still requires a physical check on the next
+ * print: BAMBU_HMS_CLEAR_STATE_DIR, else bambu-printer-mcp/hms-clear in config home.
+ */
+export declare function defaultHmsClearStateDir(env?: NodeJS.ProcessEnv): string;
+export type ClearedSnapshot = {
+    codes: string[];
+    tokens: string[];
+};
+/**
+ * Compact summary fields for `get_printer_status({ compact: true })`:
+ * HMS (including hidden notices), print_error, and loaded/active trays
+ * without the full raw MQTT payload.
+ */
+export declare function summarizeCompactStatusExtras(data: Record<string, any>, serial: string, model: string): Record<string, unknown>;
 /** What a resume needs to know about a started file (filePath, the inspected snapshot): its bytes, printed plate, limits and used materials. */
 export declare function checkedFile(inspection: PrintFileInspection, filePath: string, preloadedArchive?: Safe3mfInspector): Promise<CheckedFile>;
 export declare function rackSpools(raw: Record<string, any>, job: PrinterStateRequirements): Map<number, {
@@ -125,6 +157,7 @@ export type PrintPreflight = {
     serial: string;
     model: string;
     notices: string[];
+    clearedTokens?: string[];
     rack?: {
         job: PrinterStateRequirements;
         spools: ReturnType<typeof rackSpools>;
@@ -144,11 +177,13 @@ export declare class BambuImplementation {
     private readonly checkedJobs;
     /** In-flight counterpart_print_progress reads, one per printer. */
     private progressReads;
-    private clearedErrors;
+    private readonly clearedErrors;
     /** FFmpeg binaries known on this host to reject `-tls_verify` on RTSPS. */
     private ffmpegWithoutTlsVerify;
     constructor(confirm?: ((message: string) => Promise<boolean>) | undefined, options?: {
         resumeStateDir?: string;
+        hmsClearStateDir?: string;
+        mqttTarget?: (host: string) => MqttTarget | undefined;
     });
     /**
      * Ask a person through MCP elicitation, only for a physical check or a prompt with
@@ -163,7 +198,7 @@ export declare class BambuImplementation {
      * is detected before dispatch.
      */
     confirmPrintPreflight(serial: string, status: any, inspection: PrintFileInspection, job?: PrinterStateRequirements): Promise<PrintPreflight>;
-    /** Recheck the finished job, selected rack spools and any hidden HMS notices before upload and dispatch. */
+    /** Recheck the finished job, selected rack spools, pending HMS clears and any hidden HMS notices before upload and dispatch. */
     assertPrintPreflight(status: any, preflight: PrintPreflight): void;
     private getPrinter;
     /**
@@ -175,7 +210,7 @@ export declare class BambuImplementation {
      */
     /** At the existing send-authorization boundary: record evidence even if the reply/helper is lost. */
     recordFlightDispatch(host: string, serial: string, remotePath: string, requirements: PrinterStateRequirements, file: CheckedFile): void;
-    recordCheckedJob(host: string, serial: string, remotePath: string, requirements: PrinterStateRequirements, file: CheckedFile, uploadedHere?: boolean): void;
+    recordCheckedJob(host: string, serial: string, remotePath: string, requirements: PrinterStateRequirements, file: CheckedFile, uploadedHere?: boolean, acknowledgedClearedTokens?: string[]): void;
     /** Feed one merged report to the resume record (internal; the client store calls it for every report). */
     observeReport(host: string, serial: string, raw: Record<string, any> | undefined): void;
     private validateLoadedGcodeState;
@@ -199,7 +234,9 @@ export declare class BambuImplementation {
     readProgressReport(host: string, serial: string, token: string, timeoutMs?: number): Promise<ProgressReport | null>;
     private firstProgressReport;
     private refreshProgressReport;
-    getStatus(host: string, serial: string, token: string): Promise<any>;
+    getStatus(host: string, serial: string, token: string, options?: {
+        compact?: boolean;
+    }): Promise<any>;
     print3mf(host: string, serial: string, token: string, options: BambuPrintOptionsInternal): Promise<any>;
     private print3mfPrepared;
     cancelJob(host: string, serial: string, token: string, dispatch?: () => Promise<any>): Promise<any>;
@@ -361,6 +398,7 @@ export declare class BambuImplementation {
     };
     cameraSnapshot(host: string, serial: string, token: string, options?: {
         savePath?: string;
+        compact?: boolean;
         capturedAfter?: string;
         timeoutMs?: number;
         bambuModel?: string;
@@ -381,7 +419,7 @@ export declare class BambuImplementation {
         status: string;
         format: string;
         sizeBytes: number;
-        base64: string;
+        base64?: string;
         savedTo?: string;
         capturedAt?: string;
         width?: number;
