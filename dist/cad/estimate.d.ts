@@ -89,6 +89,7 @@ export type Estimate = {
     representative?: number;
     range?: [number, number];
     coverage?: "single_point" | "one_formulation" | "multiple_formulations";
+    room_humidity?: "not_measured";
     peer_check?: ReturnType<typeof peerCheck>;
     witnesses?: PropertyRow[];
     comparison_only?: PropertyRow[];

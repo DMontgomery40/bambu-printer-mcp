@@ -109,8 +109,10 @@ type SectionData = {
     high: number;
     modulus_mpa: number;
     conditioning?: string;
+    room_humidity?: string;
     evidence?: {
         basis?: string;
+        room_humidity?: string;
         coverage?: string;
         polymer?: string;
         representative_conditioning?: string;
@@ -651,10 +653,12 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
     };
     evidence: T[];
 } | {
-    travel_mm: (number | undefined)[];
-    force_at_travel_n: Range;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
+    nominal_skin_stress_range_mpa: Range;
+    travel_mm: (number | undefined)[];
+    force_at_travel_n: Range;
     limits: string;
     shear: RecordSource & {
         rigidity_n: Range;
@@ -720,10 +724,12 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
     };
     evidence: T[];
 } | {
-    travel_mm: (number | undefined)[];
-    force_at_travel_n: Range;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
+    nominal_skin_stress_range_mpa: Range;
+    travel_mm: (number | undefined)[];
+    force_at_travel_n: Range;
     limits: string;
     shear_scenario: {
         kga_n: Range;
@@ -791,10 +797,12 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
     };
     evidence: T[];
 } | {
-    travel_mm: (number | undefined)[];
-    force_at_travel_n: Range;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
+    nominal_skin_stress_range_mpa: Range;
+    travel_mm: (number | undefined)[];
+    force_at_travel_n: Range;
     limits: string;
     shear_scenario: {
         g_over_e: Range;
@@ -862,10 +870,12 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
     };
     evidence: T[];
 } | {
-    travel_mm: (number | undefined)[];
-    force_at_travel_n: Range;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
+    nominal_skin_stress_range_mpa: Range;
+    travel_mm: (number | undefined)[];
+    force_at_travel_n: Range;
     limits: string;
     shear: RecordSource & {
         rigidity_n: Range;
@@ -931,10 +941,12 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
     };
     evidence: T[];
 } | {
-    travel_mm: (number | undefined)[];
-    force_at_travel_n: Range;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
+    nominal_skin_stress_range_mpa: Range;
+    travel_mm: (number | undefined)[];
+    force_at_travel_n: Range;
     limits: string;
     shear_scenario: {
         kga_n: Range;
@@ -1002,10 +1014,12 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
     };
     evidence: T[];
 } | {
-    travel_mm: (number | undefined)[];
-    force_at_travel_n: Range;
     scenario_force_n: number[] | null[];
     basis: string;
+    nominal_skin_stress_mpa: number;
+    nominal_skin_stress_range_mpa: Range;
+    travel_mm: (number | undefined)[];
+    force_at_travel_n: Range;
     limits: string;
     shear_scenario: {
         g_over_e: Range;
@@ -1081,6 +1095,7 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
         required_ei_n_mm2?: number | undefined;
         optional_test?: string | undefined;
         reason?: string | undefined;
+        humidity?: string | undefined;
         limit_mm: number;
         relation: string;
     } | undefined;
@@ -1172,6 +1187,7 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
         required_ei_n_mm2?: number | undefined;
         optional_test?: string | undefined;
         reason?: string | undefined;
+        humidity?: string | undefined;
         limit_mm: number;
         relation: string;
     } | undefined;
@@ -1265,6 +1281,7 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
         required_ei_n_mm2?: number | undefined;
         optional_test?: string | undefined;
         reason?: string | undefined;
+        humidity?: string | undefined;
         limit_mm: number;
         relation: string;
     } | undefined;
@@ -1358,6 +1375,7 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
         required_ei_n_mm2?: number | undefined;
         optional_test?: string | undefined;
         reason?: string | undefined;
+        humidity?: string | undefined;
         limit_mm: number;
         relation: string;
     } | undefined;
@@ -1449,6 +1467,7 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
         required_ei_n_mm2?: number | undefined;
         optional_test?: string | undefined;
         reason?: string | undefined;
+        humidity?: string | undefined;
         limit_mm: number;
         relation: string;
     } | undefined;
@@ -1542,6 +1561,7 @@ export declare function printedBeam<T extends SectionData>(q: PrintedLoad, stock
         required_ei_n_mm2?: number | undefined;
         optional_test?: string | undefined;
         reason?: string | undefined;
+        humidity?: string | undefined;
         limit_mm: number;
         relation: string;
     } | undefined;

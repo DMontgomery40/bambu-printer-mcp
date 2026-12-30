@@ -40,8 +40,11 @@ function modulus(stock, resolve, plan) {
     if (!sheet)
         return unknown("No matching sheet hash for " + r.grade + ".");
     const E = sheet[stock.axis]?.flexural_modulus_mpa;
+    // One sheet holds one moisture state. Use the damp tests as well when they exist.
+    const damp = !stock.sheet_sha256 && (stock.exposure ?? "indoor") === "indoor" &&
+        evidence.witnesses?.some(w => w.moisture === "wet" || w.moisture === "conditioned");
     const fallback = () => stock.sheet_sha256 ? unknown("This sheet lacks matched bending data for this axis and exposure.") : estimate();
-    if (!E || E.plus_minus === undefined || E.value <= E.plus_minus ||
+    if (damp || !E || E.plus_minus === undefined || E.value <= E.plus_minus ||
         !evidence.witnesses?.some(s => s.sha256 === sheet.sha256 && s.grade === r.grade))
         return fallback();
     if (!stock.sheet_sha256 && options.some(s => {
@@ -54,6 +57,7 @@ function modulus(stock, resolve, plan) {
         modulus_mpa: E.value, low: E.value - E.plus_minus, high: E.value + E.plus_minus,
         url: sheet.url, sheet_sha256: sheet.sha256, conditioning: sheet.conditioning,
         treatment: evidence.witnesses?.find(w => w.sha256 === sheet.sha256 && w.grade === r.grade)?.treatment ?? "unreported",
+        ...(evidence.room_humidity ? { room_humidity: evidence.room_humidity } : {}),
         exposure: stock.exposure ?? "indoor", ...(evidence.summary.includes("humidity") ? { note: evidence.summary } : {}),
     };
 }

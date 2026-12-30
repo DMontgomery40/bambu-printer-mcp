@@ -42,12 +42,15 @@ export declare const magnetInput: {
     required: string[];
     additionalProperties: boolean;
 };
+export declare const nominalGradeMaxC: (grade?: string) => number;
 export declare function remanence(q: {
     grade?: string;
     br_t?: number;
+    service_c?: number;
 }): {
     br: readonly [number, number];
     listed: readonly [1.13, 1.17] | readonly [1.47, 1.53] | readonly [1.14, 1.17] | readonly [1.3, 1.33] | readonly [1.36, 1.42] | readonly [1.43, 1.48] | readonly [1.17, 1.21] | readonly [1.22, 1.26] | readonly [1.26, 1.29] | readonly [1.3, 1.32] | readonly [1.33, 1.37] | readonly [1.38, 1.42] | readonly [1.41, 1.45] | readonly [1.45, 1.48] | undefined;
+    grade: "N33" | "N55" | "N33H" | "N42M" | "N42H" | "N48M" | "N48H" | "N52M" | "N35" | "N38" | "N40" | "N42" | "N45" | "N48" | "N50" | "N52" | undefined;
     basis: string;
 };
 export declare function magnet(q: Magnet): {
@@ -82,6 +85,8 @@ export declare function magnet(q: Magnet): {
     } | undefined;
     outside_temperature_rating: boolean;
     per_site_n: number[];
+    steel_allowance_mm?: number | undefined;
+    ideal_contact_n?: number[] | undefined;
     br_t: readonly [number, number];
     source: string;
     status: string;
@@ -122,6 +127,8 @@ export declare function magnet(q: Magnet): {
     } | undefined;
     available_normal_n: number;
     per_site_n: number[];
+    steel_allowance_mm?: number | undefined;
+    ideal_contact_n?: number[] | undefined;
     br_t: readonly [number, number];
     source: string;
     status: string;

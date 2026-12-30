@@ -32,6 +32,7 @@ export type Coupling = {
     path?: Pose[];
     opening_n?: number;
     release_max_n?: number;
+    service_c?: number;
 };
 export declare const couplingInput: {
     description: string;

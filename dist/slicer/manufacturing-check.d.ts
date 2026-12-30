@@ -38,6 +38,7 @@ export interface ManufacturingFinding {
         max: [number, number];
     };
     max_unsupported_span_mm?: number;
+    longest_unsupported_path_mm?: number;
     unsupported_length_mm?: number;
     span_count?: number;
     detail: string;
