@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.146] – 2026-12-30
+
+- Add optional `BAMBU_MQTT_CA_FILE` environment variable to verify the MQTT broker's TLS certificate (`rejectUnauthorized: true`) against a PEM CA certificate bundle for the configured default printer's MQTT connection while keeping direct-to-printer connections without `BAMBU_MQTT_CA_FILE` unchanged (`rejectUnauthorized: false`) and leaving explicit other `host` overrides unaffected ([#270](https://github.com/DMontgomery40/bambu-printer-mcp/issues/270)). Unreadable, non-regular, empty, or malformed PEM files fail closed before any connection or LAN access code is sent.
+- Validation ran offline unit, real local TLS handshake, package, `.mcpb`, and site checks; no physical printer print was started.
+
 ## [1.1.145] – 2026-12-29
 
 - Persist pending `clear_hms_errors` physical-check confirmations per printer serial as one atomic `0600` file per code under `~/.config/bambu-printer-mcp/hms-clear/` (`BAMBU_HMS_CLEAR_STATE_DIR` to override), written right before dispatch ([#261](https://github.com/DMontgomery40/bambu-printer-mcp/issues/261)). Fresh disk reads ensure restarted stdio processes and sibling MCP sessions still enforce the physical-check confirmation (failing closed if a record is unreadable or unwritable) and remove only the codes acknowledged in preflight when a checked print is dispatched.
