@@ -9,7 +9,8 @@ export function profileJsonFiles(directory) {
         entries = readdirSync(directory, { withFileTypes: true });
     }
     catch (error) {
-        if (error.code === 'ENOENT')
+        const code = error.code;
+        if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM')
             return [];
         throw error;
     }

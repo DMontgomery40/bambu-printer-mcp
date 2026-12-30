@@ -9,6 +9,7 @@ import { analyzeSlicedGcode } from '../dist/slicer/manufacturing-check.js';
 import { compileCustomFilamentProfile } from '../dist/slicer/filament-presets.js';
 import { compareControls } from '../dist/slicer/compare-controls.js';
 import { chooseClearPrimeTowerPosition, definedPlates, occupiedPlates } from '../dist/slicer/prime-tower-placement.js';
+import { profileJsonFiles } from '../dist/slicer/profile-files.js';
 import { flattenForCli } from '../dist/slicer/profile-flatten.js';
 import { validateRemoteSliceRequest } from '../dist/slicer/remote-slicer.js';
 import { sliceCacheKey } from '../dist/slicer/slice-cache.js';
@@ -245,13 +246,29 @@ test('Pass 4: saved X1C (15,220) prime tower is recomputed per plate for H2D whi
     filamentLeaves: ['Generic PLA @BBL H2D', 'Generic PLA @BBL H2D'],
     profilesRoot: profiles,
     tempDir: path.join(root, 'out-partial'),
-    projectTowerPosition: { wipe_tower_x: ['160'], wipe_tower_y: ['100'] },
+    projectTowerPosition: { wipe_tower_x: ['240'], wipe_tower_y: ['240'] },
     plateFootprints: async () => [[part], [part]],
   });
   const p2 = JSON.parse(await fs.readFile(partial.processPath, 'utf8'));
-  assert.equal(p2.wipe_tower_x[0], '160');
-  assert.equal(p2.wipe_tower_y[0], '100');
+  assert.equal(p2.wipe_tower_x[0], '240');
+  assert.equal(p2.wipe_tower_y[0], '240');
   assert.ok(Number(p2.wipe_tower_x[1]) >= 40);
+
+  // Saved tower colliding with a relocated H2D model ([137,187] x [122,172]) must be recomputed clear of the solid + brim.
+  const relocatedPart = { minX: 137, maxX: 187, minY: 122, maxY: 172 };
+  const colliding = await flattenForCli({
+    machineLeaf: 'Bambu Lab H2D 0.4 nozzle',
+    processLeaf: '0.20mm Standard @BBL H2D',
+    filamentLeaves: ['Generic PLA @BBL H2D', 'Generic PLA @BBL H2D'],
+    profilesRoot: profiles,
+    tempDir: path.join(root, 'out-colliding'),
+    projectTowerPosition: { wipe_tower_x: ['155'], wipe_tower_y: ['130'] },
+    plateFootprints: async () => [[relocatedPart]],
+  });
+  const p3 = JSON.parse(await fs.readFile(colliding.processPath, 'utf8'));
+  const tx = Number(p3.wipe_tower_x[0]), ty = Number(p3.wipe_tower_y[0]);
+  assert.ok(tx !== 155 || ty !== 130, `expected colliding saved tower (155,130) to move, got (${tx},${ty})`);
+  assert.ok(tx + 38 < relocatedPart.minX || tx - 3 > relocatedPart.maxX || ty + 38 < relocatedPart.minY || ty - 3 > relocatedPart.maxY);
 
   const h2dMachine = {
     printable_area: ['0x0', '350x0', '350x320', '0x320'],
@@ -458,9 +475,84 @@ test('Pass 4: incomplete multi-plate and zero-gcode slices fail before entering 
     );
     const cachedAfterEmpty = await fs.readdir(cacheDir).catch(() => []);
     assert.equal(cachedAfterEmpty.length, 0);
+
+    // 3. Partial skip_objects (skip 11 out of [11,12] on plate 1 and [21] on plate 2) still requires both plates!
+    const skipZip = new JSZip();
+    const box = (id) => `<object id="${id}" type="model"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/><vertex x="20" y="20" z="0"/><vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="10"/><vertex x="20" y="0" z="10"/><vertex x="20" y="20" z="10"/><vertex x="0" y="20" z="10"/></vertices><triangles><triangle v1="0" v2="2" v3="1"/><triangle v1="4" v2="5" v3="6"/></triangles></mesh></object>`;
+    skipZip.file('3D/3dmodel.model', `<model unit="millimeter"><resources>${box(1)}${box(2)}</resources><build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 80 80 0"/><item objectid="2" transform="1 0 0 0 1 0 0 0 1 296 80 0"/></build></model>`);
+    skipZip.file('Metadata/model_settings.config', `<config><plate><metadata value="1" key="plater_id"/><model_instance><metadata value="1" key="object_id"/><metadata value="11" key="identify_id"/></model_instance><model_instance><metadata value="1" key="object_id"/><metadata value="12" key="identify_id"/></model_instance></plate><plate><metadata value="2" key="plater_id"/><model_instance><metadata value="2" key="object_id"/><metadata value="21" key="identify_id"/></model_instance></plate></config>`);
+    const skipInput = path.join(root, 'skip-two.3mf');
+    await fs.writeFile(skipInput, await skipZip.generateAsync({ type: 'nodebuffer' }));
+    assert.deepEqual(await occupiedPlates(skipInput), [1, 2]);
+    assert.deepEqual(await occupiedPlates(skipInput, '11'), [1, 2]);
+    assert.deepEqual(await occupiedPlates(skipInput, '11,12'), [2]);
+    assert.deepEqual(await occupiedPlates(skipInput, '21'), [1]);
+
+    await fs.writeFile(cannedOut, await partialZip.generateAsync({ type: 'nodebuffer' }));
+    await assert.rejects(
+      manip.sliceSTL(skipInput, 'bambustudio', exe, undefined, undefined, 'Bambu Lab A1 mini 0.4 nozzle', { skipObjects: '11' }),
+      /plate 2/i,
+    );
+    const cachedAfterSkip = await fs.readdir(cacheDir).catch(() => []);
+    assert.equal(cachedAfterSkip.length, 0);
   } finally {
     if (prevCache === undefined) delete process.env.SLICE_CACHE; else process.env.SLICE_CACHE = prevCache;
     if (prevCacheDir === undefined) delete process.env.SLICE_CACHE_DIR; else process.env.SLICE_CACHE_DIR = prevCacheDir;
     if (prevRoot === undefined) delete process.env.BAMBU_PROFILES_ROOT; else process.env.BAMBU_PROFILES_ROOT = prevRoot;
+  }
+});
+
+test('Pass 4: sliceCacheKey hashes PrusaSlicer model bytes after --no-binary-gcode when pathname stays constant', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-prusa-cache-'));
+  const exec = await identityFixture(dir);
+  const model = path.join(dir, 'part.stl');
+  const out = path.join(dir, 'out.gcode');
+  await fs.writeFile(model, 'solid a\nendsolid a\n');
+  const k1 = await sliceCacheKey({ command: exec, args: ['--slice', '--output', out, '--no-binary-gcode', model], outputs: [out] });
+  await fs.writeFile(model, 'solid b\nendsolid b\n');
+  const k2 = await sliceCacheKey({ command: exec, args: ['--slice', '--output', out, '--no-binary-gcode', model], outputs: [out] });
+  assert.ok(k1 && k2);
+  assert.notEqual(k1, k2);
+  const k3 = await sliceCacheKey({ command: exec, args: ['--slice', '--custom-flag', model], inputs: [model], outputs: [out] });
+  await fs.writeFile(model, 'solid c\nendsolid c\n');
+  const k4 = await sliceCacheKey({ command: exec, args: ['--slice', '--custom-flag', model], inputs: [model], outputs: [out] });
+  assert.ok(k3 && k4);
+  assert.notEqual(k3, k4);
+});
+
+test('Pass 4: validateRemoteSliceRequest rejects inputs exceeding 100 MB before recipe recording', async () => {
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-remote-oversize-'));
+  const machinePath = path.join(dir, 'machine.json');
+  const processPath = path.join(dir, 'process.json');
+  const filamentPath = path.join(dir, 'filament.json');
+  const bigStl = path.join(dir, 'oversize.stl');
+  await fs.writeFile(machinePath, JSON.stringify({ printer_model: 'Bambu Lab X1 Carbon', nozzle_diameter: ['0.4'] }));
+  await fs.writeFile(processPath, JSON.stringify({ curr_bed_type: 'Textured PEI Plate' }));
+  await fs.writeFile(filamentPath, JSON.stringify({ filament_type: ['PLA'] }));
+  const fh = await fs.open(bigStl, 'w');
+  try { await fh.truncate(100_000_001); } finally { await fh.close(); }
+  await assert.rejects(
+    validateRemoteSliceRequest({ inputPath: bigStl, machinePath, processPath, filamentPaths: [filamentPath], options: {} }),
+    /100 MB/i,
+  );
+});
+
+test('Pass 4: profileJsonFiles skips an unreadable subdirectory without discarding readable siblings', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) {
+    t.skip('requires non-root POSIX permissions');
+    return;
+  }
+  const dir = await trackedMkdtemp(path.join(os.tmpdir(), 'pass4-eacces-'));
+  const okFile = path.join(dir, 'good.json');
+  const blocked = path.join(dir, 'locked');
+  await fs.writeFile(okFile, '{"name":"good"}');
+  await fs.mkdir(blocked);
+  await fs.writeFile(path.join(blocked, 'hidden.json'), '{"name":"hidden"}');
+  await fs.chmod(blocked, 0o000);
+  try {
+    const found = profileJsonFiles(dir);
+    assert.deepEqual(found, [okFile]);
+  } finally {
+    await fs.chmod(blocked, 0o755);
   }
 });

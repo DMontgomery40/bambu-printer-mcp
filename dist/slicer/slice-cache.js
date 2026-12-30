@@ -252,6 +252,7 @@ async function keyOf(run) {
     const outputs = run.outputs.map(output => path.resolve(output));
     const places = [...outputs, ...(run.locations ?? []).map(location => path.resolve(location))];
     const stagedDirs = (run.stagedDirs ?? []).map(dir => path.resolve(dir));
+    const explicitInputs = new Set((run.inputs ?? []).map(input => path.resolve(input)));
     const fileHashes = new Map();
     const hashOnce = (resolved) => {
         let pending = fileHashes.get(resolved);
@@ -305,7 +306,7 @@ async function keyOf(run) {
         "--allow-mix-temp", "--min-save", "--skip-modified-gcodes", "--load-defaultfila",
         "--dont-arrange", "--external-perimeters-first", "--no-external-perimeters-first",
         "--ironing", "--no-ironing", "--support-material", "--no-support-material",
-        "--export-gcode", "-g", "-v",
+        "--binary-gcode", "--no-binary-gcode", "--export-gcode", "-g", "-v",
     ]);
     const resolvedArgs = await Promise.all(run.args.map(async (arg, index) => {
         const option = run.args[index - 1];
@@ -327,8 +328,9 @@ async function keyOf(run) {
                 return undefined;
             return parts.join(";");
         }
-        // Only hash known file-valued option arguments or positional inputs (not scalar flag values like --slice 1).
-        const isFileArg = FILE_VALUE_OPTIONS.has(option) ||
+        // Only hash explicit inputs, known file-valued option arguments, or positional inputs (not scalar flag values like --slice 1).
+        const isFileArg = explicitInputs.has(path.resolve(arg)) ||
+            FILE_VALUE_OPTIONS.has(option) ||
             (!option && arg !== "slice") ||
             (option !== undefined && (!option.startsWith("-") || BOOLEAN_FLAGS.has(option)));
         if (!isFileArg)

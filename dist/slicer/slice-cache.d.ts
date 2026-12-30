@@ -24,6 +24,8 @@ export interface SlicerRun {
     locations?: string[];
     /** Controlled staged profile directories (e.g. Orca BBL.opc --datadir) hashed by sorted file contents. */
     stagedDirs?: string[];
+    /** Explicit input file paths (such as positional models) that must always be hashed by contents. */
+    inputs?: string[];
 }
 export interface SliceRecipe {
     sha256: string;

@@ -1560,6 +1560,7 @@ export class STLManipulator extends EventEmitter {
         let args = [];
         let cliResult;
         let expectedOccupiedPlates;
+        let cacheInputPath = stlFilePath;
         const orcaTemporaryDirectories = [];
         const temporaryFiles = [];
         // This slice's own folder (local Bambu-compatible CLI): removed if the slice fails or is cancelled.
@@ -1769,12 +1770,13 @@ export class STLManipulator extends EventEmitter {
                             ? await fitPlatesToBed(stlFilePath, this.readJsonFile(machineFile).printable_area, outputDir) : stlFilePath;
                         if (placedPath !== stlFilePath)
                             temporaryFiles.push(placedPath);
-                        if (!bambuOptions?.slicePlate && keepLayout && !bambuOptions?.skipObjects) {
-                            expectedOccupiedPlates = await occupiedPlates(placedPath);
+                        if (!bambuOptions?.slicePlate && keepLayout) {
+                            expectedOccupiedPlates = await occupiedPlates(placedPath, bambuOptions?.skipObjects);
                         }
                         const inputPath = meshTransform
                             ? await this.transformMeshForCli(stlFilePath, bambuOptions)
                             : is3mf ? await sanitizePartialStudio3mf(placedPath, outputDir) : stlFilePath;
+                        cacheInputPath = inputPath;
                         if (inputPath !== stlFilePath)
                             temporaryFiles.push(inputPath);
                         cliResult = { resultPath: path.join(outputDir, 'result.json'), startedAt: Date.now() };
@@ -1860,8 +1862,8 @@ export class STLManipulator extends EventEmitter {
             // and every check below still runs on it (slice-cache.ts).
             const stream = new CliNotices();
             const cacheRun = cliResult && slicerType !== 'orca-slicer-api'
-                ? { command: slicerPath, args, notices: stream.items, outputs: [outputFilePath, cliResult.resultPath], locations: [path.dirname(cliResult.resultPath)], ...(stagedDataDir ? { stagedDirs: [stagedDataDir] } : {}) }
-                : slicerType === "orca-slicer-api" ? undefined : { command: slicerPath, args, notices: stream.items, outputs: [outputFilePath] };
+                ? { command: slicerPath, args, notices: stream.items, inputs: [cacheInputPath], outputs: [outputFilePath, cliResult.resultPath], locations: [path.dirname(cliResult.resultPath)], ...(stagedDataDir ? { stagedDirs: [stagedDataDir] } : {}) }
+                : slicerType === "orca-slicer-api" ? undefined : { command: slicerPath, args, notices: stream.items, inputs: [cacheInputPath], outputs: [outputFilePath] };
             const cacheKey = cacheRun ? await sliceCacheKey(cacheRun, bambuOptions?.probe) : undefined;
             checkActive();
             const restored = !!cacheKey && await restoreSlice(cacheKey, cacheRun);
@@ -1999,9 +2001,9 @@ export class STLManipulator extends EventEmitter {
                     throw new SlicerRunError(`The slicer wrote no G-code for plate ${wanted}. Check that the plate exists and that its objects lie inside this printer's bed.`, slicerResult);
                 }
                 if (!wanted) {
-                    const required = expectedOccupiedPlates?.length
+                    const required = expectedOccupiedPlates !== undefined
                         ? expectedOccupiedPlates
-                        : (!bambuOptions?.skipObjects && bambuOptions?.arrange !== true && !bambuOptions?.orient ? await occupiedPlates(outputFilePath) : []);
+                        : (bambuOptions?.arrange !== true && !bambuOptions?.orient ? await occupiedPlates(outputFilePath, bambuOptions?.skipObjects) : []);
                     const missing = required.filter(p => !written.includes(p));
                     if (missing.length) {
                         throw new SlicerRunError(`The slicer wrote no G-code for plate${missing.length > 1 ? "s" : ""} ${missing.join(", ")}. Check that every plate's objects lie inside this printer's bed.`, slicerResult);

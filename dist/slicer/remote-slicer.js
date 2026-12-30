@@ -87,6 +87,9 @@ export async function validateRemoteSliceRequest(input) {
     const ext = path.extname(input.inputPath).toLowerCase();
     if (!['.stl', '.3mf'].includes(ext))
         throw new Error('Remote slicing supports only STL or 3MF input.');
+    const stat = await fs.stat(input.inputPath);
+    if (stat.size > MAX_BYTES)
+        throw new Error('Remote slicing input exceeds the 100 MB upstream limit.');
     if (ext === '.3mf' && options.arrange !== true && await definedPlates(input.inputPath) > 1) {
         throw new Error('Remote slicing cannot preserve multi-plate layouts without rearranging; use a local slicer for multi-plate 3MF projects.');
     }
