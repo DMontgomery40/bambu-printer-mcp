@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.150] – 2026-12-30
+
+- Accept an X1C's clean canceled-job report (`gcode_state: FAILED`, `print_error: 0`, `fail_reason` `0300400C`, a named job), as on the X2D, H2C, and H2D ([#277](https://github.com/DMontgomery40/bambu-printer-mcp/pull/277)). The X1C keeps reporting it after a user-canceled job and `clean_print_error`, so the next print was refused with `Printer state FAILED is not safely idle`. Other errors, `print_error: 0300400C`, active HMS entries, and reports without a job name stay blocked.
+- Hardware evidence comes from a contributor's X1C on firmware `01.12.01.00`; validation uses offline unit, package, `.mcpb`, and site checks with mocked reports and no physical print.
+- Refresh locked transitive `ws` to `8.23.4` in `package-lock.json` (`GHSA-rx28-c24h-x234`, `GHSA-w7p6-25gg-jppr`).
+
 ## [1.1.149] – 2026-12-30
 
 - Add `camera_select` (`main` / `birdseye`, remote scope `control`, write/output-schema tool) and expose `camera: { active, available }` in full and compact `get_printer_status` for Bambu Lab H3C printers with the optional BirdsEye camera ([#275](https://github.com/DMontgomery40/bambu-printer-mcp/pull/275)). The tool requires fresh MQTT H3C telemetry reporting both lenses, skips redundant switches, closes the local cached camera stream before publishing `change_liveview_cam_idx`, confirms the active lens by readback, tolerates transient mid-switch reports during confirmation, and preserves `ipcam` camera fields across partial MQTT status deltas.
