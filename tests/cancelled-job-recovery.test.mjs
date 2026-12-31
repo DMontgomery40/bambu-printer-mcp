@@ -142,7 +142,7 @@ test('the exact clean X1C cancellation qualifies as terminal', async () => {
     { fail_reason: undefined }, { fail_reason: null }, { fail_reason: '' }, { fail_reason: 0 }, { fail_reason: 0x0300400d },
     { print_error: undefined }, { print_error: null }, { print_error: 123 }, { print_error: TASK_CANCELLED },
     { subtask_name: '', gcode_file: '' }, { gcode_state: 'PAUSE' }, { gcode_state: 'RUNNING' },
-    { hms: [{ attr: 1, code: 0x20001 }] }, { hms: undefined },
+    { hms: [{ attr: 1, code: 0x20001 }] }, { hms: [{ attr: 0x05000100, code: 0x00020003 }] }, { hms: undefined },
     { nozzle_diameter: '0.6' }, { vt_tray: { tray_type: 'PETG' } },
   ]) assert.throws(() => validatePrinterState(x1c(overrides), required), JSON.stringify(overrides));
   const stale = x1c();

@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## [1.1.150] – 2026-12-30
 
-- Accept an X1C's clean canceled-job report (`gcode_state: FAILED`, `print_error: 0`, `fail_reason` `0300400C`, a named job), as on the X2D, H2C and H2D. The X1C keeps reporting it after the job is canceled and the error cleared, so the next print was refused with `Printer state FAILED is not safely idle`. Other errors, active HMS entries and reports without a job name stay blocked.
+- Accept an X1C's clean canceled-job report (`gcode_state: FAILED`, `print_error: 0`, `fail_reason` `0300400C`, a named job), as on the X2D, H2C, and H2D ([#277](https://github.com/DMontgomery40/bambu-printer-mcp/pull/277)). The X1C keeps reporting it after a user-canceled job and `clean_print_error`, so the next print was refused with `Printer state FAILED is not safely idle`. Other errors, `print_error: 0300400C`, active HMS entries, and reports without a job name stay blocked.
+- Hardware evidence comes from a contributor's X1C on firmware `01.12.01.00`; validation uses offline unit, package, `.mcpb`, and site checks with mocked reports and no physical print.
 
 ## [1.1.149] – 2026-12-30
 
