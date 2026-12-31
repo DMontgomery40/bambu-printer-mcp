@@ -55,6 +55,8 @@ export const TOOL_ANNOTATIONS: Record<string, ToolAnnotations> = {
   counterpart_design_context: READ_OUTSIDE, // optional live tool and spool inventory
   // connect: true starts the bridge agent, which writes its configuration and device identity and can replace certificates.
   bambu_network_bridge_status: hints(false, true, true, true),
+  // Reads local Open Bamboo Networking install state (and optionally runs --check-plugin offline); sends nothing to the printer.
+  open_bamboo_networking_status: READ_LOCAL,
   camera_frame: READ_OUTSIDE,
   // Open (or renew) and close the one camera connection all viewers of this printer share; no printer motion or commands.
   camera_stream_start: hints(false, false, true, true),

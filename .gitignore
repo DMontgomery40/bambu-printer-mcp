@@ -50,6 +50,7 @@ native/*.dSYM/
 !/docs/SLICING.md
 !/docs/SAFETY-INVARIANTS.md
 !/docs/FULU.md
+!/docs/OPEN-BAMBOO-NETWORKING.md
 !/docs/SETUP.md
 !/docs/CAMERA-STREAM.md
 

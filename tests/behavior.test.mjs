@@ -725,7 +725,7 @@ test("printer model safety: schema requires bambu_model, rejects missing/invalid
       arguments: { three_mf_path: "/tmp/nonexistent_test.3mf", bambu_model: "h3c", connection_mode },
     });
     assert.equal(unsupported.isError, true);
-    assert.match(unsupported.content[0].text, /H3C requires print_3mf with connection_mode lan_mqtt_ftps or bambu_network/);
+    assert.match(unsupported.content[0].text, /H3C requires print_3mf with connection_mode lan_mqtt_ftps, open_bamboo_networking, or bambu_network/);
   }
 
   // --- Runtime validation: every valid model, including H2C, passes model validation ---

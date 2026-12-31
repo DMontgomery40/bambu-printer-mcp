@@ -11,6 +11,28 @@ const BAMBU_NATIVE_SIGNED_ERROR_MESSAGE =
   "The command was not sent to the printer. On macOS, native printing requires LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while LAN Only Mode is on). " +
   'To keep Bambu Cloud and Handy active, send the sliced 3MF from Bambu Studio or Bambu Connect (connection_mode: "bambu_connect") instead.';
 
+export type BambuNativeProvider = "bambu" | "open-bamboo-networking";
+export const BAMBU_NATIVE_PROVIDERS: readonly BambuNativeProvider[] = ["bambu", "open-bamboo-networking"];
+
+export function normalizeBambuNativeProvider(value?: string): BambuNativeProvider {
+  const normalized = value?.trim().toLowerCase() ?? "";
+  if (!normalized || normalized === "bambu") return "bambu";
+  if (normalized === "open-bamboo-networking" || normalized === "open_bamboo_networking" || normalized === "obn") {
+    return "open-bamboo-networking";
+  }
+  throw new Error(`Unsupported BAMBU_NATIVE_PROVIDER: "${value}". Use "bambu" or "open-bamboo-networking".`);
+}
+
+export function effectiveNativeProvider(explicit?: BambuNativeProvider, env: NodeJS.ProcessEnv = process.env): BambuNativeProvider {
+  return explicit ?? normalizeBambuNativeProvider(env.BAMBU_NATIVE_PROVIDER);
+}
+
+// Signed Studio commands on P1S 01.10 accept string sequence IDs in [20000, 29999].
+let nativeControlSequence = 19_999;
+export function nextNativeControlSequence(): string {
+  return String(nativeControlSequence = nativeControlSequence >= 29_999 ? 20_000 : nativeControlSequence + 1);
+}
+
 export type BambuNativePrintOptions = {
   host: string;
   serial: string;
@@ -66,6 +88,8 @@ export type BambuNativeExecution = {
   assertActive?: () => void;
   /** Read and validate fresh printer state immediately before each guarded dispatch. */
   beforeDispatch?: () => Promise<void>;
+  /** Which networking plug-in provider to load (defaults to BAMBU_NATIVE_PROVIDER, else "bambu"). */
+  provider?: BambuNativeProvider;
 };
 
 export type BambuNativeFanCommand = {
@@ -135,6 +159,122 @@ export const BAMBU_NATIVE_PINNED_PLUGIN = Object.freeze({
   } as Record<(typeof BAMBU_NATIVE_PLUGIN_LIBRARIES)[number], string>),
 });
 
+export type OpenBambooNetworkingTarget = "linux-x64" | "linux-arm64" | "darwin-arm64" | "darwin-x64";
+
+export type OpenBambooNetworkingTargetPin = Readonly<{
+  asset: string;
+  url: string;
+  sha256: string;
+  memberPrefix: string;
+  members: Readonly<Record<string, string>>;
+}>;
+
+/**
+ * Pinned ClusterM/open-bamboo-networking release (AGPL-3.0, ABI 02.09.02.99 —
+ * exact 46-field PrintParams parity with native/bambu-native-print.cpp).
+ * Downloaded separately into the user's private config folder by setup; never
+ * bundled into this GPL-2.0 package.
+ */
+export const OPEN_BAMBOO_NETWORKING_PINNED = Object.freeze({
+  repository: "ClusterM/open-bamboo-networking",
+  license: "AGPL-3.0",
+  release: "v2.4.1",
+  abi: "02.09.02",
+  version: "02.09.02.99",
+  fuluAbi: "02.05.02",
+  targets: Object.freeze({
+    "linux-x64": Object.freeze({
+      asset: "obn-linux-x64.tar.gz",
+      url: "https://github.com/ClusterM/open-bamboo-networking/releases/download/v2.4.1/obn-linux-x64.tar.gz",
+      sha256: "c1c78d2c74fa2530779606d410729d740e775fd4f2f45d6719fc082ea7c632ef",
+      memberPrefix: "obn-linux-x64/lib/v02.09.02/",
+      members: Object.freeze({
+        "libbambu_networking.so": "e3592f22009df9c7f7fa7d219ab3b0819f8db4bd31b2313dafc6c7b626427706",
+        "libBambuSource.so": "cd1190d6ec7928d57797002b2fd2033bb14dca43644737afbf0418f09253670b",
+      }),
+    }),
+    "linux-arm64": Object.freeze({
+      asset: "obn-linux-aarch64.tar.gz",
+      url: "https://github.com/ClusterM/open-bamboo-networking/releases/download/v2.4.1/obn-linux-aarch64.tar.gz",
+      sha256: "ef92a0baa23ce86bbb5e56f9da32f0815b5c170dbddb071d7a854962dbde2984",
+      memberPrefix: "obn-linux-aarch64/lib/v02.09.02/",
+      members: Object.freeze({
+        "libbambu_networking.so": "e07344fb61fb034a41be68bf7dbff277460c53dd5613b14964a1cf50c593ee81",
+        "libBambuSource.so": "af05b2742ae7d98d6199812bd4cf0d4de0a51d53c8fd74b268f1465368ce134b",
+      }),
+    }),
+    "darwin-arm64": Object.freeze({
+      asset: "obn-macos-arm64.tar.gz",
+      url: "https://github.com/ClusterM/open-bamboo-networking/releases/download/v2.4.1/obn-macos-arm64.tar.gz",
+      sha256: "c5e0236aa491d719fa2414facb158453efd7d48963f963c928705e9c7b2f4049",
+      memberPrefix: "obn-macos-arm64/lib/v02.09.02/",
+      members: Object.freeze({
+        "libbambu_networking.dylib": "7b84df1e3589d10a72822549e350611f21a1e642089cc622abfcf9a63408acfd",
+        "libBambuSource.dylib": "738bb35ac4a90751b338b6f0d7faf4fd953c71ec0f82c58c66588b63163774b9",
+      }),
+    }),
+    "darwin-x64": Object.freeze({
+      asset: "obn-macos-x64.tar.gz",
+      url: "https://github.com/ClusterM/open-bamboo-networking/releases/download/v2.4.1/obn-macos-x64.tar.gz",
+      sha256: "040fef654499d082ab39dcc446ebaf51271b040ec0fa5825c6df3eeec1c4b337",
+      memberPrefix: "obn-macos-x64/lib/v02.09.02/",
+      members: Object.freeze({
+        "libbambu_networking.dylib": "43d0f1c57d241f9cdc26e3aadd063a8132dd41dcfedcf17facf955cb086c4482",
+        "libBambuSource.dylib": "f0a77b7c125e90184e4aba9dba88a5afa2fa29a83a3b600cd0c047fc7fc55bbd",
+      }),
+    }),
+  } as Record<OpenBambooNetworkingTarget, OpenBambooNetworkingTargetPin>),
+});
+
+export function openBambooNetworkingTarget(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch
+): OpenBambooNetworkingTarget | undefined {
+  if (platform === "linux" && arch === "x64") return "linux-x64";
+  if (platform === "linux" && arch === "arm64") return "linux-arm64";
+  if (platform === "darwin" && arch === "arm64") return "darwin-arm64";
+  if (platform === "darwin" && arch === "x64") return "darwin-x64";
+  return undefined;
+}
+
+export function isOpenBambooNetworkingPlatform(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch
+): boolean {
+  return openBambooNetworkingTarget(platform, arch) !== undefined;
+}
+
+export function openBambooNetworkingPluginLibraries(
+  platform: NodeJS.Platform = process.platform
+): readonly [string, string] {
+  return platform === "darwin"
+    ? ["libbambu_networking.dylib", "libBambuSource.dylib"]
+    : ["libbambu_networking.so", "libBambuSource.so"];
+}
+
+export function openBambooNetworkingHomeDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.BAMBU_OBN_HOME) return env.BAMBU_OBN_HOME;
+  const configHome = env.XDG_CONFIG_HOME || path.join(env.HOME || os.homedir(), ".config");
+  return path.join(configHome, "bambu-printer-mcp", "open-bamboo-networking");
+}
+
+export function openBambooNetworkingManagedPaths(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+) {
+  const home = openBambooNetworkingHomeDir(env);
+  const [pluginName, sourceName] = openBambooNetworkingPluginLibraries(platform);
+  return {
+    home,
+    helper: path.join(home, "bin", "bambu-native-print"),
+    plugin: path.join(home, "plugins", pluginName),
+    sourceLibrary: path.join(home, "plugins", sourceName),
+    certDir: path.join(home, "cert"),
+    configDir: path.join(home, "config"),
+    receipt: path.join(home, "install.json"),
+  };
+}
+
 /** Layout shared by the Linux setup script, the server and the helper's environment. */
 export function bambuNativeManagedPaths(env: NodeJS.ProcessEnv = process.env) {
   const home = bambuNativeHomeDir(env);
@@ -189,8 +329,18 @@ export function bambuNativeSetupCommand(version = packageVersion(), env: NodeJS.
   return `npx -y -p bambu-printer-mcp${version ? `@${version}` : ""} bambu-printer-mcp-native-setup${homeOption}`;
 }
 
+export function openBambooNetworkingSetupCommand(version = packageVersion(), env: NodeJS.ProcessEnv = process.env): string {
+  const home = openBambooNetworkingHomeDir(env);
+  const defaultHome = openBambooNetworkingHomeDir({ HOME: env.HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME });
+  const homeOption = home === defaultHome ? "" : ` --home ${JSON.stringify(home)}`;
+  return `npx -y -p bambu-printer-mcp${version ? `@${version}` : ""} bambu-printer-mcp-native-setup --provider open-bamboo-networking${homeOption}`;
+}
+
 const linuxSetupHint = () =>
   `Run \`${bambuNativeSetupCommand()}\` to build the helper and install the pinned networking plug-in.`;
+
+const obnSetupHint = () =>
+  `Run \`${openBambooNetworkingSetupCommand()}\` to install Open Bamboo Networking (${OPEN_BAMBOO_NETWORKING_PINNED.release}, ABI ${OPEN_BAMBOO_NETWORKING_PINNED.abi}).`;
 
 type NativeInstall = { helper: string; env: Record<string, string> };
 
@@ -272,12 +422,299 @@ function resolveMacInstall(sendsFile: boolean): NativeInstall {
 }
 
 /**
+ * Check whether the user supplied their own Bambu slicer credentials for OBN
+ * Option B (non-Developer Mode signed commands). Only checks file presence;
+ * never reads or exposes private key material.
+ */
+export function hasOpenBambooNetworkingSlicerCredentials(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  const configDir = env.BAMBU_OBN_CONFIG_DIR?.trim() || openBambooNetworkingManagedPaths(env, platform).configDir;
+  const defaults = {
+    slicer_cert_pem: path.join(configDir, "slicer_cert.pem"),
+    slicer_key_pem: path.join(configDir, "slicer_key.pem"),
+    slicer_crl_pem: path.join(configDir, "slicer_crl.pem"),
+  };
+  const paths = { ...defaults };
+  const confPath = path.join(configDir, "obn.conf");
+  try {
+    if (isRegularFile(confPath)) {
+      const content = fs.readFileSync(confPath, "utf8");
+      for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const eq = line.indexOf("=");
+        if (eq <= 0) continue;
+        const key = line.slice(0, eq).trim();
+        const value = line.slice(eq + 1).trim();
+        if (!value) continue;
+        if (key === "slicer_cert_pem" || key === "slicer_key_pem" || key === "slicer_crl_pem") {
+          paths[key] = path.isAbsolute(value) ? value : path.join(configDir, value);
+        }
+      }
+    }
+  } catch {
+    // Ignore unreadable obn.conf; fall back to default paths.
+  }
+  return Object.values(paths).every((file) => isRegularFile(file));
+}
+
+function resolveOpenBambooNetworkingHelper(managedHelper: string, managedReceipt: string): string {
+  const configured = process.env.BAMBU_NATIVE_HELPER?.trim();
+  if (configured) {
+    if (!firstExistingExecutable([configured])) {
+      throw new Error(`BAMBU_NATIVE_HELPER is ${configured}, which is not an executable file. Correct it, or remove it to use the managed helper.`);
+    }
+    return configured;
+  }
+  const candidates = process.platform === "darwin"
+    ? [MAC_PACKAGED_HELPER, MAC_LOCAL_HELPER, managedHelper]
+    : [managedHelper];
+  const helper = firstExistingExecutable(candidates);
+  if (!helper) {
+    throw new Error(`Open Bamboo Networking native helper is not installed. ${obnSetupHint()} Alternatively set BAMBU_NATIVE_HELPER.`);
+  }
+  if (samePath(helper, managedHelper)) {
+    let built: unknown;
+    try {
+      built = JSON.parse(fs.readFileSync(managedReceipt, "utf8")).helperSourceSha256;
+    } catch {
+      built = undefined;
+    }
+    if (built !== packagedHelperSha256()) {
+      throw new Error(`The installed Open Bamboo Networking helper was built from a different bambu-printer-mcp version. ${obnSetupHint()}`);
+    }
+  }
+  return helper;
+}
+
+/**
+ * Resolve a complete Open Bamboo Networking installation (ClusterM/open-bamboo-networking).
+ * Supports macOS (arm64, x64) and Linux (x64, arm64). Never falls back to Bambu's closed-source
+ * plug-in. Verifies SHA-256 of both libraries against OPEN_BAMBOO_NETWORKING_PINNED unless
+ * BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN=1 is explicitly set.
+ */
+export function resolveOpenBambooNetworkingInstall(sendsFile = true): NativeInstall {
+  const target = openBambooNetworkingTarget();
+  if (!target) {
+    throw new Error(`Open Bamboo Networking native transport requires macOS (arm64/x64) or Linux (x64/arm64); this host is ${process.platform}/${process.arch}.`);
+  }
+  const pin = OPEN_BAMBOO_NETWORKING_PINNED.targets[target];
+  const managed = openBambooNetworkingManagedPaths();
+  const helper = resolveOpenBambooNetworkingHelper(managed.helper, managed.receipt);
+  const plugin = process.env.BAMBU_OBN_PLUGIN?.trim() || managed.plugin;
+  const certDir = process.env.BAMBU_OBN_CERT_DIR?.trim() || managed.certDir;
+  const configDir = process.env.BAMBU_OBN_CONFIG_DIR?.trim() || managed.configDir;
+  const certFile = process.env.BAMBU_NATIVE_CERT_FILE?.trim() || BAMBU_NATIVE_CERTIFICATES[0];
+  const [pluginName, sourceName] = openBambooNetworkingPluginLibraries();
+
+  if (sendsFile || !isRegularFile(plugin)) {
+    if (!isRegularFile(plugin)) {
+      throw new Error(`Open Bamboo Networking plug-in is not installed at ${plugin}. ${obnSetupHint()}`);
+    }
+  }
+  const sourcePath = path.join(path.dirname(plugin), sourceName);
+  if (!isRegularFile(sourcePath)) {
+    throw new Error(`Open Bamboo Networking library ${sourceName} is missing beside ${plugin}. ${obnSetupHint()}`);
+  }
+  if (process.env.BAMBU_NATIVE_ALLOW_UNPINNED_PLUGIN !== "1") {
+    const files: Array<[string, string]> = [
+      [plugin, pin.members[pluginName]],
+      [sourcePath, pin.members[sourceName]],
+    ];
+    for (const [file, expected] of files) {
+      if (!libraryMatches(file, expected)) {
+        throw new Error(`${file} is not the pinned Open Bamboo Networking ${OPEN_BAMBOO_NETWORKING_PINNED.release} (${OPEN_BAMBOO_NETWORKING_PINNED.version}) build for ${target}. ${obnSetupHint()}`);
+      }
+    }
+  }
+  for (const certificate of new Set([certFile, ...BAMBU_NATIVE_CERTIFICATES.slice(1)])) {
+    if (!isRegularFile(path.join(certDir, certificate))) {
+      throw new Error(`Bambu certificate ${certificate} is missing from ${certDir}. ${obnSetupHint()}`);
+    }
+  }
+  if (!fs.statSync(configDir, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`Open Bamboo Networking config folder ${configDir} does not exist. ${obnSetupHint()}`);
+  }
+  return {
+    helper,
+    env: { BAMBU_NATIVE_PLUGIN: plugin, BAMBU_NATIVE_CERT_DIR: certDir, BAMBU_NATIVE_CONFIG_DIR: configDir },
+  };
+}
+
+export function assertOpenBambooNetworkingAvailable(): void {
+  resolveOpenBambooNetworkingInstall(true);
+}
+
+export function openBambooNetworkingUnavailableReason(): string | undefined {
+  try {
+    resolveOpenBambooNetworkingInstall(true);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+export function openBambooNetworkingAvailable(): boolean {
+  return openBambooNetworkingUnavailableReason() === undefined;
+}
+
+/**
+ * Concise, human-readable availability for `counterpart_print_route` (fits well inside
+ * Counterpart's route option schema and avoids exposing raw local filesystem paths).
+ */
+export function openBambooNetworkingRouteAvailability(): { available: boolean; canSetUp?: boolean; reason?: string } {
+  const detailed = openBambooNetworkingUnavailableReason();
+  if (detailed === undefined) return { available: true };
+  const target = openBambooNetworkingTarget();
+  if (!target) {
+    return {
+      available: false,
+      canSetUp: false,
+      reason: `Requires macOS (Apple Silicon/Intel) or Linux (x86-64/ARM64); this computer is ${process.platform}/${process.arch}.`,
+    };
+  }
+  const configuredHelper = process.env.BAMBU_NATIVE_HELPER?.trim();
+  if (configuredHelper && !firstExistingExecutable([configuredHelper])) {
+    return {
+      available: false,
+      canSetUp: false,
+      reason: "Configured BAMBU_NATIVE_HELPER is not executable. Fix or unset it first.",
+    };
+  }
+  return {
+    available: false,
+    canSetUp: true,
+    reason: "Not set up yet. Set up Open Bamboo Networking to use the open-source networking library.",
+  };
+}
+
+/**
+ * Run this package's own `setup-bambu-native.mjs --provider open-bamboo-networking` installer
+ * out of process (so the MCP event loop stays responsive during download and helper compilation),
+ * then verify the installed SHA-256-pinned libraries and helper.
+ */
+export async function setupOpenBambooNetworking(timeoutMs = 180_000): Promise<void> {
+  const availability = openBambooNetworkingRouteAvailability();
+  if (availability.available) return;
+  if (!availability.canSetUp) {
+    throw new Error(availability.reason ?? "Open Bamboo Networking cannot be set up on this computer.");
+  }
+  const scriptPath = fileURLToPath(new URL("../scripts/setup-bambu-native.mjs", import.meta.url));
+  if (!isRegularFile(scriptPath)) {
+    throw new Error("Open Bamboo Networking setup script is missing from this installation.");
+  }
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(process.execPath, [scriptPath, "--provider", "open-bamboo-networking"], {
+      env: { ...process.env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    let stdout = "";
+    let settled = false;
+    const append = (current: string, chunk: Buffer) => {
+      const next = current + chunk.toString("utf8");
+      return next.length > 32_768 ? next.slice(-32_768) : next;
+    };
+    child.stdout?.on("data", (chunk: Buffer) => { stdout = append(stdout, chunk); });
+    child.stderr?.on("data", (chunk: Buffer) => { stderr = append(stderr, chunk); });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill("SIGKILL"); } catch { /* ignore */ }
+      reject(new Error(`Open Bamboo Networking setup timed out after ${Math.round(timeoutMs / 1000)} s.`));
+    }, timeoutMs);
+    timer.unref?.();
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`Could not start Open Bamboo Networking setup: ${error.message}`));
+    });
+    child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      const lines = `${stderr}\n${stdout}`.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const detail = lines.at(-1);
+      reject(new Error(detail || `Open Bamboo Networking setup failed (${signal ? `signal ${signal}` : `exit ${code}`}).`));
+    });
+  });
+  assertOpenBambooNetworkingAvailable();
+}
+
+export function getOpenBambooNetworkingStatus(env: NodeJS.ProcessEnv = process.env): Record<string, unknown> {
+  const target = openBambooNetworkingTarget();
+  const managed = openBambooNetworkingManagedPaths(env);
+  const plugin = env.BAMBU_OBN_PLUGIN?.trim() || managed.plugin;
+  const certDir = env.BAMBU_OBN_CERT_DIR?.trim() || managed.certDir;
+  const configDir = env.BAMBU_OBN_CONFIG_DIR?.trim() || managed.configDir;
+  const reason = openBambooNetworkingUnavailableReason();
+  const hasSlicerCredentials = hasOpenBambooNetworkingSlicerCredentials(env);
+  const obnConfPath = path.join(configDir, "obn.conf");
+  return {
+    provider: "open-bamboo-networking",
+    repository: `https://github.com/${OPEN_BAMBOO_NETWORKING_PINNED.repository}`,
+    license: OPEN_BAMBOO_NETWORKING_PINNED.license,
+    pinnedRelease: OPEN_BAMBOO_NETWORKING_PINNED.release,
+    abi: OPEN_BAMBOO_NETWORKING_PINNED.abi,
+    pluginVersion: OPEN_BAMBOO_NETWORKING_PINNED.version,
+    platform: process.platform,
+    arch: process.arch,
+    target: target ?? null,
+    supported: target !== undefined,
+    available: reason === undefined,
+    ...(reason ? { reason } : {}),
+    paths: {
+      home: managed.home,
+      plugin,
+      certDir,
+      configDir,
+      obnConf: obnConfPath,
+      obnConfExists: isRegularFile(obnConfPath),
+    },
+    slicerCredentialsConfigured: hasSlicerCredentials,
+    setupCommand: openBambooNetworkingSetupCommand(undefined, env),
+    note: reason
+      ? "Install Open Bamboo Networking with the setupCommand, then choose route \"open_bamboo_networking\" (or connection_mode: \"open_bamboo_networking\"). Works in LAN Only + Developer Mode with zero Bambu binaries, or with user-supplied slicer credentials in obn.conf."
+      : hasSlicerCredentials
+        ? "Open Bamboo Networking is installed and user-supplied slicer credentials were detected in its config directory."
+        : "Open Bamboo Networking is installed and ready for LAN Only + Developer Mode. For non-Developer Mode, supply your own slicer_cert.pem, slicer_key.pem, and slicer_crl.pem in the config directory (see docs/OPEN-BAMBOO-NETWORKING.md).",
+  };
+}
+
+export async function checkOpenBambooNetworkingPlugin(execution: Pick<BambuNativeExecution, "signal"> = {}): Promise<Record<string, unknown>> {
+  const result = await runNativeHelper(
+    "--check-plugin",
+    { ...process.env },
+    20_000,
+    undefined,
+    { ...execution, provider: "open-bamboo-networking" }
+  );
+  if (result.resultCode !== 0) {
+    throw new Error(`Open Bamboo Networking plug-in check failed (${result.resultCode}): ${result.updates.join(" | ") || tail(result.stderr, 500)}`);
+  }
+  return {
+    status: "ok",
+    provider: "open-bamboo-networking",
+    updates: result.updates,
+    ...(result.stderr.trim() ? { banner: result.stderr.trim().split(/\r?\n/)[0] } : {}),
+  };
+}
+
+/**
  * Resolve a complete native installation. On Linux the helper, the pinned
  * plug-in and both certificates must be present before any native route is
  * chosen, and their resolved paths are handed to the helper so server and
  * helper can never disagree about which plug-in is loaded.
  */
-function resolveNativeInstall(sendsFile = true): NativeInstall {
+function resolveNativeInstall(sendsFile = true, provider: BambuNativeProvider = effectiveNativeProvider()): NativeInstall {
+  if (provider === "open-bamboo-networking") return resolveOpenBambooNetworkingInstall(sendsFile);
   if (!isBambuNativePlatform()) {
     throw new Error("Bambu native transport requires macOS or x86-64 Linux and Bambu's networking plug-in.");
   }
@@ -334,8 +771,8 @@ function resolveNativeInstall(sendsFile = true): NativeInstall {
   };
 }
 
-export function assertBambuNativeAvailable(): void {
-  resolveNativeInstall();
+export function assertBambuNativeAvailable(provider?: BambuNativeProvider): void {
+  resolveNativeInstall(true, effectiveNativeProvider(provider));
 }
 
 /**
@@ -349,6 +786,7 @@ export function bambuNativeControlsAvailable(): boolean {
 
 /** Why native X2D controls are not used on this host, or undefined when they are. */
 export function bambuNativeUnavailableReason(): string | undefined {
+  if (effectiveNativeProvider() === "open-bamboo-networking") return openBambooNetworkingUnavailableReason();
   if (process.platform === "darwin") return undefined;
   if (process.platform !== "linux") return "Native X2D controls require macOS or x86-64 Linux.";
   try {
@@ -411,7 +849,7 @@ export async function interruptNativeOperations(serial: string): Promise<void> {
 }
 
 function runNativeHelper(
-  mode: "--probe" | "--print-authorized" | "--upload" | "--command" | "--command-authorized",
+  mode: "--check-plugin" | "--probe" | "--print-authorized" | "--upload" | "--command" | "--command-authorized",
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
   onUpdate?: BambuNativeUpdateCallback,
@@ -423,7 +861,8 @@ function runNativeHelper(
   if (needsAuthorization && typeof execution.beforeDispatch !== "function") {
     throw new Error("Native dispatch requires a beforeDispatch fresh-state check.");
   }
-  const install = resolveNativeInstall(mode === "--print-authorized" || mode === "--upload");
+  const provider = effectiveNativeProvider(execution.provider);
+  const install = resolveNativeInstall(mode === "--print-authorized" || mode === "--upload" || mode === "--check-plugin", provider);
   return new Promise((resolve, reject) => {
     const child = spawn(install.helper, [mode], {
       env: { ...env, ...install.env },
@@ -844,6 +1283,7 @@ export async function sendCommandWithBambuNative(options: BambuNativeControlOpti
     throw new Error("X2D native control qos and flag must be 0 or 1.");
   }
 
+  const provider = effectiveNativeProvider(execution?.provider);
   const result = await runNativeHelper(
     execution?.beforeDispatch ? "--command-authorized" : "--command",
     {
@@ -870,17 +1310,20 @@ export async function sendCommandWithBambuNative(options: BambuNativeControlOpti
     ]
       .filter((line) => line.startsWith("native_error=") || line.startsWith("native_command result=") || line.startsWith("local MQTT connection"))
       .join("; ");
-    throw new Error(`Bambu native X2D control failed (${result.resultCode})${detail ? `: ${detail}` : "."}`);
+    const label = provider === "open-bamboo-networking" ? "Open Bamboo Networking" : "Bambu native X2D";
+    throw new Error(`${label} control failed (${result.resultCode})${detail ? `: ${detail}` : "."}`);
   }
   return {
     status: "success",
-    route: "bambu:///local",
+    route: provider === "open-bamboo-networking" ? "open-bamboo-networking" : "bambu:///local",
+    ...(provider === "open-bamboo-networking" ? { provider } : {}),
     command: validated.command,
     updates: result.updates,
   };
 }
 
-export async function probeBambuNative(host: string, token: string): Promise<Record<string, unknown>> {
+export async function probeBambuNative(host: string, token: string, provider?: BambuNativeProvider): Promise<Record<string, unknown>> {
+  const activeProvider = effectiveNativeProvider(provider);
   const result = await runNativeHelper(
     "--probe",
     {
@@ -888,12 +1331,20 @@ export async function probeBambuNative(host: string, token: string): Promise<Rec
       BAMBU_NATIVE_HOST: host,
       BAMBU_NATIVE_ACCESS_CODE: token,
     },
-    20_000
+    20_000,
+    undefined,
+    { provider: activeProvider }
   );
   if (result.resultCode !== 0) {
-    throw new Error(`Bambu native local tunnel probe failed (${result.resultCode}): ${result.updates.join(" | ") || tail(result.stderr, 500)}`);
+    const label = activeProvider === "open-bamboo-networking" ? "Open Bamboo Networking" : "Bambu native";
+    throw new Error(`${label} local tunnel probe failed (${result.resultCode}): ${result.updates.join(" | ") || tail(result.stderr, 500)}`);
   }
-  return { status: "ok", route: "bambu:///local", updates: result.updates };
+  return {
+    status: "ok",
+    route: activeProvider === "open-bamboo-networking" ? "open-bamboo-networking" : "bambu:///local",
+    ...(activeProvider === "open-bamboo-networking" ? { provider: activeProvider } : {}),
+    updates: result.updates,
+  };
 }
 
 export async function printWithBambuNative(
@@ -904,6 +1355,7 @@ export async function printWithBambuNative(
   if (typeof execution?.beforeDispatch !== "function") {
     throw new Error("Native printing requires a beforeDispatch fresh-state check.");
   }
+  const provider = effectiveNativeProvider(execution.provider);
   const result = await runNativeHelper(
     // Older compiled helpers reject this mode before connecting or printing.
     "--print-authorized",
@@ -960,11 +1412,13 @@ export async function printWithBambuNative(
     ]
       .filter((line) => line.startsWith("native_error=") || line.startsWith("native_print result=") || line.startsWith("local MQTT connection"))
       .join("; ");
-    throw new Error(`Bambu native local print failed (${result.resultCode})${detail ? `: ${detail}` : "."}`);
+    const label = provider === "open-bamboo-networking" ? "Open Bamboo Networking" : "Bambu native";
+    throw new Error(`${label} local print failed (${result.resultCode})${detail ? `: ${detail}` : "."}`);
   }
   return {
     status: "success",
-    route: "bambu:///local",
+    route: provider === "open-bamboo-networking" ? "open-bamboo-networking" : "bambu:///local",
+    ...(provider === "open-bamboo-networking" ? { provider } : {}),
     ...(options.externalStorage === undefined ? {} : { storage: options.externalStorage ? "external" : "internal" }),
     updates: result.updates,
   };
@@ -975,6 +1429,7 @@ export async function uploadWithBambuNative(
   onUpdate?: BambuNativeUpdateCallback,
   execution?: BambuNativeExecution
 ): Promise<Record<string, unknown>> {
+  const provider = effectiveNativeProvider(execution?.provider);
   const result = await runNativeHelper(
     "--upload",
     {
@@ -1022,11 +1477,13 @@ export async function uploadWithBambuNative(
     ]
       .filter((line) => line.startsWith("native_error=") || line.startsWith("native_upload result=") || line.startsWith("local MQTT connection"))
       .join("; ");
-    throw new Error(`Bambu native local upload failed (${result.resultCode})${detail ? `: ${detail}` : "."}`);
+    const label = provider === "open-bamboo-networking" ? "Open Bamboo Networking" : "Bambu native";
+    throw new Error(`${label} local upload failed (${result.resultCode})${detail ? `: ${detail}` : "."}`);
   }
   return {
     status: "success",
-    route: "bambu:///local",
+    route: provider === "open-bamboo-networking" ? "open-bamboo-networking" : "bambu:///local",
+    ...(provider === "open-bamboo-networking" ? { provider } : {}),
     updates: result.updates,
   };
 }

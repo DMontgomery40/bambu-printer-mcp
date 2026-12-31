@@ -79,6 +79,8 @@ See the [full contribution history](https://github.com/DMontgomery40/bambu-print
 
 ## Open-source community and interoperability
 
+Special thanks to [Alexey Cluster (`ClusterM`)](https://github.com/ClusterM), the [open-bamboo-networking contributors](https://github.com/ClusterM/open-bamboo-networking), and [Software Freedom Conservancy's Project Baltobu](https://f.sfconservancy.org/baltobu) for building and maintaining an open-source drop-in networking library for Bambu Lab printers in the open. Open Bamboo Networking is AGPL-3.0 and is never vendored or bundled here; users can install it separately via `bambu-printer-mcp-native-setup --provider open-bamboo-networking` (see the [Open Bamboo Networking guide](./docs/OPEN-BAMBOO-NETWORKING.md)).
+
 Special thanks to [FULU Foundation](https://www.fulu.org/), [Louis Rossmann](https://www.youtube.com/watch?v=1jhRqgHxEP8), and the [OrcaSlicer-bambulab contributors](https://github.com/FULU-Foundation/OrcaSlicer-bambulab) for their work supporting user control and interoperable tools. We support open-source software, repair rights, and a local print workflow that does not require Bambu Studio, Bambu Connect, or Bambu Cloud.
 
 This is community recognition, separate from code authorship in this repository. The optional FULU bridge uses Bambu's networking runtime; see the [FULU setup guide](./docs/FULU.md) for the direct LAN alternative and current validation limits.

@@ -162,11 +162,21 @@ function job(raw: Record<string, any>, state: PrintState): PrintProgress["job"] 
  */
 export function bambuPrintAdvisory(
   raw: Record<string, any>,
-  options: { connectionMode?: string; platform?: NodeJS.Platform } = {},
+  options: { connectionMode?: string; platform?: NodeJS.Platform; obnSlicerCredentials?: boolean } = {},
 ): PrintAdvisory | undefined {
   if (mqttSignatureRequired(raw) !== true) return undefined;
   const mode = options.connectionMode?.trim().toLowerCase();
   const platform = options.platform ?? process.platform;
+  if (mode === "open_bamboo_networking") {
+    if (options.obnSlicerCredentials) return undefined;
+    return {
+      code: "authorization-control-active",
+      message:
+        "This printer has Bambu authorization control active (Developer Mode is off), and no user-supplied slicer credentials (slicer_cert.pem, slicer_key.pem, slicer_crl.pem) were found in Open Bamboo Networking's config folder. " +
+        "Turn on LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while active), " +
+        "or configure your own slicer credentials in obn.conf (see docs/OPEN-BAMBOO-NETWORKING.md).",
+    };
+  }
   if (mode === "bambu_native" && platform === "darwin") {
     return {
       code: "authorization-control-active",
@@ -192,7 +202,7 @@ export function bambuPrintAdvisory(
 /** One merged MQTT report and the time it arrived → counterpart/1 progress. */
 export function bambuProgress(
   raw: Record<string, any>,
-  options: { receivedAt: number; serial: string; names?: ColourNames; model?: string; connectionMode?: string; platform?: NodeJS.Platform },
+  options: { receivedAt: number; serial: string; names?: ColourNames; model?: string; connectionMode?: string; platform?: NodeJS.Platform; obnSlicerCredentials?: boolean },
 ): PrintProgress {
   const model = options.model ?? "";
   const state = bambuState(raw);
