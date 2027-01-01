@@ -42,6 +42,9 @@ export declare const CAD_TOOLS: ({
             focus?: undefined;
             section?: undefined;
             color?: undefined;
+            style?: undefined;
+            backdrop?: undefined;
+            exploded?: undefined;
         };
         additionalProperties: boolean;
         required?: undefined;
@@ -140,6 +143,9 @@ export declare const CAD_TOOLS: ({
             focus?: undefined;
             section?: undefined;
             color?: undefined;
+            style?: undefined;
+            backdrop?: undefined;
+            exploded?: undefined;
         };
         additionalProperties: boolean;
         required?: undefined;
@@ -287,6 +293,9 @@ export declare const CAD_TOOLS: ({
             focus?: undefined;
             section?: undefined;
             color?: undefined;
+            style?: undefined;
+            backdrop?: undefined;
+            exploded?: undefined;
         };
         required: string[];
         additionalProperties: boolean;
@@ -381,6 +390,9 @@ export declare const CAD_TOOLS: ({
             focus?: undefined;
             section?: undefined;
             color?: undefined;
+            style?: undefined;
+            backdrop?: undefined;
+            exploded?: undefined;
         };
         additionalProperties: boolean;
         required?: undefined;
@@ -1074,6 +1086,9 @@ export declare const CAD_TOOLS: ({
             focus?: undefined;
             section?: undefined;
             color?: undefined;
+            style?: undefined;
+            backdrop?: undefined;
+            exploded?: undefined;
         };
         required: string[];
         additionalProperties: boolean;
@@ -1270,6 +1285,20 @@ export declare const CAD_TOOLS: ({
                 additionalProperties: boolean;
             };
             color: {
+                type: string;
+                description: string;
+            };
+            style: {
+                type: string;
+                enum: string[];
+                description: string;
+            };
+            backdrop: {
+                type: string;
+                enum: string[];
+                description: string;
+            };
+            exploded: {
                 type: string;
                 description: string;
             };
