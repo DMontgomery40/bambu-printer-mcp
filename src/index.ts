@@ -5037,9 +5037,11 @@ class BambuPrinterMCPServer {
         // is controlled there, even on an X2D whose stock native plug-in is installed. Otherwise an X2D uses its native route when it can.
         const route = resolveConnection(args);
         if (route.mode === "open_bamboo_networking") {
-          const obnReason = openBambooNetworkingUnavailableReason();
-          if (obnReason) throw new Error(obnReason);
-          const obnCommand = nativeCommand("open-bamboo-networking");
+          const obnCommand = (assertActive?: () => void, beforeDispatch?: () => Promise<void>) => {
+            const obnReason = openBambooNetworkingUnavailableReason();
+            if (obnReason) return Promise.reject(new Error(obnReason));
+            return nativeCommand("open-bamboo-networking")(assertActive, beforeDispatch);
+          };
           return command === "stop"
             ? linuxEmergency(() => obnCommand(), signal => this.bambu.sendStopOverMqtt(host, bambuSerial, bambuToken, signal))
             : obnCommand;
@@ -5382,7 +5384,8 @@ class BambuPrinterMCPServer {
             if (!args?.file_path || !args?.filename) {
               throw new Error("Missing required parameters: file_path and filename");
             }
-            const uploadMode = String(args?.connection_mode || "").trim().toLowerCase();
+            const explicitUploadMode = args?.connection_mode !== undefined ? String(args.connection_mode).trim().toLowerCase() : "";
+            const uploadMode = explicitUploadMode || (DEFAULT_BAMBU_CONNECTION_MODE === "open_bamboo_networking" ? "open_bamboo_networking" : "");
             if (uploadMode === "bambu_native" || uploadMode === "open_bamboo_networking") {
               result = await this.uploadFileViaBambuNative(
                 args as Record<string, any>, host, bambuSerial, bambuToken, reportNativeUpdate, extra.signal,
