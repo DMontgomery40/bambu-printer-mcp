@@ -55,15 +55,24 @@ import {
 import { BambuNetworkBridge, bridgeSnapshotRoot, describeBambuNetworkPrintError, type BambuNetworkBridgeOptions, type BridgeJobUpdate } from "./bambu-network-bridge.js";
 import {
   assertBambuNativeAvailable,
+  assertOpenBambooNetworkingAvailable,
   bambuNativeControlsAvailable,
   bambuNativeUnavailableReason,
+  checkOpenBambooNetworkingPlugin,
+  getOpenBambooNetworkingStatus,
+  hasOpenBambooNetworkingSlicerCredentials,
   interruptNativeOperations,
+  nextNativeControlSequence,
+  openBambooNetworkingRouteAvailability,
+  openBambooNetworkingUnavailableReason,
+  setupOpenBambooNetworking,
   validateBambuNativeMetadata,
   buildBambuNativeFanCommand,
   buildBambuNativeTemperatureCommand,
   printWithBambuNative,
   sendCommandWithBambuNative,
   uploadWithBambuNative,
+  type BambuNativeProvider,
   type BambuNativeUpdateCallback,
 } from "./bambu-native.js";
 import { importFileViaBambuConnect } from "./bambu-connect.js";
@@ -203,7 +212,7 @@ let DEFAULT_BAMBU_CONNECTION_TYPE =
   process.env.BAMBU_DEFAULT_CONNECTION_TYPE?.trim().toLowerCase() || "";
 /** The connection configured at start, before counterpart_print_route changes it: its own local route is kept. */
 const CONFIGURED_CONNECTION = { mode: DEFAULT_BAMBU_CONNECTION_MODE, type: DEFAULT_BAMBU_CONNECTION_TYPE };
-const CONNECTION_MODES = ["lan_mqtt_ftps", "bambu_native", "bambu_network", "bambu_connect"];
+const CONNECTION_MODES = ["lan_mqtt_ftps", "bambu_native", "open_bamboo_networking", "bambu_network", "bambu_connect"];
 
 /**
  * The one route decision for a printer: print_3mf and every print control
@@ -278,8 +287,8 @@ function nativeExternalStorage(tryEmmcPrint: boolean | undefined, raw: unknown, 
 }
 
 function assertNativeInternalStorage(model: string, raw: unknown): void {
-  if (model === "x1c" && !internalPrintingSupported(raw)) {
-    throw new Error("X1C internal printing is not advertised in the fresh status. Use a ready SD card or USB stick; unsupported internal storage requests are refused.");
+  if (model !== "x2d" && !internalPrintingSupported(raw)) {
+    throw new Error(`${model.toUpperCase()} internal printing is not advertised in the fresh status. Use a ready SD card or USB stick; unsupported internal storage requests are refused.`);
   }
 }
 
@@ -2247,7 +2256,7 @@ class BambuPrinterMCPServer {
     bambuSerial: string,
     bambuToken: string,
     signal?: AbortSignal,
-    native?: { onUpdate?: BambuNativeUpdateCallback }
+    native?: { onUpdate?: BambuNativeUpdateCallback; provider?: BambuNativeProvider }
   ): Promise<Record<string, unknown>> {
     if (!args?.three_mf_path) {
       throw new Error("Missing required parameter: three_mf_path");
@@ -2257,7 +2266,10 @@ class BambuPrinterMCPServer {
     }
 
     const printModel = await this.resolveBambuModel(args?.bambu_model as string | undefined);
-    if (native && printModel === "h3c") throw new Error("H3C requires print_3mf with connection_mode lan_mqtt_ftps or bambu_network.");
+    const nativeProvider = native?.provider ?? "bambu";
+    if (native && nativeProvider !== "open-bamboo-networking" && printModel === "h3c") {
+      throw new Error("H3C requires print_3mf with connection_mode lan_mqtt_ftps, open_bamboo_networking, or bambu_network.");
+    }
     const rack = printModel === "h3c";
     const dualNozzle = isDualNozzleModel(printModel);
     const { bedType: printBedType, source: printBedTypeSource } = resolveBedTypeWithSource(args?.bed_type as string | undefined);
@@ -2461,8 +2473,11 @@ class BambuPrinterMCPServer {
         const nativeResult = await printWithBambuNative({
           host: devIp, serial: devId, token: password || bambuToken, filePath: snapshot,
           projectName: String(params.task_name), presetName, remoteName: remoteFileName,
-          plateIndex, bedType: printBedType, useAMS,
-          amsMapping, amsMapping2: nativeAmsMapping2(mapping, isDualNozzleModel(printModel)),
+          plateIndex, bedType: printBedType, useAMS: wireUseAMS,
+          amsMapping, amsMapping2: String(params.ams_mapping2 || "") || nativeAmsMapping2(mapping, dualNozzle, rack),
+          amsMappingInfo: String(params.ams_mapping_info || ""),
+          nozzleMapping: String(params.nozzle_mapping || ""),
+          nozzlesInfo: String(params.nozzles_info || ""),
           bedLeveling: params.task_bed_leveling as boolean,
           flowCalibration: params.task_flow_cali as boolean,
           vibrationCalibration: params.task_vibration_cali as boolean,
@@ -2473,7 +2488,7 @@ class BambuPrinterMCPServer {
           extruderCaliManualMode: studio.extruder_cali_manual_mode,
           timelapse: params.task_record_timelapse as boolean,
           externalStorage,
-        }, native.onUpdate, { signal, assertActive, beforeDispatch: async () => {
+        }, native.onUpdate, { signal, assertActive, provider: nativeProvider, beforeDispatch: async () => {
           assertActive();
           const dispatchStatus = await this.bambu.getSafetyStatus(devIp, devId, password || bambuToken);
           validatePrinterState(dispatchStatus, requirements);
@@ -2618,27 +2633,41 @@ class BambuPrinterMCPServer {
 
   private async print3mfViaBambuNative(
     args: Record<string, any>, host: string, bambuSerial: string, bambuToken: string,
-    onUpdate?: BambuNativeUpdateCallback, signal?: AbortSignal
+    onUpdate?: BambuNativeUpdateCallback, signal?: AbortSignal,
+    provider: BambuNativeProvider = "bambu"
   ): Promise<Record<string, unknown>> {
+    if (provider === "open-bamboo-networking") {
+      assertOpenBambooNetworkingAvailable();
+      const model = await this.resolveBambuModel(args.bambu_model);
+      return this.print3mfViaBambuNetwork(
+        { ...args, bambu_model: model, connection_type: "lan", bambu_network_method: "start_local_print" },
+        host, bambuSerial, bambuToken, signal, { onUpdate, provider }
+      );
+    }
     assertBambuNativeAvailable();
     const model = await this.resolveBambuModel(args.bambu_model);
     if (!NATIVE_ROUTE_MODELS.has(model)) throw new Error(NATIVE_ROUTE_RESTRICTION);
     return this.print3mfViaBambuNetwork(
       { ...args, bambu_model: model, connection_type: "lan", bambu_network_method: "start_local_print" },
-      host, bambuSerial, bambuToken, signal, { onUpdate }
+      host, bambuSerial, bambuToken, signal, { onUpdate, provider }
     );
   }
 
   private async uploadFileViaBambuNative(
     args: Record<string, any>, host: string, bambuSerial: string, bambuToken: string,
-    onUpdate?: BambuNativeUpdateCallback, signal?: AbortSignal
+    onUpdate?: BambuNativeUpdateCallback, signal?: AbortSignal,
+    provider: BambuNativeProvider = "bambu"
   ): Promise<Record<string, unknown>> {
     if (args.print) throw new Error("Native upload never starts printing; use print_3mf.");
     // Resolve and enforce the model first, as the print path does, so a
     // request for another model is never told to install the native helper.
     const model = await this.resolveBambuModel(args.bambu_model);
-    if (!NATIVE_ROUTE_MODELS.has(model)) throw new Error(NATIVE_ROUTE_RESTRICTION);
-    assertBambuNativeAvailable();
+    if (provider === "open-bamboo-networking") {
+      assertOpenBambooNetworkingAvailable();
+    } else {
+      if (!NATIVE_ROUTE_MODELS.has(model)) throw new Error(NATIVE_ROUTE_RESTRICTION);
+      assertBambuNativeAvailable();
+    }
     const unsupported = ["use_ams", "ams_mapping", "ams_mapping2", "ams_mapping_info", "nozzle_mapping", "nozzles_info",
       "bed_leveling", "flow_calibration", "vibration_calibration", "layer_inspect", "timelapse"];
     for (const key of unsupported) {
@@ -2666,7 +2695,7 @@ class BambuPrinterMCPServer {
           host, serial: bambuSerial, token: bambuToken, filePath: snapshot,
           remoteName: destination, projectName: args.project_name ?? path.posix.basename(String(args.filename)),
           presetName: args.preset_name ?? "checked-upload", plateIndex, bedType, useAMS: false,
-        }, onUpdate, { signal, assertActive });
+        }, onUpdate, { signal, assertActive, provider });
       });
   }
 
@@ -3980,6 +4009,17 @@ class BambuPrinterMCPServer {
             }
           },
           {
+            name: "open_bamboo_networking_status",
+            description: "Inspect installation state, pinned ClusterM/open-bamboo-networking release/ABI, config paths, and optional offline plug-in load check (--check-plugin) without contacting any printer or network.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                check_plugin: { type: "boolean", description: "Run the native helper's offline --check-plugin verification against the installed Open Bamboo Networking library (default: false)." }
+              },
+              additionalProperties: false
+            }
+          },
+          {
             name: "bambu_network_call",
             description: "Call a raw FULU OrcaSlicer-bambulab BambuNetwork bridge method, optionally with an initialized network agent injected into the payload.",
             inputSchema: {
@@ -4128,8 +4168,8 @@ class BambuPrinterMCPServer {
                 print: { type: "boolean", description: "Start printing after upload (default: false)" },
                 connection_mode: {
                   type: "string",
-                  enum: ["lan_mqtt_ftps", "bambu_native"],
-                  description: "Upload transport; bambu_native uses the installed Bambu networking plug-in for X2D or X1C and never starts printing."
+                  enum: ["lan_mqtt_ftps", "bambu_native", "open_bamboo_networking"],
+                  description: "Upload transport; open_bamboo_networking uses the open-source ClusterM/open-bamboo-networking plug-in across supported models; bambu_native uses Bambu's installed networking plug-in for X2D or X1C. Never starts printing."
                 },
                 bambu_model: {
                   type: "string",
@@ -4194,7 +4234,7 @@ class BambuPrinterMCPServer {
                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
                 bambu_token: { type: "string", description: "Access token (default: value from env)" },
-                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
+                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native", "open_bamboo_networking"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
                 connection_type: { type: "string", enum: ["lan", "cloud"], description: "FULU BambuNetwork connection type the print used. Defaults to BAMBU_DEFAULT_CONNECTION_TYPE, as for print_3mf. Authenticated controls support lan." }
               }
             }
@@ -4208,7 +4248,7 @@ class BambuPrinterMCPServer {
                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
                 bambu_token: { type: "string", description: "Access token (default: value from env)" },
-                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
+                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native", "open_bamboo_networking"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
                 connection_type: { type: "string", enum: ["lan", "cloud"], description: "FULU BambuNetwork connection type the print used. Defaults to BAMBU_DEFAULT_CONNECTION_TYPE, as for print_3mf. Authenticated controls support lan." }
               }
             }
@@ -4222,7 +4262,7 @@ class BambuPrinterMCPServer {
                 host: { type: "string", description: "Hostname or IP of the printer (default: value from env)" },
                 bambu_serial: { type: "string", description: "Serial number (default: value from env)" },
                 bambu_token: { type: "string", description: "Access token (default: value from env)" },
-                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
+                connection_mode: { type: "string", enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native", "open_bamboo_networking"], description: "The connection the print used. Defaults to BAMBU_DEFAULT_CONNECTION_MODE, the same default print_3mf uses, else the model's route." },
                 connection_type: { type: "string", enum: ["lan", "cloud"], description: "FULU BambuNetwork connection type the print used. Defaults to BAMBU_DEFAULT_CONNECTION_TYPE, as for print_3mf. Authenticated controls support lan." }
               }
             }
@@ -4465,8 +4505,8 @@ class BambuPrinterMCPServer {
                 },
                 connection_mode: {
                   type: "string",
-                  enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native", "bambu_connect"],
-                  description: "Print path: bambu_connect hands a printable file to the signed-in Bambu Connect app for cloud-mode review; X2D otherwise defaults to bambu_native (Bambu Studio's installed local networking plug-in, storing the job on a ready SD card or USB stick, otherwise internal eMMC); X1C may opt in to bambu_native, for example when its firmware refuses FTPS uploads with 553; lan_mqtt_ftps is the legacy direct MQTT/FTPS path; bambu_network uses the FULU bridge."
+                  enum: ["lan_mqtt_ftps", "bambu_network", "bambu_native", "open_bamboo_networking", "bambu_connect"],
+                  description: "Print path: open_bamboo_networking uses the open-source ClusterM/open-bamboo-networking drop-in plug-in directly (macOS arm64/x64 & Linux x64/arm64, no FULU or Bambu Studio required); bambu_connect hands a printable file to the signed-in Bambu Connect app for cloud-mode review; X2D otherwise defaults to bambu_native (Bambu Studio's installed local networking plug-in, storing the job on a ready SD card or USB stick, otherwise internal eMMC); X1C may opt in to bambu_native, for example when its firmware refuses FTPS uploads with 553; lan_mqtt_ftps is the legacy direct MQTT/FTPS path; bambu_network uses the FULU bridge."
                 },
                 try_emmc_print: { type: "boolean", description: "X2D native printing: true stores the job on internal storage (eMMC), false on the SD card or USB stick (refused unless the printer reports one ready). Omit to use the card when ready, else eMMC; X1C requires fresh advertised internal-printing support before using eMMC. BAMBU_NATIVE_TRY_EMMC_PRINT sets a server default." },
                 connection_type: { type: "string", enum: ["cloud", "lan"], description: "BambuNetwork connection type when connection_mode is bambu_network; cloud uses restored internet printing, lan uses local bridge printing." },
@@ -4744,11 +4784,12 @@ class BambuPrinterMCPServer {
           },
           {
             name: "counterpart_print_route",
-            description: "Counterpart contract (counterpart/1): how this server reaches the printer for prints and for Stop/Pause/Resume. route is \"lan\" (the local network through FULU's BambuNetwork bridge, or the configured X2D native or Bambu Connect mode), \"cloud\" (Bambu Cloud through FULU's bridge) or \"developer\" (the local network straight to a printer in LAN Only + Developer Mode, whose Pause, Resume and Stop need no Bambu app). options lists each with its label, whether it can be chosen here (and why not) and what controls do on it; choices lists the ids that can be chosen. mode and type are BAMBU_DEFAULT_CONNECTION_MODE and BAMBU_DEFAULT_CONNECTION_TYPE as resolved. Pass route to change it: the change applies to the next print and control at once, and is saved to the .env file in this server's working directory when that file exists (savedTo; null otherwise). Sends nothing to the printer.",
+            description: "Counterpart contract (counterpart/1): how this server reaches the printer for prints and for Stop/Pause/Resume. route is \"lan\" (the local network through FULU's BambuNetwork bridge, or the configured X2D native or Bambu Connect mode), \"cloud\" (Bambu Cloud through FULU's bridge), \"developer\" (the local network straight to a printer in LAN Only + Developer Mode, whose Pause, Resume and Stop need no Bambu app), or \"open_bamboo_networking\" (the open-source ClusterM/open-bamboo-networking drop-in plug-in). options lists each with its label, whether it can be chosen here (and why not) and what controls do on it; choices lists the ids that can be chosen. mode and type are BAMBU_DEFAULT_CONNECTION_MODE and BAMBU_DEFAULT_CONNECTION_TYPE as resolved. Pass route to change it: the change applies to the next print and control at once, and is saved to the .env file in this server's working directory when that file exists (savedTo; null otherwise). Sends nothing to the printer.",
             inputSchema: {
               type: "object",
               properties: {
-                route: { type: "string", enum: ["lan", "cloud", "developer"], description: "Change the route. Omit to read it." }
+                route: { type: "string", enum: ["lan", "cloud", "developer", "open_bamboo_networking"], description: "Change the route. Omit to read it." },
+                setup: { type: "boolean", description: "When true with route \"open_bamboo_networking\", install and verify Open Bamboo Networking before switching to it." }
               },
               additionalProperties: false
             }
@@ -4988,16 +5029,28 @@ class BambuPrinterMCPServer {
       // Print controls go over the same connection as the print (resolveConnection).
       // undefined keeps the direct MQTT route in BambuImplementation.
       const printerControl = (command: "stop" | "pause" | "resume") => {
-        const nativeCommand = (assertActive?: () => void, beforeDispatch?: () => Promise<void>) => sendNativeCommand({ host, serial: bambuSerial, token: bambuToken,
-          messageJson: JSON.stringify({ print: { command, param: "", sequence_id: String(Date.now()) } }), qos: 1 },
-          command === "resume" ? { signal: extra.signal, assertActive, beforeDispatch } : undefined);
-        // The selected route decides first: a job started over FULU's bridge (LAN or cloud) is controlled there,
-        // even on an X2D whose native plug-in is installed. Otherwise an X2D uses its native route when it can.
+        const nativeCommand = (provider: BambuNativeProvider = "bambu") =>
+          (assertActive?: () => void, beforeDispatch?: () => Promise<void>) => sendNativeCommand({ host, serial: bambuSerial, token: bambuToken,
+            messageJson: JSON.stringify({ print: { command, param: "", sequence_id: provider === "open-bamboo-networking" ? nextNativeControlSequence() : String(Date.now()) } }), qos: 1 },
+            command === "resume" ? { signal: extra.signal, assertActive, beforeDispatch, provider } : { provider });
+        // The selected route decides first: a job started over FULU's bridge (LAN or cloud) or Open Bamboo Networking
+        // is controlled there, even on an X2D whose stock native plug-in is installed. Otherwise an X2D uses its native route when it can.
         const route = resolveConnection(args);
-        if (route.mode !== "bambu_network" && nativeControls()) {
+        if (route.mode === "open_bamboo_networking") {
+          const obnCommand = (assertActive?: () => void, beforeDispatch?: () => Promise<void>) => {
+            const obnReason = openBambooNetworkingUnavailableReason();
+            if (obnReason) return Promise.reject(new Error(obnReason));
+            return nativeCommand("open-bamboo-networking")(assertActive, beforeDispatch);
+          };
           return command === "stop"
-            ? linuxEmergency(() => nativeCommand(), signal => this.bambu.sendStopOverMqtt(host, bambuSerial, bambuToken, signal))
-            : nativeCommand;
+            ? linuxEmergency(() => obnCommand(), signal => this.bambu.sendStopOverMqtt(host, bambuSerial, bambuToken, signal))
+            : obnCommand;
+        }
+        if (route.mode !== "bambu_network" && nativeControls()) {
+          const stockCommand = nativeCommand("bambu");
+          return command === "stop"
+            ? linuxEmergency(() => stockCommand(), signal => this.bambu.sendStopOverMqtt(host, bambuSerial, bambuToken, signal))
+            : stockCommand;
         }
         // Native controls are X2D-only. Another model printed natively (X1C)
         // is stopped, paused and resumed over direct MQTT, as its default route is.
@@ -5221,6 +5274,17 @@ class BambuPrinterMCPServer {
             break;
           }
 
+          case "open_bamboo_networking_status": {
+            const status = getOpenBambooNetworkingStatus();
+            if (args?.check_plugin === true) {
+              const check = await checkOpenBambooNetworkingPlugin({ signal: extra.signal });
+              result = { ...status, pluginCheck: check };
+            } else {
+              result = status;
+            }
+            break;
+          }
+
           case "bambu_network_call": {
             if (!args?.method) {
               throw new Error("Missing required parameter: method");
@@ -5320,9 +5384,12 @@ class BambuPrinterMCPServer {
             if (!args?.file_path || !args?.filename) {
               throw new Error("Missing required parameters: file_path and filename");
             }
-            if (String(args?.connection_mode || "").trim().toLowerCase() === "bambu_native") {
+            const explicitUploadMode = args?.connection_mode !== undefined ? String(args.connection_mode).trim().toLowerCase() : "";
+            const uploadMode = explicitUploadMode || (DEFAULT_BAMBU_CONNECTION_MODE === "open_bamboo_networking" ? "open_bamboo_networking" : "");
+            if (uploadMode === "bambu_native" || uploadMode === "open_bamboo_networking") {
               result = await this.uploadFileViaBambuNative(
-                args as Record<string, any>, host, bambuSerial, bambuToken, reportNativeUpdate, extra.signal
+                args as Record<string, any>, host, bambuSerial, bambuToken, reportNativeUpdate, extra.signal,
+                uploadMode === "open_bamboo_networking" ? "open-bamboo-networking" : "bambu"
               );
             } else {
               const print = Boolean(args.print ?? false);
@@ -6021,8 +6088,8 @@ class BambuPrinterMCPServer {
             const requestedModel = printModel;
             const expectedSpools = readExpectedSpools(args.expected_spools);
             const connectionMode = resolveConnection(args, requestedModel).mode;
-            if (printModel === "h3c" && connectionMode !== "lan_mqtt_ftps" && connectionMode !== "bambu_network")
-              throw new Error("H3C requires print_3mf with connection_mode lan_mqtt_ftps or bambu_network.");
+            if (printModel === "h3c" && connectionMode !== "lan_mqtt_ftps" && connectionMode !== "bambu_network" && connectionMode !== "open_bamboo_networking")
+              throw new Error("H3C requires print_3mf with connection_mode lan_mqtt_ftps, open_bamboo_networking, or bambu_network.");
             // X2D firmware accepts the Bambu Studio :6000/eMMC route but
             // rejects the legacy direct FTPS STOR operation with 553. Keep
             // an explicit old-mode request from re-entering that known-bad
@@ -6039,9 +6106,15 @@ class BambuPrinterMCPServer {
               result = await this.print3mfViaBambuNetwork(resolvedArgs, host, bambuSerial, bambuToken, extra.signal);
               break;
             }
+            if (effectiveConnectionMode === "open_bamboo_networking") {
+              result = await this.print3mfViaBambuNative(
+                resolvedArgs, host, bambuSerial, bambuToken, reportNativeUpdate, extra.signal, "open-bamboo-networking"
+              );
+              break;
+            }
             if (effectiveConnectionMode === "bambu_native") {
               result = await this.print3mfViaBambuNative(
-                resolvedArgs, host, bambuSerial, bambuToken, reportNativeUpdate, extra.signal
+                resolvedArgs, host, bambuSerial, bambuToken, reportNativeUpdate, extra.signal, "bambu"
               );
               break;
             }
@@ -6568,17 +6641,27 @@ class BambuPrinterMCPServer {
             let savedTo: string | null = null;
             // FULU's bridge is set up, so the routes through it can be used.
             const bridgeConfigured = Boolean(this.bambuNetwork.resolveBridgeCommand());
+            if (args?.setup !== undefined && typeof args.setup !== "boolean") {
+              throw new Error("setup must be a boolean.");
+            }
+            if (args?.setup === true) {
+              if (args.route !== "open_bamboo_networking") {
+                throw new Error('setup: true is only supported with route "open_bamboo_networking".');
+              }
+              await setupOpenBambooNetworking();
+            }
+            const obnAvailability = openBambooNetworkingRouteAvailability();
             const routeModel = this.displayModel(args, bambuSerial, configuredModel);
             const normalizedRouteModel = normalizeModel(routeModel);
             // The printer's own local route (X2D native by default, or a configured native/Bambu Connect mode),
             // resolved from the start-up configuration so it survives choosing another route.
-            // H3C uses bambu_network (or direct lan_mqtt_ftps), never connection_mode=bambu_native/bambu_connect.
+            // H3C uses bambu_network, open_bamboo_networking, or direct lan_mqtt_ftps, never connection_mode=bambu_native/bambu_connect.
             const ownLocal = normalizedRouteModel === "h3c"
               ? null
               : ownLocalOf({ mode: CONFIGURED_CONNECTION.mode || (normalizedRouteModel === "x2d" ? "bambu_native" : ""), type: "lan" });
             if (args?.route !== undefined) {
-              if (!PRINT_ROUTES.includes(args.route as PrintRoute)) throw new Error('route must be "lan", "cloud" or "developer".');
-              const next = connectionForRoute(args.route as PrintRoute, resolveConnection({}, routeModel), bridgeConfigured, ownLocal);
+              if (!PRINT_ROUTES.includes(args.route as PrintRoute)) throw new Error('route must be "lan", "cloud", "developer" or "open_bamboo_networking".');
+              const next = connectionForRoute(args.route as PrintRoute, resolveConnection({}, routeModel), bridgeConfigured, ownLocal, obnAvailability);
               // dotenv loaded .env from the working directory at start; a client's own env block has no file to update.
               const file = path.resolve(process.cwd(), ".env");
               if (fs.existsSync(file)) {
@@ -6592,7 +6675,7 @@ class BambuPrinterMCPServer {
               DEFAULT_BAMBU_CONNECTION_TYPE = next.type;
             }
             const connection = resolveConnection({}, routeModel);
-            const options = routeOptions(connection, bridgeConfigured, ownLocal);
+            const options = routeOptions(connection, bridgeConfigured, ownLocal, obnAvailability);
             result = { route: routeOf(connection), mode: connection.mode, type: connection.type,
               choices: options.filter(option => option.available).map(option => option.id), options, savedTo };
             break;
@@ -6611,7 +6694,16 @@ class BambuPrinterMCPServer {
             const progressConnection = isStatusOnly ? undefined : resolveConnection({}, progressModel);
             if (report) void this.bambu.flightRecords.sample(flightKey(host,bambuSerial), after => this.bambu.cameraSnapshot(host,bambuSerial,bambuToken,{bambuModel:progressModel,timeoutMs:8000,capturedAfter:after})).catch(() => undefined);
             result = report
-              ? bambuProgress(report.raw, { names: loadColourNames(filamentProfileDirectory()), receivedAt: report.receivedAt, serial: bambuSerial, model: progressModel, connectionMode: progressConnection?.mode })
+              ? bambuProgress(report.raw, {
+                names: loadColourNames(filamentProfileDirectory()),
+                receivedAt: report.receivedAt,
+                serial: bambuSerial,
+                model: progressModel,
+                connectionMode: progressConnection?.mode,
+                ...(progressConnection?.mode === "open_bamboo_networking"
+                  ? { obnSlicerCredentials: hasOpenBambooNetworkingSlicerCredentials() }
+                  : {}),
+              })
               : offlineProgress(Date.now());
             const physical=this.bambu.flightRecords.physicalForReport(flightKey(host,bambuSerial),report?.raw);
             result = {...result, physical,problems:[...physicalProblems(physical, result.state === "finished"),...result.problems]};

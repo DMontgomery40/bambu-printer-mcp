@@ -47,6 +47,13 @@ export const PAGES = [
   },
   {
     group: 'Start',
+    route: 'guide/open-bamboo-networking',
+    title: 'Open Bamboo Networking',
+    description: 'Open-source drop-in networking plug-in for Bambu Lab printers on macOS and Linux, installed separately and verified by SHA-256.',
+    sources: [{ file: 'docs/OPEN-BAMBOO-NETWORKING.md', whole: true }],
+  },
+  {
+    group: 'Start',
     route: 'guide/fulu',
     title: 'FULU setup',
     description: 'Open-source slicing with FULU OrcaSlicer-bambulab, direct LAN printing, and the optional BambuNetwork bridge.',

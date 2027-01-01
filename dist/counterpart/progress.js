@@ -162,6 +162,16 @@ export function bambuPrintAdvisory(raw, options = {}) {
         return undefined;
     const mode = options.connectionMode?.trim().toLowerCase();
     const platform = options.platform ?? process.platform;
+    if (mode === "open_bamboo_networking") {
+        if (options.obnSlicerCredentials)
+            return undefined;
+        return {
+            code: "authorization-control-active",
+            message: "This printer has Bambu authorization control active (Developer Mode is off), and no user-supplied slicer credentials (slicer_cert.pem, slicer_key.pem, slicer_crl.pem) were found in Open Bamboo Networking's config folder. " +
+                "Turn on LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while active), " +
+                "or configure your own slicer credentials in obn.conf (see docs/OPEN-BAMBOO-NETWORKING.md).",
+        };
+    }
     if (mode === "bambu_native" && platform === "darwin") {
         return {
             code: "authorization-control-active",

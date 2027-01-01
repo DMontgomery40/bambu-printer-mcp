@@ -91,6 +91,7 @@ export const REMOTE_SCOPES: Readonly<Record<string, RemoteScope>> = {
   get_slice_settings: "print",
   slice_with_template: "print",
   bambu_network_bridge_status: "print",
+  open_bamboo_networking_status: "read",
   print_3mf_bambu_network: "print",
   delete_printer_file: "print",
   upload_file: "print",

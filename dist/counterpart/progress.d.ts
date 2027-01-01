@@ -26,6 +26,7 @@ export declare function remoteJobName(value: unknown): string | undefined;
 export declare function bambuPrintAdvisory(raw: Record<string, any>, options?: {
     connectionMode?: string;
     platform?: NodeJS.Platform;
+    obnSlicerCredentials?: boolean;
 }): PrintAdvisory | undefined;
 /** One merged MQTT report and the time it arrived → counterpart/1 progress. */
 export declare function bambuProgress(raw: Record<string, any>, options: {
@@ -35,6 +36,7 @@ export declare function bambuProgress(raw: Record<string, any>, options: {
     model?: string;
     connectionMode?: string;
     platform?: NodeJS.Platform;
+    obnSlicerCredentials?: boolean;
 }): PrintProgress;
 /** No report arrived: the printer is unreachable over MQTT. */
 export declare function offlineProgress(observedAt: number): PrintProgress;

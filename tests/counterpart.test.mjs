@@ -659,7 +659,7 @@ test("counterpart_print_route reads the route and changes it in the running serv
   assert.deepEqual([read.route, read.mode, read.type, read.savedTo], ["lan", "bambu_network", "lan", null]);
   assert.deepEqual(read.choices, ["lan", "cloud", "developer"]);
   assert.deepEqual(read.options.map(option => [option.id, option.label, option.available]),
-    [["lan", "Local network", true], ["cloud", "Bambu Cloud", true], ["developer", "Local network, Developer Mode", true]]);
+    [["lan", "Local network", true], ["cloud", "Bambu Cloud", true], ["developer", "Local network, Developer Mode", true], ["open_bamboo_networking", "Open Bamboo Networking", false]]);
   assert.match(read.options[0].controls, /authenticated connection.*Pause, Resume and Stop/);
   assert.match(read.options[2].controls, /Developer Mode/);
 
